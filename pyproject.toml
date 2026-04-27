@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "snakepit"
+version = "0.1.0"
+description = "PyQt5 desktop assistant for Mafia Online workflows."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "PyQt5==5.15.11",
+    "requests==2.33.1",
+    "beautifulsoup4==4.14.3",
+]
+
+[project.scripts]
+snakepit = "app:main"
+
+[tool.setuptools]
+package-dir = {"" = "source"}
+py-modules = ["app"]
+
+[tool.setuptools.packages.find]
+where = ["source"]
+include = [
+    "core*",
+    "ui*",
+]

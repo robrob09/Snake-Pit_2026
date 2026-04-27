@@ -1,0 +1,24 @@
+import sys
+
+from PyQt5.QtWidgets import QApplication
+
+from ui.main_window import MainWindow
+
+
+def main() -> int:
+    app = QApplication(sys.argv)
+
+    base_font = app.font()
+    size = base_font.pointSizeF()
+    if size <= 0:
+        size = 10.0
+    base_font.setPointSizeF(round(size * 1.21, 1))
+    app.setFont(base_font)
+
+    window = MainWindow()
+    window.show()
+    return app.exec_()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
