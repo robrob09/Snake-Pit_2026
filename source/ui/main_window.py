@@ -15,7 +15,6 @@ from PyQt5.QtWidgets import (
     QPushButton,
     QShortcut,
     QSizePolicy,
-    QStackedWidget,
     QWidget,
 )
 
@@ -29,6 +28,8 @@ from .anti_afk_page import AntiAfkPage
 from .anti_freeze_page import AntiFreezePage
 from .anti_afk_messages_editor import AntiAfkMessagesEditorDialog
 from .auth_page import AuthPage
+from .calc_page import CalcPage
+from .controls import PageStack, resize_to_screen
 from .find_freeze_page import FindFreezePage
 from .finish_off_page import FinishOffPage
 from .game_status import set_game_status
@@ -40,7 +41,6 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("SnakePit App")
-        self.resize(980, 720)
 
         self.auth_path = get_user_data_path("auth.json")
         self.settings_path = get_user_data_path("settings.json")
@@ -56,6 +56,8 @@ class MainWindow(QMainWindow):
         self.emergency_key = self.settings_store.load_emergency_key(Qt.Key_F12)
         self.app_mode = "prefire"
         self._refresh_interval_value = DEFAULT_REFRESH_MS
+        self._calc_manual_id = ""
+        self._calc_generation = 0
         self.fast_worker = None
         self.finish_off_worker = None
         self.anti_afk_worker = None
@@ -101,6 +103,7 @@ class MainWindow(QMainWindow):
 
         self._build_ui()
         self._apply_styles()
+        resize_to_screen(self, 980, 720)
         self._load_auth()
         self._setup_emergency_shortcut()
         QApplication.instance().installEventFilter(self)
@@ -154,7 +157,7 @@ class MainWindow(QMainWindow):
         self.setWindowIcon(icon)
 
     def _build_ui(self):
-        self.stack = QStackedWidget()
+        self.stack = PageStack()
         self.setCentralWidget(self.stack)
         self.auth_page = AuthPage()
         self.session_page = SessionPage(icon_paths=self.icon_paths)
@@ -164,16 +167,14 @@ class MainWindow(QMainWindow):
         )
         self.anti_freeze_page = AntiFreezePage()
         self.find_freeze_page = FindFreezePage(self.icon_paths["copy"])
-        self.session_page.interval_spin.lineEdit().setFocusPolicy(Qt.NoFocus)
-        self.session_page.interval_spin.lineEdit().setReadOnly(True)
-        self.finish_off_page.interval_spin.lineEdit().setFocusPolicy(Qt.NoFocus)
-        self.finish_off_page.interval_spin.lineEdit().setReadOnly(True)
+        self.calc_page = CalcPage()
         self.stack.addWidget(self.auth_page)
         self.stack.addWidget(self.session_page)
         self.stack.addWidget(self.finish_off_page)
         self.stack.addWidget(self.anti_afk_page)
         self.stack.addWidget(self.anti_freeze_page)
         self.stack.addWidget(self.find_freeze_page)
+        self.stack.addWidget(self.calc_page)
         self.stack.setCurrentWidget(self.auth_page)
 
         self.auth_page.login_requested.connect(self.on_login_requested)
@@ -197,6 +198,7 @@ class MainWindow(QMainWindow):
         self.anti_freeze_page.start_requested.connect(self.on_anti_freeze_start_requested)
         self.anti_freeze_page.stop_requested.connect(self.on_stop_requested)
         self.anti_freeze_page.emergency_setup_requested.connect(self.on_setup_emergency_key)
+        self.calc_page.party_selected.connect(self._select_calc_party)
 
         self._build_menu_shell()
         self._set_session_shell(False)
@@ -232,6 +234,11 @@ class MainWindow(QMainWindow):
         self.find_freeze_action.triggered.connect(self._on_mode_find_freeze)
         self.modes_group.addAction(self.find_freeze_action)
         self.modes_menu.addAction(self.find_freeze_action)
+
+        self.calc_action = QAction("Calc", self, checkable=True)
+        self.calc_action.triggered.connect(self._on_mode_calc)
+        self.modes_group.addAction(self.calc_action)
+        self.modes_menu.addAction(self.calc_action)
 
         self.help_menu = menu.addMenu("Help")
         self.help_user_guide_action = QAction("User guide", self)
@@ -422,7 +429,7 @@ class MainWindow(QMainWindow):
             QPushButton#logoutButton:pressed {
                 background: #9d1717;
             }
-            QTableWidget {
+            QTableWidget, QTableView#calcPlayers {
                 border: 1px solid #d3dce8;
                 gridline-color: #ecf1f7;
                 background: #ffffff;
@@ -525,6 +532,10 @@ class MainWindow(QMainWindow):
         if checked:
             self._switch_app_mode("findfreeze")
 
+    def _on_mode_calc(self, checked=False):
+        if checked:
+            self._switch_app_mode("calc")
+
     def _set_session_shell(self, active):
         self.logout_button.setVisible(active)
         self.logout_button.setEnabled(active)
@@ -541,6 +552,8 @@ class MainWindow(QMainWindow):
             return self.anti_freeze_page
         if target_mode == "findfreeze":
             return self.find_freeze_page
+        if target_mode == "calc":
+            return self.calc_page
         return self.session_page
 
     def _set_status(self, text, is_error=False):
@@ -556,6 +569,7 @@ class MainWindow(QMainWindow):
         self.anti_afk_action.setChecked(mode == "antiafk")
         self.anti_freeze_action.setChecked(mode == "antifreeze")
         self.find_freeze_action.setChecked(mode == "findfreeze")
+        self.calc_action.setChecked(mode == "calc")
 
     def _sync_refresh_interval_controls(self, value):
         self.session_page.set_interval_value(value)
@@ -569,7 +583,7 @@ class MainWindow(QMainWindow):
         )
 
     def _switch_app_mode(self, mode):
-        if mode not in ("prefire", "finishoff", "antiafk", "antifreeze", "findfreeze"):
+        if mode not in ("prefire", "finishoff", "antiafk", "antifreeze", "findfreeze", "calc"):
             return
         if mode == self.app_mode and self.stack.currentWidget() == self._page_for_app_mode(mode):
             return
@@ -601,15 +615,35 @@ class MainWindow(QMainWindow):
             self.anti_freeze_page.reset_selection_to_default()
             self.anti_freeze_page.set_presence_state(self.last_game_state)
             self.anti_freeze_page.set_status("")
-        else:
+        elif mode == "findfreeze":
             self.find_freeze_page.set_status("")
+        elif mode == "calc":
+            self.calc_page.set_presence_state(self.last_game_state)
+            self._select_calc_party(self._calc_manual_id)
 
         self._refresh_emergency_caption()
         self._switch_page(self._page_for_app_mode(mode))
         if self.help_dialog is not None:
             self.help_dialog.set_selected_mode(mode)
 
+    def _select_calc_party(self, game_id):
+        if self.app_mode != "calc":
+            return
+        self._calc_manual_id = game_id
+        self._calc_generation += 1
+        self.calc_page.begin_selection(game_id)
+        if self.log_worker is not None:
+            self.log_worker.set_calc_request((self._calc_generation, game_id))
+
+    def on_calc_state(self, generation, view):
+        if self.app_mode == "calc" and generation == self._calc_generation and not self._pending_auth_message and not self._closing:
+            self.calc_page.present(view, self._calc_manual_id)
+
     def _stop_process_for_mode(self, mode, status_text):
+        if mode == "calc" and self.log_worker is not None:
+            self.log_worker.set_calc_request(None)
+            return
+
         if mode == "prefire":
             if self.fast_worker is not None and self.fast_vote_active:
                 self.fast_worker.stop_voting(status_text)
@@ -752,6 +786,7 @@ class MainWindow(QMainWindow):
             (monitor.players_changed, self.session_page.set_available_players),
             (monitor.game_over, self.on_game_over),
             (monitor.log_finalized, self.on_log_finalized),
+            (monitor.calc_changed, self.on_calc_state),
             (monitor.monitor_error, self.on_monitor_error),
             (monitor.session_expired, self.on_session_expired),
         ))
@@ -821,6 +856,9 @@ class MainWindow(QMainWindow):
         if all(worker.client is not old_client for worker in self._retired_workers):
             self._close_client_async(old_client)
         self.last_finished_freeze = None
+        self._calc_manual_id = ""
+        self._calc_generation += 1
+        self.calc_page.reset()
         self.find_freeze_page.set_timeline(None)
         self.find_freeze_page.set_status("")
         self.find_freeze_page.auto_advance.setChecked(True)
@@ -1159,6 +1197,8 @@ class MainWindow(QMainWindow):
         else:
             set_game_status(self.finish_off_page.in_game_label, state.get("in_game", False), state.get("ping_ms"))
         self.find_freeze_page.set_presence_state(state)
+        if self.app_mode == "calc":
+            self.calc_page.set_presence_state(state)
         timeline = state.get("freeze_timeline")
         if not state.get("party_id"):
             timeline = self.last_finished_freeze or timeline
@@ -1183,7 +1223,7 @@ class MainWindow(QMainWindow):
 
     def on_game_over(self):
         self._clear_transient_error(restore_status=False)
-        if self.app_mode == "finishoff":
+        if self.app_mode in ("finishoff", "calc"):
             return
         if self.fast_worker is not None and self.fast_vote_active:
             self._stop_active_process("Game is over. Prefire stopped.", preserve_targets=False)
@@ -1212,7 +1252,7 @@ class MainWindow(QMainWindow):
     def on_monitor_error(self, text):
         if self.app_mode == "finishoff":
             self.finish_off_page.phase_label.setText("Waiting for a fresh game log.")
-        else:
+        elif self.app_mode != "calc":
             self._show_transient_error(text)
 
     def on_mode_switched(self, mode):

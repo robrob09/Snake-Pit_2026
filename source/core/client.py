@@ -10,6 +10,7 @@ from urllib.parse import unquote_plus, urljoin, urlsplit
 import requests
 from requests.adapters import HTTPAdapter
 
+from .calc import current_twilight_parties
 from .finish_off import LogReceipt
 from .freeze import build_freeze_timeline
 from .http_policy import RequestBackoff, retry_after_seconds, transport_error
@@ -31,6 +32,7 @@ class MafiaClient:
         self.chat_page_url = "https://www.mafiaonline.ru/games/chat/chat.php"
         self.chat_url = "https://www.mafiaonline.ru/games/chat/text_xml.php"
         self.ajax_url = "https://www.mafiaonline.ru/games/_ajax.php"
+        self.api_url = "https://www.mafiaonline.ru/api/api.php"
         self.timeout = (3, 5)
         self.lock = threading.Lock()
         self.log_lock = threading.Lock()
@@ -167,6 +169,34 @@ class MafiaClient:
         with self.lock:
             _, error = self._request(self.session, "get", "game", self.game_url)
         return error or self.fetch_presence_state()
+
+    def fetch_display_name(self):
+        with self.lock:
+            response, error = self._request(
+                self.session, "get", "display_name", self.chat_page_url,
+                headers={"Cache-Control": "no-cache", "Pragma": "no-cache"},
+            )
+        if error:
+            return error
+        nickname = GamePageParser.parse_display_name(response.content)
+        if not nickname:
+            return self._error("displayed nickname missing from the chat page")
+        return {"ok": True, "nickname": nickname}
+
+    def fetch_current_parties(self):
+        with self.log_lock:
+            response, error = self._request(
+                self.log_session, "get", "current_parties", self.api_url, authenticated=False,
+                params={"action": "log", "param": "current"},
+                headers={"Cache-Control": "no-cache", "Pragma": "no-cache"},
+            )
+        if error:
+            return error
+        try:
+            parties = current_twilight_parties(response.json())
+        except ValueError as exc:
+            return self._error(str(exc))
+        return {"ok": True, "parties": parties}
 
     def fetch_vote_state(self, *, reader=None, party_id=None, max_age_ms=DEFAULT_REFRESH_MS):
         requested = time.monotonic()

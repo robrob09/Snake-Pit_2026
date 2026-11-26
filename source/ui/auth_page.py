@@ -13,6 +13,8 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
+from .controls import scrollable_form
+
 
 class HoverUnderlineCheckBox(QCheckBox):
     def __init__(self, text="", parent=None):
@@ -66,12 +68,11 @@ class AuthPage(QWidget):
     def __init__(self):
         super().__init__()
         self.password_visible = False
-        self._field_width = 360
         self._loading = False
         self._build_ui()
 
     def _build_ui(self):
-        root = QVBoxLayout(self)
+        root = scrollable_form(self)
         root.setContentsMargins(24, 24, 24, 24)
         root.setSpacing(0)
 
@@ -93,13 +94,11 @@ class AuthPage(QWidget):
 
         self.login_edit = QLineEdit()
         self.login_edit.setPlaceholderText("Login")
-        self.login_edit.setFixedWidth(self._field_width)
-        card_layout.addWidget(self.login_edit, alignment=Qt.AlignLeft)
+        card_layout.addWidget(self.login_edit)
 
         self.password_edit = QLineEdit()
         self.password_edit.setPlaceholderText("Password")
         self.password_edit.setEchoMode(QLineEdit.Password)
-        self.password_edit.setFixedWidth(self._field_width)
         self.password_toggle_button = QToolButton(self.password_edit)
         self.password_toggle_button.setText("Show")
         self.password_toggle_button.setCursor(Qt.ArrowCursor)
@@ -109,7 +108,7 @@ class AuthPage(QWidget):
         self.password_edit.installEventFilter(self)
         self._layout_password_button()
         self.password_edit.textChanged.connect(self._on_password_text_changed)
-        card_layout.addWidget(self.password_edit, alignment=Qt.AlignLeft)
+        card_layout.addWidget(self.password_edit)
 
         self.save_checkbox = HoverUnderlineCheckBox("Save for future logins")
         self.save_checkbox.setToolTip("Save login and password locally in AppData/auth.json for future logins.")

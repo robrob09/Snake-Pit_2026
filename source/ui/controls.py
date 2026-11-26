@@ -1,0 +1,54 @@
+from PyQt5.QtCore import Qt, pyqtSignal
+from PyQt5.QtWidgets import QComboBox, QFrame, QScrollArea, QStackedWidget, QVBoxLayout, QWidget
+
+
+class PopupComboBox(QComboBox):
+    popup_closed = pyqtSignal()
+
+    def __init__(self):
+        super().__init__()
+        self.popup_open = False
+
+    def showPopup(self):
+        if self.count():
+            self.popup_open = True
+            super().showPopup()
+
+    def hidePopup(self):
+        was_open = self.popup_open
+        self.popup_open = False
+        super().hidePopup()
+        if was_open:
+            self.popup_closed.emit()
+
+
+class PageStack(QStackedWidget):
+    def __init__(self):
+        super().__init__()
+        self.currentChanged.connect(self.updateGeometry)
+
+    def minimumSizeHint(self):
+        page = self.currentWidget()
+        return super().minimumSizeHint() if page is None else page.minimumSizeHint()
+
+
+def scrollable_form(page):
+    outer = QVBoxLayout(page)
+    outer.setContentsMargins(0, 0, 0, 0)
+    scroll = QScrollArea()
+    scroll.setFrameShape(QFrame.NoFrame)
+    scroll.setWidgetResizable(True)
+    scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    body = QWidget()
+    scroll.setWidget(body)
+    outer.addWidget(scroll)
+    return QVBoxLayout(body)
+
+
+def resize_to_screen(window, width, height):
+    screen = (window.parentWidget() or window).screen()
+    if screen is not None:
+        area = screen.availableGeometry()
+        width = min(width, area.width() - 24)
+        height = min(height, area.height() - 48)
+    window.resize(width, height)

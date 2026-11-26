@@ -1,19 +1,24 @@
 from argparse import ArgumentParser
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
+from dataclasses import replace
 from datetime import datetime
 from difflib import SequenceMatcher
 import gzip
 from hashlib import sha256
+from html import unescape
 import json
 from pathlib import Path
+import re
 import sqlite3
 import sys
 from time import perf_counter
 
 from log_corpus import DEFAULT_CORPUS, ROOT, log_path
+from selectolax.lexbor import LexborHTMLParser
 
 sys.path.insert(0, str(ROOT / "source"))
+from core.calc import TWILIGHT, calculate_day_lives
 from core.freeze import FreezeTracker, analyze_freeze, build_freeze_timeline
 from core.log_parser import SERVER_ZONE
 from core.parser import LogPageParser
@@ -21,6 +26,8 @@ from core.parser import LogPageParser
 
 RESULTS = {0: "stopped", 1: "draw", 2: "law", 3: "mafia", 4: "maniac", 5: "yakuza"}
 RARE = {"auto_night", "auto_omon", "day_omon", "night_omon", "automatic_jail", "acquittal", "role_change", "freeze_failed", "immunity", "thaw", "timeout", "saved", "duration"}
+SHORT_ROWS = re.compile(r"<br\b[^>]*>", re.I)
+HTML_TAG = re.compile(r"<[^>]+>")
 
 
 def _matches(item, fields):
@@ -156,8 +163,91 @@ def _freeze_replay(log):
     return archived.assessment(), counts, Counter(reason for _, reason in incomplete), disagreements, freeze_examples
 
 
+def _short_log_damage(data):
+    tree = LexborHTMLParser(data)
+    short = tree.css_first("#log_short")
+    if short is None:
+        for heading in tree.css("h4"):
+            if heading.text(strip=True).casefold() == "краткий лог игры":
+                short = heading.parent.next
+                while short is not None and (short.tag != "div" or "panel-body" not in short.attrs.get("class", "").split()):
+                    short = short.next
+                break
+    if short is None:
+        raise ValueError("short log missing")
+
+    damage = Counter()
+    for row in SHORT_ROWS.split(short.inner_html):
+        text = " ".join(unescape(HTML_TAG.sub("", row)).split())
+        _, marker, tail = text.partition("удар по репутации жителя города ")
+        if marker:
+            name, amount = tail.rsplit(" ", 1)
+            damage[(name.casefold(), abs(int(amount.rstrip(".").replace("−", "-").replace("–", "-"))))] += 1
+    return damage
+
+
+def _verify_calc(data, log):
+    rows = {player.name: player for player in calculate_day_lives(log)}
+    if log.street_code != TWILIGHT:
+        return Counter(skipped=1), ["Calc accepted a non-Twilight log"] if rows else []
+
+    counts = Counter(twilight_logs=1)
+    problems = []
+    if set(rows) != set(log.players):
+        problems.append("Calc roster differs from the declared participants")
+    size = len(log.players)
+    counts[f"roster/{size}"] += 1
+    starting_hp = 20 if size < 9 else 25 if size < 12 else 30
+    try:
+        expected_hits = _short_log_damage(data)
+    except ValueError as error:
+        return counts, [f"cannot verify short log hits ({error})"]
+    actual_hits = Counter((event.target.casefold(), abs(event.value)) for event in log.events if event.kind == "day_hit")
+    if expected_hits != actual_hits:
+        problems.append("day hits differ from the short log")
+    counts["day_hits"] += expected_hits.total()
+    totals = Counter()
+    for (name, hit), count in expected_hits.items():
+        totals[name] += hit * count
+
+    promoted = any(event.kind == "role_change" and event.role == "sergeant" for event in log.events)
+    for picture in log.picture_players:
+        player = rows.get(picture.name)
+        if player is None:
+            problems.append(f"{picture.name} missing from Calc roster")
+            continue
+        counts[f"status/{player.status}"] += 1
+        if player.role:
+            counts[f"role/{player.role}"] += 1
+        if player.status != picture.status:
+            problems.append(f"{picture.name} status differs from picture ({player.status}/{picture.status})")
+        if player.role != picture.role:
+            if promoted and picture.role == "sergeant" and player.role == "commissioner":
+                counts["promoted_sergeants"] += 1
+            else:
+                problems.append(f"{picture.name} role differs from picture ({player.role}/{picture.role})")
+        expected_hp = max(0, starting_hp - totals[picture.name.casefold()]) if picture.status == "alive" else None
+        if player.hp != expected_hp:
+            problems.append(f"{picture.name} lives differ from the short log ({player.hp}/{expected_hp})")
+
+    cumulative = Counter()
+    for event in log.events:
+        if event.kind == "day_hit":
+            cumulative[event.target] += abs(event.value)
+        elif event.kind == "jail" and event.reason == "reputation":
+            damage = cumulative[event.target]
+            counts["reputation_jails"] += 1
+            if size == 22 and damage == 30:
+                counts["22_players_jailed_at_30"] += 1
+            before_jail = replace(log, state="active", events=log.events[:event.index], picture_players=())
+            player = next((row for row in calculate_day_lives(before_jail) if row.name == event.target), None)
+            if damage < starting_hp or player is None or (player.hp, player.status) != (0, "pending_jail"):
+                problems.append(f"incorrect lives before reputation jail of {event.target} at event {event.index}")
+    return counts, problems
+
+
 def _verify(task):
-    root, row, case = task
+    root, row, case, check_calc = task
     game_id, day, street, constructor, total_players, result, digest = row
     began = perf_counter()
     try:
@@ -228,6 +318,7 @@ def _verify(task):
         "incomparable_freezes": incomparable_freezes,
         "freeze_disagreements": freeze_disagreements,
         "timing": timing,
+        "calc": _verify_calc(data, log) if check_calc else (Counter(), []),
         "ms": 1000 * (perf_counter() - began),
     }
 
@@ -254,7 +345,7 @@ def _saved_results(args):
     else:
         wanted = set(map(int, case_map))
     missing = sorted(wanted - {row[0] for row in rows})
-    tasks = ((args.corpus, row, case_map.get(str(row[0]), {})) for row in rows)
+    tasks = ((args.corpus, row, case_map.get(str(row[0]), {}), args.calc) for row in rows)
     return (status, day_status, missing, tasks, download_errors, index_errors)
 
 
@@ -296,6 +387,9 @@ def check(args):
     compared_freezes = Counter()
     incomparable_freezes = []
     freeze_disagreements = []
+    calc_counts = Counter()
+    calc_problems = []
+    extra_logs = []
     with ProcessPoolExecutor(max_workers=args.jobs) as pool:
         for result in pool.map(_verify, tasks, chunksize=8):
             gid = result["id"]
@@ -327,6 +421,24 @@ def check(args):
             if result["incomparable_freezes"]:
                 incomparable_freezes.append({"id": gid, "reasons": result["incomparable_freezes"]})
             freeze_disagreements.extend((gid, message) for message in result["freeze_disagreements"])
+            calc_checks, problems = result["calc"]
+            calc_counts.update(calc_checks)
+            calc_problems.extend((gid, message) for message in problems)
+    for path in args.extra_calc_log:
+        try:
+            data = path.read_bytes()
+            if path.suffix == ".gz":
+                data = gzip.decompress(data)
+            log = LogPageParser.parse(data)
+            if not log.is_over or log.street_code != TWILIGHT:
+                raise ValueError("expected a completed Twilight game")
+            keep, problems = _verify_calc(data, log)
+        except (OSError, EOFError, ValueError) as error:
+            calc_problems.append((path.name, str(error)))
+            continue
+        calc_counts.update(keep)
+        calc_problems.extend((log.game_id, message) for message in problems)
+        extra_logs.append(log.game_id)
     timings.sort()
     elapsed = perf_counter() - began
     report = {
@@ -358,13 +470,18 @@ def check(args):
         "download_errors": download_errors,
         "index_errors": index_errors,
     }
-    dest = args.report or args.corpus / "verification.json"
+    if args.calc:
+        report["calc"] = {"checks": calc_counts, "extra_logs": extra_logs, "disagreements": calc_problems}
+    dest = args.report or args.corpus / ("calc-verification.json" if args.calc else "verification.json")
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(".tmp")
     tmp.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(dest)
     print(f"Verified {len(timings)} logs in {elapsed:.1f}s, {len(failures)} failures, {len(freeze_disagreements)} freeze disagreements, {len(missing)} missing IDs. {dest}")
-    return int(not timings or bool(failures or missing or freeze_disagreements))
+    if args.calc:
+        print(f"Calc checked {calc_counts['twilight_logs']} Twilight logs ({len(extra_logs)} extra), "
+              f"{calc_counts['reputation_jails']} reputation jails, {len(calc_problems)} disagreements.")
+    return int(not timings or bool(failures or missing or freeze_disagreements or calc_problems))
 
 
 if __name__ == "__main__":
@@ -375,7 +492,11 @@ if __name__ == "__main__":
     parser.add_argument("--baseline", type=Path, help="verify the saved files from this previous report")
     parser.add_argument("--ids", nargs="+", type=int)
     parser.add_argument("--jobs", type=int, default=4)
+    parser.add_argument("--calc", action="store_true", help="verify Calc lives, roles and statuses against the archive")
+    parser.add_argument("--extra-calc-log", action="append", type=Path, default=[], help="also verify a standalone Twilight HTML or HTML.GZ log")
     arguments = parser.parse_args()
-    if arguments.baseline and arguments.report is None:
+    if arguments.extra_calc_log:
+        arguments.calc = True
+    if arguments.baseline and not arguments.calc and arguments.report is None:
         arguments.report = arguments.corpus / "findfreeze-verification.json"
     raise SystemExit(check(arguments))

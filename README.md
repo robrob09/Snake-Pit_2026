@@ -1,6 +1,6 @@
 ## SnakePit
 
-SnakePit is a PyQt5 desktop application for Mafia Online helper workflows, including Prefire, FinishOff, AntiAFK, AntiFreeze and FindFreeze modes.
+SnakePit is a PyQt5 desktop application for Mafia Online helper workflows, including Prefire, FinishOff, AntiAFK, AntiFreeze, FindFreeze and Calc modes.
 
 ### Features
 
@@ -9,6 +9,7 @@ SnakePit is a PyQt5 desktop application for Mafia Online helper workflows, inclu
 - AntiAFK mode
 - AntiFreeze mode
 - FindFreeze mode with live boss status, freeze candidates and turn history
+- Calc mode with live daytime lives and confirmed departures for Twilight Alley
 - local portable AppData storage
 - editable AntiAFK messages
 - portable Windows build support
@@ -67,6 +68,12 @@ snakepit
 Open **Modes → FinishOff** during a game day, choose a target, and press **Start** to schedule a vote. The time offset uses milliseconds from −5000 to +5000. The default is −2000 ms for a day observed from the start and −3000 ms when the start is estimated from the log. Manual offsets are saved. **Reset to default** restores automatic selection.
 
 The game status shows the HTTP round-trip time in every mode. FinishOff uses the latest opening event and accounts for both the log's arrival and the outgoing vote. The scheduled time is shown in the local time zone. A fresh log and vote form must confirm the same open day before the vote is sent.
+
+### Calc
+
+Open **Modes → Calc** to watch a Twilight Alley party. **Авто** follows your current Twilight game, then the newest active one with your displayed nickname or passport, then the newest active Twilight game. Choose a party by number to keep it selected when changing modes or joining another game. The log refresh uses the shared app setting with a 200 ms default.
+
+Starting daytime lives are 20 for 6–8 players, 25 for 9–11 and 30 for 12–22. A bold gray zero marks a player awaiting jail. Confirmed jail, timeout and death replace the number with a status symbol.
 
 ### Local user data
 

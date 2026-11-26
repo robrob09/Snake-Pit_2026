@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 from PyQt5.QtCore import QThread, pyqtSignal
 
+from .calc import CalcMonitor
 from .finish_off import DayTracker, read_day_phase
 from .refresh import DEFAULT_REFRESH_MS, REFRESH_STEP_MS
 
@@ -774,6 +775,7 @@ class LogMonitorWorker(QThread):
     log_finalized = pyqtSignal(object, object)
     monitor_error = pyqtSignal(str)
     session_expired = pyqtSignal(str)
+    calc_changed = pyqtSignal(object, object)
 
     def __init__(self, client, interval_ms=DEFAULT_REFRESH_MS):
         super().__init__()
@@ -792,6 +794,9 @@ class LogMonitorWorker(QThread):
         self._finished_id = ""
         self._finished_log = None
         self._pending_final = None
+        self._calc_request = None
+        self._calc_monitor = CalcMonitor(client)
+        self._last_calc = None
 
     def stop_thread(self):
         self._stopped.set()
@@ -800,6 +805,11 @@ class LogMonitorWorker(QThread):
     def set_interval_ms(self, value):
         self._interval_ms = max(REFRESH_STEP_MS, value)
         self._wake.set()
+
+    def set_calc_request(self, request):
+        self._calc_request = request
+        if request is not None:
+            self._wake.set()
 
     @staticmethod
     def _backoff(failures):
@@ -887,6 +897,23 @@ class LogMonitorWorker(QThread):
             state.update(in_party=False, party_id="", game_id="", role="", options=[], can_vote=False, players=[])
         return state
 
+    def _refresh_calc(self):
+        request = self._calc_request
+        if request is None or self._stopped.is_set():
+            return
+
+        def still_open():
+            return request is self._calc_request and not self._stopped.is_set()
+
+        view = self._calc_monitor.poll(
+            request, self._last_state or {}, self._finished_log, time.monotonic(), still_open=still_open,
+        )
+        if view is not None and still_open():
+            result = (request[0], view)
+            if result != self._last_calc:
+                self._last_calc = result
+                self.calc_changed.emit(*result)
+
     def run(self):
         failures = 0
         while True:
@@ -914,6 +941,7 @@ class LogMonitorWorker(QThread):
                     break
                 self._publish(state)
                 self._refresh_final(time.monotonic())
+            self._refresh_calc()
             period = max(self._interval_ms / 1000, self._backoff(failures) if failures else 0)
             delay = max(0, period - (time.monotonic() - cycle_start), state.get("retry_after", 0))
             self._wake.wait(min(delay, threading.TIMEOUT_MAX))

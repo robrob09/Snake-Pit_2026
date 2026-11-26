@@ -27,7 +27,8 @@ class FinishOffPage(SessionPage):
         self.status_label.setTextFormat(Qt.PlainText)
 
         self.phase_label = QLabel("The first game day has not started yet.")
-        root = self.layout()
+        self.phase_label.setWordWrap(True)
+        root = self.form_layout
         root.insertWidget(root.indexOf(self.blocks_grid_widget), self.phase_label)
 
         offset_row = QHBoxLayout()
@@ -47,9 +48,9 @@ class FinishOffPage(SessionPage):
         self.reset_offset_button = QPushButton("Reset to default")
         self.reset_offset_button.setObjectName("secondaryButton")
         self.reset_offset_button.clicked.connect(self._reset_offset)
-        offset_row.addWidget(self.reset_offset_button)
         offset_row.addStretch(1)
         self.targets_block.layout().addLayout(offset_row)
+        self.targets_block.layout().addWidget(self.reset_offset_button, alignment=Qt.AlignLeft)
 
         self.timing_warning = QLabel("The exact end time of this day cannot be calculated.")
         self.timing_warning.setStyleSheet("color: #8a6d00;")
@@ -58,6 +59,7 @@ class FinishOffPage(SessionPage):
         self.targets_block.layout().addWidget(self.timing_warning)
 
         self.schedule_label = QLabel()
+        self.schedule_label.setWordWrap(True)
         self.schedule_label.setToolTip("Scheduled send time in your local time zone")
         self.targets_block.layout().addWidget(self.schedule_label)
         self.set_schedule(None)

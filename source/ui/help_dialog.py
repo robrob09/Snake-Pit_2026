@@ -13,19 +13,21 @@ from PyQt5.QtWidgets import (
 
 from core.help_content import DEFAULT_HELP_MODE_KEY, HELP_CONTENT
 
+from .controls import resize_to_screen
+
 
 class HelpDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("SnakePit Help")
         self.setModal(False)
-        self.resize(760, 660)
 
         self._app_mode_keys = list(HELP_CONTENT.keys())
 
         self._build_ui()
         self._populate_app_modes()
         self.set_selected_mode(DEFAULT_HELP_MODE_KEY)
+        resize_to_screen(self, 760, 660)
 
     def _build_ui(self):
         root = QVBoxLayout(self)

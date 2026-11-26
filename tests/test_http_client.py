@@ -1,19 +1,24 @@
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
 import socket
 import threading
+import time
 import unittest
 from unittest.mock import Mock, patch
 
 import requests
+from PyQt5.QtWidgets import QApplication
 from urllib3.exceptions import MaxRetryError
 
 from test_log_integration import response
 from test_log_parser import page
+from test_calc import game_html, hit, jail, listed
 from core.client import MafiaClient
 from core.http_policy import RequestBackoff, retry_after_seconds, transport_error
 from core.parser import LogPageParser
+from ui.main_window import MainWindow
 
 
 def vote_form(party_id):
@@ -176,7 +181,8 @@ class LoopbackTests(unittest.TestCase):
                 pass
 
             def do_GET(self):
-                self.reply(test.get_result)
+                result = test.get_result
+                self.reply(result(self.path.split("?", 1)[0]) if callable(result) else result)
 
             def do_POST(self):
                 self.rfile.read(int(self.headers.get("Content-Length", "0")))
@@ -210,6 +216,58 @@ class LoopbackTests(unittest.TestCase):
         self.client.site_url = f"http://127.0.0.1:{self.server.server_port}"
         self.client.ajax_url = f"{self.client.site_url}/presence"
         self.client.vote_url = f"{self.client.site_url}/vote"
+
+    def test_calc_window_replays_changing_http_log_on_shared_monitor(self):
+        app = QApplication.instance() or QApplication([])
+        app.setQuitOnLastWindowClosed(False)
+        self.client.api_url = f"{self.client.site_url}/current"
+        self.client.chat_page_url = f"{self.client.site_url}/chat"
+        names = ("Лера", "Паспорт", *(f"Игрок {i}" for i in range(20)))
+        current = json.dumps({"r": "ok", "games": [listed(102, "Другой"), listed(101, "Паспорт")]})
+        source = {
+            "/presence": '{"n":0,"u":[]}',
+            "/current": current,
+            "/chat": "<script>const myName = 'Паспорт';</script>",
+            "/log/101": game_html(hit("Лера", 29), players=names),
+        }
+
+        def get(path):
+            return (200, source[path].encode("utf-8"), {"Content-Type": "text/html; charset=utf-8"})
+
+        self.get_result = get
+        with patch.object(MainWindow, "_ensure_user_json_defaults"), patch.object(MainWindow, "_load_auth"):
+            window = MainWindow()
+        window.client.close()
+        window.client = self.client
+        window._set_session_shell(True)
+        window.show()
+        window.start_workers()
+        window.calc_action.trigger()
+        model = window.calc_page.model
+
+        def await_hp(expected):
+            deadline = time.monotonic() + 2
+            while model.index(0, 1).data() != expected and time.monotonic() < deadline:
+                app.processEvents()
+                time.sleep(0.01)
+            self.assertEqual(model.index(0, 1).data(), expected)
+
+        try:
+            await_hp("1")
+            self.assertEqual(model.index(21, 0).data(), "Паспорт")
+            source["/log/101"] = game_html(hit("Лера", 29), hit("Лера", 1, "00:13"), players=names)
+            await_hp("0")
+            source["/log/101"] = game_html(hit("Лера", 29), hit("Лера", 1, "00:13"), jail("Лера", "Босс"), players=names)
+            await_hp("#")
+            self.assertTrue(all(method == "GET" for method, _ in self.requests))
+            self.assertNotIn(("GET", "/log/102"), self.requests)
+        finally:
+            window.close()
+            deadline = time.monotonic() + 2
+            while window.isVisible() and time.monotonic() < deadline:
+                app.processEvents()
+                time.sleep(0.01)
+            self.assertFalse(window.isVisible())
 
     def test_failed_socket_recovers_via_next_scheduled_get(self):
         self.assertTrue(self.client.fetch_presence_state()["ok"])

@@ -3,20 +3,18 @@ from PyQt5.QtGui import QCursor
 from PyQt5.QtWidgets import (
     QComboBox,
     QFrame,
-    QGridLayout,
     QHBoxLayout,
     QLabel,
     QPushButton,
     QSizePolicy,
-    QSpinBox,
     QToolTip,
     QVBoxLayout,
     QWidget,
 )
 
-from core.refresh import DEFAULT_REFRESH_MS, MAX_REFRESH_MS, REFRESH_STEP_MS
 
-from .game_status import set_game_status
+from .controls import scrollable_form
+from .game_status import GameStatusGrid, set_game_status
 from .queue_table import TargetQueueTable
 
 
@@ -71,62 +69,18 @@ class SessionPage(QWidget):
         self._apply_mode_ui()
 
     def _build_ui(self):
-        root = QVBoxLayout(self)
+        root = self.form_layout = scrollable_form(self)
         root.setContentsMargins(18, 12, 18, 18)
         root.setSpacing(10)
         root.setAlignment(Qt.AlignTop)
 
-        self.status_grid_widget = QWidget()
-        self.status_grid_widget.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-        status_grid = QGridLayout(self.status_grid_widget)
-        status_grid.setContentsMargins(0, 0, 0, 0)
-        status_grid.setHorizontalSpacing(14)
-        status_grid.setVerticalSpacing(8)
-        status_grid.setRowMinimumHeight(0, 36)
-        status_grid.setRowMinimumHeight(1, 36)
-        for col in range(3):
-            status_grid.setColumnStretch(col, 1)
-
-        self.in_game_label = QLabel("")
-        self.in_game_label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        self.in_game_label.setToolTip("HTTP round-trip time to the game server")
-        status_grid.addWidget(self.in_game_label, 0, 0, 1, 1, Qt.AlignLeft | Qt.AlignVCenter)
-
-        self.party_label = QLabel("")
-        self.party_label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        status_grid.addWidget(self.party_label, 0, 1, 1, 1, Qt.AlignLeft | Qt.AlignVCenter)
-
-        self.role_label = QLabel("")
-        self.role_label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        status_grid.addWidget(self.role_label, 0, 2, 1, 1, Qt.AlignLeft | Qt.AlignVCenter)
-
-        self.location_label = QLabel("-")
-        self.location_label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        status_grid.addWidget(self.location_label, 1, 0, 1, 1, Qt.AlignLeft | Qt.AlignVCenter)
-
-        interval_block = QWidget()
-        interval_layout = QHBoxLayout(interval_block)
-        interval_layout.setContentsMargins(0, 0, 0, 0)
-        interval_layout.setSpacing(8)
-        interval_layout.addWidget(QLabel("Refresh interval:"), 0, Qt.AlignVCenter)
-
-        self.interval_spin = QSpinBox()
-        self.interval_spin.setRange(REFRESH_STEP_MS, MAX_REFRESH_MS)
-        self.interval_spin.setSingleStep(REFRESH_STEP_MS)
-        self.interval_spin.setValue(DEFAULT_REFRESH_MS)
-        self.interval_spin.setSuffix("")
-        self.interval_spin.setMaximumWidth(120)
-        self.interval_spin.valueChanged.connect(self.interval_changed.emit)
-        interval_layout.addWidget(self.interval_spin, 0, Qt.AlignVCenter)
-        interval_layout.addWidget(QLabel("ms"), 0, Qt.AlignVCenter)
-        interval_layout.addStretch(1)
-
-        status_grid.addWidget(interval_block, 1, 1, 1, 1, Qt.AlignLeft | Qt.AlignVCenter)
-
-        self.bottom_right_label = QLabel("")
-        self.bottom_right_label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        status_grid.addWidget(self.bottom_right_label, 1, 2, 1, 1, Qt.AlignLeft | Qt.AlignVCenter)
-
+        self.status_grid_widget = GameStatusGrid()
+        self.in_game_label = self.status_grid_widget.in_game_label
+        self.party_label = self.status_grid_widget.party_label
+        self.role_label = self.status_grid_widget.role_label
+        self.location_label = self.status_grid_widget.location_label
+        self.interval_spin = self.status_grid_widget.interval_spin
+        self.status_grid_widget.interval_changed.connect(self.interval_changed.emit)
         root.addWidget(self.status_grid_widget, 0, Qt.AlignTop)
 
         self.target_mode_row_widget = QWidget()
@@ -163,29 +117,32 @@ class SessionPage(QWidget):
         target_controls_layout.addWidget(self.target_label, 0, Qt.AlignVCenter)
 
         self.targets_combo = QComboBox()
-        self.targets_combo.setMinimumWidth(260)
+        self.targets_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.targets_combo.setMinimumContentsLength(10)
         self.targets_combo.setMaximumWidth(380)
         self.targets_combo.currentIndexChanged.connect(self._on_target_combo_changed)
         self.targets_combo.installEventFilter(self)
-        target_controls_layout.addWidget(self.targets_combo, 0, Qt.AlignTop)
+        target_controls_layout.addWidget(self.targets_combo, 1, Qt.AlignTop)
         self.target_label.setMinimumHeight(self.targets_combo.sizeHint().height())
 
+        target_actions = QHBoxLayout()
+        target_actions.setSpacing(8)
         self.add_button = QPushButton("Add")
-        self.add_button.setMaximumWidth(72)
         self.add_button.setObjectName("secondaryButton")
         self.add_button.clicked.connect(self._add_target)
         self.add_button.installEventFilter(self)
-        target_controls_layout.addWidget(self.add_button, 0, Qt.AlignTop)
+        target_actions.addWidget(self.add_button)
 
         self.reset_button = QPushButton("Reset")
-        self.reset_button.setMaximumWidth(72)
         self.reset_button.setObjectName("secondaryButton")
         self.reset_button.clicked.connect(self._reset_targets)
         self.reset_button.installEventFilter(self)
-        target_controls_layout.addWidget(self.reset_button, 0, Qt.AlignTop)
+        target_actions.addWidget(self.reset_button)
+        target_actions.addStretch(1)
         target_controls_layout.addStretch(1)
 
         targets_layout.addWidget(self.target_controls_widget, 0, Qt.AlignTop)
+        targets_layout.addLayout(target_actions)
 
         self.queue_table = TargetQueueTable(trash_icon_path=self.icon_paths.get("trash", ""))
         self.queue_table.remove_requested.connect(self._remove_target_at)
@@ -195,6 +152,7 @@ class SessionPage(QWidget):
         targets_layout.addWidget(self.queue_table, 0, Qt.AlignTop)
 
         self.next_target_label = QLabel("Next target: -")
+        self.next_target_label.setWordWrap(True)
         targets_layout.addWidget(self.next_target_label, 0, Qt.AlignTop)
 
         self.actions_block = QFrame()
@@ -243,15 +201,11 @@ class SessionPage(QWidget):
         self.actions_layout.addWidget(self.emergency_row_widget, 0, Qt.AlignTop)
 
         self.blocks_grid_widget = QWidget()
-        blocks_grid = QGridLayout(self.blocks_grid_widget)
-        blocks_grid.setContentsMargins(0, 0, 0, 0)
-        blocks_grid.setHorizontalSpacing(10)
-        blocks_grid.setVerticalSpacing(10)
-        for col in range(3):
-            blocks_grid.setColumnStretch(col, 1)
-
-        blocks_grid.addWidget(self.targets_block, 0, 0, 1, 2)
-        blocks_grid.addWidget(self.actions_block, 1, 0, 1, 2)
+        blocks_layout = QVBoxLayout(self.blocks_grid_widget)
+        blocks_layout.setContentsMargins(0, 0, 0, 0)
+        blocks_layout.setSpacing(10)
+        blocks_layout.addWidget(self.targets_block)
+        blocks_layout.addWidget(self.actions_block)
         root.addWidget(self.blocks_grid_widget, 0, Qt.AlignTop)
 
         self.status_label = QLabel("")

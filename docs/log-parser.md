@@ -92,6 +92,14 @@ FindFreeze показывает подтверждённый мороз, жив�
 
     python scripts/check_log_corpus.py --baseline AppData/parser-corpus/verification.json --jobs 6
 
+### Проверка дневных жизней в Calc
+
+Команда сверяет дневные удары с кратким логом, состояния и роли с итоговыми аватарами, нулевые жизни — с хронологией посадок по репутации. Два дополнительных лога на 22 игрока сохраняются отдельно от основного среза. [№4416550](https://www.mafiaonline.ru/log/4416550), [№4416779](https://www.mafiaonline.ru/log/4416779)
+
+    python scripts/check_log_corpus.py --calc --baseline AppData/parser-corpus/verification.json --extra-calc-log AppData/parser-corpus/calc-extra/4416550.html.gz --extra-calc-log AppData/parser-corpus/calc-extra/4416779.html.gz --jobs 8
+
+Результат записывается в `AppData/parser-corpus/calc-verification.json`.
+
 ## Сетевое поведение приложения
 
 Обновление по умолчанию составляет 200 мс, шаг интерфейса составляет 20 мс. Публичный лог загружается отдельной сессией и даёт состав в том же ответе. При временном сбое монитор показывает последнюю валидную информацию с признаком устаревания. Запоздавший результат одной партии хранится по её ID и может быть разобран после перехода в другую.

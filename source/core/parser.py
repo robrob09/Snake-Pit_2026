@@ -1,8 +1,16 @@
+import ast
+import json
 import re
 
 from bs4 import BeautifulSoup
 
 from .log_parser import LogPageParser
+
+
+_DISPLAY_NAME = re.compile(
+    r"""^\s*(?:var|let|const)\s+myName\s*=\s*("(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*')(?=[ \t]*(?:[;,]|$))""",
+    re.M,
+)
 
 
 class GamePageParser:
@@ -35,8 +43,6 @@ class GamePageParser:
 
     @staticmethod
     def extract_role(soup):
-        # Primary extraction: top summary row has 3 label/value pairs,
-        # where the last value is the player's current role.
         summary_row = soup.select_one("table.unselectable > tr, table.unselectable > tbody > tr")
         if summary_row is not None:
             tds = summary_row.find_all("td", recursive=False)
@@ -47,7 +53,6 @@ class GamePageParser:
                     if role_text:
                         return role_text
 
-        # Fallback extraction: search for a nearby label that resembles "role in game".
         for span in soup.select("span.text"):
             label = GamePageParser.clean_text(span.get_text()).casefold()
             has_normal_hint = "\u0440\u043e\u043b\u044c" in label and "\u0438\u0433\u0440" in label
@@ -66,6 +71,20 @@ class GamePageParser:
             role_text = GamePageParser.clean_text(role_span.get_text())
             if role_text:
                 return role_text
+        return ""
+
+    @staticmethod
+    def parse_display_name(page_html):
+        soup = BeautifulSoup(page_html, "html.parser")
+        for script in soup.find_all("script"):
+            match = _DISPLAY_NAME.search(script.string or "")
+            if match is not None:
+                literal = match[1]
+                try:
+                    name = json.loads(literal) if literal.startswith('"') else ast.literal_eval(literal)
+                except (SyntaxError, ValueError):
+                    return ""
+                return GamePageParser.clean_text(name)
         return ""
 
     @staticmethod

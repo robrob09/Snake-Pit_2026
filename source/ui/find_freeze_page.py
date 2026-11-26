@@ -1,6 +1,6 @@
 from html import escape
 
-from PyQt5.QtCore import QEvent, QSignalBlocker, QSize, QTimer, Qt, pyqtSignal
+from PyQt5.QtCore import QEvent, QSignalBlocker, QSize, QTimer, Qt
 from PyQt5.QtGui import QIcon
 from PyQt5.QtWidgets import (
     QApplication,
@@ -18,6 +18,7 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
+from .controls import PopupComboBox
 from .game_status import set_game_status
 
 
@@ -121,26 +122,6 @@ def _summary(view, players):
     return summary, cards
 
 
-class _TurnPicker(QComboBox):
-    popup_closed = pyqtSignal()
-
-    def __init__(self):
-        super().__init__()
-        self.popup_open = False
-
-    def showPopup(self):
-        if self.count():
-            self.popup_open = True
-            super().showPopup()
-
-    def hidePopup(self):
-        was_open = self.popup_open
-        self.popup_open = False
-        super().hidePopup()
-        if was_open:
-            self.popup_closed.emit()
-
-
 class _PlayerCard(QLabel):
     def __init__(self, name, parent):
         super().__init__(parent)
@@ -195,18 +176,17 @@ class FindFreezePage(QWidget):
 
         controls = QHBoxLayout()
         controls.setSpacing(14)
-        self.turn_picker = _TurnPicker()
+        self.turn_picker = PopupComboBox()
         self.turn_picker.setAccessibleName("Ход партии")
-        self.turn_picker.setMinimumContentsLength(14)
+        self.turn_picker.setMinimumContentsLength(8)
         self.turn_picker.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.turn_picker.setPlaceholderText("Ход партии")
         self.turn_picker.setMaxVisibleItems(10)
         self.auto_advance = QCheckBox("Автопереход")
         self.auto_advance.setChecked(True)
         self.auto_advance.setToolTip("Открывать новый ход автоматически")
-        controls.addWidget(self.turn_picker)
+        controls.addWidget(self.turn_picker, 1)
         controls.addWidget(self.auto_advance)
-        controls.addStretch(1)
         layout.addLayout(controls)
         self.turn_picker.activated[int].connect(self._turn_selected)
         self.turn_picker.popup_closed.connect(lambda: QTimer.singleShot(0, self._follow_latest))
@@ -215,6 +195,7 @@ class FindFreezePage(QWidget):
         status_row = QHBoxLayout()
         self.boss_status = QLabel()
         self.boss_status.setObjectName("freezeBossStatus")
+        self.boss_status.setWordWrap(True)
         self.stale_label = QLabel("Последний снимок")
         self.stale_label.setObjectName("freezeStale")
         self.stale_label.setToolTip("Обновление лога задерживается")

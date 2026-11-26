@@ -1,0 +1,200 @@
+from datetime import timedelta
+import json
+import os
+import unittest
+from unittest.mock import Mock, patch
+
+import requests
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PyQt5.QtCore import Qt
+from PyQt5.QtGui import QFontMetrics
+from PyQt5.QtTest import QTest
+from PyQt5.QtWidgets import QApplication
+
+from test_calc import catalogue, game, hit, jail, listed
+from core.calc import CalcView, calculate_day_lives
+from core.client import MafiaClient
+from core.workers import LogMonitorWorker
+from ui.calc_page import CalcPage
+from ui.main_window import MainWindow
+
+
+def reply(body, status=200):
+    response = requests.Response()
+    response.status_code = status
+    response._content = body.encode("utf-8")
+    response.headers["Content-Type"] = "text/html; charset=utf-8"
+    response.elapsed = timedelta(milliseconds=28)
+    return response
+
+
+class CalcHttpTests(unittest.TestCase):
+    def setUp(self):
+        self.client = MafiaClient()
+        self.addCleanup(self.client.close)
+        self.client.session.get = Mock()
+        self.client.log_session.get = Mock()
+
+    def test_public_catalogue_uses_public_session_and_official_arguments(self):
+        self.client.log_session.get.return_value = reply(json.dumps({"r": "ok", "games": [listed(50, "Паспорт")]}))
+        result = self.client.fetch_current_parties()
+        self.assertEqual([item.game_id for item in result["parties"]], ["50"])
+        call = self.client.log_session.get.call_args
+        self.assertEqual(call.args, (self.client.api_url,))
+        self.assertEqual(call.kwargs["params"], {"action": "log", "param": "current"})
+        self.client.session.get.assert_not_called()
+
+    def test_identity_comes_from_authenticated_chat_not_public_data(self):
+        self.client.session.get.return_value = reply("<script>const myName = 'Паспорт';</script>")
+        self.assertEqual(self.client.fetch_display_name()["nickname"], "Паспорт")
+        self.assertEqual(self.client.session.get.call_args.args, (self.client.chat_page_url,))
+        self.client.log_session.get.assert_not_called()
+
+    def test_identity_invalid_response_or_expired_session_has_no_guessed_name(self):
+        self.client.session.get.side_effect = [reply("missing identity"), reply("<input name=login><input name=pass>")]
+        self.assertFalse(self.client.fetch_display_name()["ok"])
+        self.assertTrue(self.client.fetch_display_name()["session_lost"])
+
+    def test_catalogue_rate_limit_shares_retry_after_with_log(self):
+        limited = reply("", 429)
+        limited.headers["Retry-After"] = "10"
+        self.client.log_session.get.return_value = limited
+        self.assertGreaterEqual(self.client.fetch_current_parties()["retry_after"], 10)
+        self.assertEqual(self.client.fetch_log_state("101")["error_kind"], "backoff")
+        self.client.log_session.get.assert_called_once()
+
+
+class CalcWorkerTests(unittest.TestCase):
+    def test_old_request_cannot_emit_after_switch_during_log_fetch(self):
+        client = Mock()
+        client.fetch_display_name.return_value = {"ok": True, "nickname": ""}
+        client.fetch_current_parties.return_value = {"ok": True, "parties": catalogue(listed(101), listed(102))}
+        worker = LogMonitorWorker(client)
+        emissions = []
+        worker.calc_changed.connect(lambda generation, view: emissions.append((generation, view.game_id)))
+        worker.set_calc_request((1, "101"))
+
+        def get_log(gid):
+            if gid == "101":
+                worker.set_calc_request((2, "102"))
+            return {"ok": True, "log": game(game_id=gid)}
+
+        client.fetch_log_state.side_effect = get_log
+        worker._refresh_calc()
+        self.assertEqual(emissions, [])
+        worker._refresh_calc()
+        self.assertEqual(emissions, [(2, "102")])
+        worker.set_calc_request(None)
+        worker._refresh_calc()
+        self.assertEqual(client.fetch_log_state.call_count, 2)
+
+
+class CalcUiTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.widget = CalcPage()
+        self.widget.resize(640, 300)
+        self.widget.show()
+        self.addCleanup(self.widget.close)
+        self.app.processEvents()
+        self.parties = catalogue(listed(101, "Лера"), listed(102, "Даша", vip=True))
+
+    def present(self, log, *, manual_id="", nickname=""):
+        self.widget.present(CalcView(self.parties, log.game_id, calculate_day_lives(log, nickname), "ready"), manual_id)
+        self.app.processEvents()
+
+    def test_zero_is_bold_and_gray_until_jail_then_status_is_symbol_only(self):
+        self.present(game(hit("Лера", 20)))
+        hp = self.widget.model.index(0, 1)
+        self.assertEqual(hp.data(), "0")
+        self.assertTrue(hp.data(Qt.FontRole).bold())
+        gray = self.widget.model.index(0, 0).data(Qt.BackgroundRole)
+        self.assertLess(gray.saturation(), 12)
+        self.present(game(hit("Лера", 20), jail("Лера", "Бандитка")))
+        self.assertEqual(hp.data(), "#")
+        self.assertIn("Мафия", hp.data(Qt.ToolTipRole))
+        self.assertLess(hp.data(Qt.BackgroundRole).alpha(), 255)
+        self.assertIsNone(hp.data(Qt.FontRole))
+
+    def test_death_and_timeout_render_single_icon_with_full_status_in_tooltip(self):
+        self.present(game(
+            "00:30 [ОМОНОВЕЦ] Маньяк Лера убита мафией.",
+            "00:31 [ОМОНОВЕЦ] Врач Даша вышла из партии по тайм-ауту.",
+        ))
+        for row, sign, hint in ((0, "⚰️", "Убит"), (1, "🕒", "Тайм-аут")):
+            with self.subTest(sign=sign):
+                index = self.widget.model.index(row, 1)
+                self.assertEqual(index.data(), sign)
+                self.assertIn(hint, index.data(Qt.AccessibleTextRole))
+                self.assertGreaterEqual(self.widget.table.rowHeight(row), QFontMetrics(index.data(Qt.FontRole)).height())
+
+    def test_table_keeps_two_columns_and_bottom_row_after_resize_and_refresh(self):
+        long_name = "Очень длинный ник игрока " * 10 + "X"
+        players = ("Паспорт", long_name, *(f"Игрок {n}" for n in range(20)))
+        self.present(game(players=players), nickname="Паспорт")
+        self.widget.resize(490, 250)
+        self.app.processEvents()
+        table, model = self.widget.table, self.widget.model
+        self.assertEqual(model.columnCount(), 2)
+        self.assertLess(table.columnWidth(1), table.columnWidth(0) // 2)
+        self.assertEqual(model.index(21, 0).data(), "Паспорт")
+        self.assertIn(long_name, model.index(0, 0).data(Qt.ToolTipRole))
+        self.assertGreater(table.verticalScrollBar().maximum(), 0)
+        table.setFocus()
+        table.setCurrentIndex(model.index(0, 0))
+        QTest.keyClick(table, Qt.Key_End, Qt.ControlModifier)
+        self.present(game(hit("Паспорт", 2, actor=long_name), players=players), nickname="Паспорт")
+        self.assertEqual(model.index(21, 1).data(), "28")
+        self.assertTrue(table.viewport().rect().contains(table.visualRect(model.index(21, 0))))
+        self.assertEqual(table.horizontalScrollBar().maximum(), 0)
+
+    def test_party_picker_keyboard_selection_emits_id_and_auto(self):
+        self.present(game())
+        emitted = []
+        self.widget.party_selected.connect(emitted.append)
+        picker = self.widget.party_picker
+        picker.setFocus()
+        QTest.keyClick(picker, Qt.Key_Down)
+        QTest.keyClick(picker, Qt.Key_Up)
+        self.assertEqual(emitted, ["102", ""])
+
+    def test_popup_does_not_change_items_while_open_and_keeps_manual_result_in_list(self):
+        self.present(game(), manual_id="101")
+        picker = self.widget.party_picker
+        picker.showPopup()
+        view = CalcView(catalogue(listed(103)), "101", calculate_day_lives(game(finished=True)), "finished")
+        self.widget.present(view, "101")
+        self.assertNotEqual(picker.findData("102"), -1)
+        picker.hidePopup()
+        self.app.processEvents()
+        self.assertEqual(picker.findData("102"), -1)
+        self.assertNotEqual(picker.findData("103"), -1)
+        self.assertEqual(picker.currentData(), "101")
+
+    def test_modes_menu_retains_manual_choice_and_drops_queued_state_from_previous_view(self):
+        with patch.object(MainWindow, "_ensure_user_json_defaults"), patch.object(MainWindow, "_load_auth"):
+            window = MainWindow()
+        self.addCleanup(window.client.close)
+        self.addCleanup(window.deleteLater)
+        window._set_session_shell(True)
+        monitor = Mock()
+        window.log_worker = monitor
+        window.calc_action.trigger()
+        self.assertIs(window.stack.currentWidget(), window.calc_page)
+        old_generation = monitor.set_calc_request.call_args.args[0][0]
+        window.calc_page.party_selected.emit("102")
+        manual_request = monitor.set_calc_request.call_args.args[0]
+        self.assertEqual(manual_request[1], "102")
+        view = CalcView(self.parties, "101", calculate_day_lives(game()), "ready")
+        window.on_calc_state(old_generation, view)
+        self.assertEqual(window.calc_page.model.rowCount(), 0)
+        window.find_freeze_action.trigger()
+        monitor.set_calc_request.assert_called_with(None)
+        window.calc_action.trigger()
+        self.assertEqual(monitor.set_calc_request.call_args.args[0][1], "102")
+        window.log_worker = None

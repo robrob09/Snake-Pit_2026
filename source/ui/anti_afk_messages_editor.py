@@ -13,6 +13,8 @@ from PyQt5.QtWidgets import (
     QWhatsThis,
 )
 
+from .controls import resize_to_screen
+
 
 class AntiAfkMessagesEditorDialog(QDialog):
     messages_saved = pyqtSignal()
@@ -54,11 +56,11 @@ Use Close or the window close button to return. If there are unsaved changes, yo
         self._skip_save_prompt = False
 
         self.setWindowTitle("Edit AntiAFK messages")
-        self.resize(760, 560)
         self.setWindowFlags(self.windowFlags() | Qt.WindowContextHelpButtonHint)
 
         self._build_ui()
         self._load_from_disk()
+        resize_to_screen(self, 760, 560)
 
     def _build_ui(self):
         root = QVBoxLayout(self)
@@ -75,8 +77,9 @@ Use Close or the window close button to return. If there are unsaved changes, yo
 
         self.error_label = QLabel(self.WRONG_FORMAT_TEXT)
         self.error_label.setStyleSheet("color: #b71c1c;")
+        self.error_label.setWordWrap(True)
         self.error_label.setVisible(False)
-        bottom_row.addWidget(self.error_label)
+        root.addWidget(self.error_label)
         bottom_row.addStretch(1)
 
         self.save_button = QPushButton("Save")
