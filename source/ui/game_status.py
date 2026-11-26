@@ -1,7 +1,38 @@
 from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QSpinBox, QWidget
 
+from core.log_parser import role_key
+from core.messages import Message
 from core.refresh import DEFAULT_REFRESH_MS, MAX_REFRESH_MS, REFRESH_STEP_MS
+from .language import MessageLabel
+
+
+ROLE_NAMES = {
+    "child": "Boss’s child",
+    "citizen": "Citizen",
+    "sergeant": "Sergeant",
+    "commissioner": "Commissioner",
+    "mafia": "Mafia",
+    "boss": "Boss",
+    "doctor": "Doctor",
+    "maniac": "Maniac",
+    "hooligan": "Hooligan",
+    "lawyer": "Lawyer",
+    "sheriff": "Sheriff",
+    "guard": "Bodyguard",
+    "ninja": "Ninja",
+    "samurai": "Samurai",
+    "yakuza": "Yakuza",
+}
+
+LOCATIONS = {
+    "Игровая площадь": "Game square",
+    "Улица Крещения": "Baptism Street",
+    "Улица Ожидания": "Waiting Street",
+    "Сумеречный переулок": "Twilight Alley",
+    "Улица Правосудия": "Justice Street",
+    "Улица Восходящего Солнца": "Rising Sun Street",
+}
 
 
 def set_game_status(label, in_game, ping_ms=None):
@@ -9,30 +40,32 @@ def set_game_status(label, in_game, ping_ms=None):
     stylesheet = f"color: {color}; font-weight: 600;"
     if label.styleSheet() != stylesheet:
         label.setStyleSheet(stylesheet)
-    text = "In game" if in_game else "Not in game"
+    status = "In game" if in_game else "Not in game"
+    message = status
     if ping_ms is not None:
-        text += f" · Ping {round(ping_ms)} ms"
+        message = Message("{status} · Ping {ping} ms", status=Message(status), ping=round(ping_ms))
     elif in_game:
-        text += " · Ping —"
-    label.setText(text)
+        message = Message("{status} · Ping —", status=Message(status))
+    label.set_message(message)
 
 
 class GameStatusGrid(QWidget):
     interval_changed = pyqtSignal(int)
 
-    def __init__(self):
+    def __init__(self, language):
         super().__init__()
+        self.language = language
+        self._location = ""
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         self.grid = QGridLayout(self)
         self.grid.setContentsMargins(0, 0, 0, 0)
         self.grid.setHorizontalSpacing(14)
         self.grid.setVerticalSpacing(8)
 
-        self.in_game_label = QLabel()
-        self.in_game_label.setToolTip("HTTP round-trip time to the game server")
-        self.party_label = QLabel()
-        self.role_label = QLabel()
-        self.location_label = QLabel("-")
+        self.in_game_label = MessageLabel(language)
+        self.party_label = MessageLabel(language)
+        self.role_label = MessageLabel(language)
+        self.location_label = QLabel()
         for label in (self.in_game_label, self.party_label, self.role_label, self.location_label):
             label.setTextFormat(Qt.PlainText)
             label.setWordWrap(True)
@@ -41,8 +74,8 @@ class GameStatusGrid(QWidget):
         interval_layout = QHBoxLayout(self.interval_block)
         interval_layout.setContentsMargins(0, 0, 0, 0)
         interval_layout.setSpacing(8)
-        interval_label = QLabel("Refresh interval")
-        interval_label.setWordWrap(True)
+        self.interval_label = QLabel()
+        self.interval_label.setWordWrap(True)
         self.interval_spin = QSpinBox()
         self.interval_spin.setRange(REFRESH_STEP_MS, MAX_REFRESH_MS)
         self.interval_spin.setSingleStep(REFRESH_STEP_MS)
@@ -51,14 +84,48 @@ class GameStatusGrid(QWidget):
         self.interval_spin.lineEdit().setReadOnly(True)
         self.interval_spin.lineEdit().setFocusPolicy(Qt.NoFocus)
         self.interval_spin.valueChanged.connect(self.interval_changed.emit)
-        interval_label.setBuddy(self.interval_spin)
-        interval_layout.addWidget(interval_label)
+        self.interval_label.setBuddy(self.interval_spin)
+        interval_layout.addWidget(self.interval_label)
         interval_layout.addWidget(self.interval_spin)
-        interval_layout.addWidget(QLabel("ms"))
+        self.interval_unit = QLabel()
+        interval_layout.addWidget(self.interval_unit)
         interval_layout.addStretch(1)
 
         self._compact = None
         self._arrange(True)
+        language.changed.connect(self._retranslate)
+        self._retranslate()
+
+    def _retranslate(self):
+        tr = self.language.text
+        self.in_game_label.setToolTip(tr("Round-trip time to the game server"))
+        self.interval_label.setText(tr("Refresh interval"))
+        self.interval_unit.setText(tr("ms"))
+        self._show_location()
+
+    def set_party_details(self, in_party, party_id, role, location, role_color):
+        self.party_label.set_message(Message("Party №{party}", party=party_id or "—") if in_party else "Not in party")
+        if in_party:
+            role = role or "—"
+            known_role = ROLE_NAMES.get("child" if role.casefold() == "всб" else role_key(role))
+            role_name = Message(known_role) if known_role else role
+            self.role_label.set_message(Message("Role: {role}", role=role_name))
+            self.role_label.setStyleSheet(f"color: {role_color}; font-weight: 600;")
+        else:
+            self.role_label.set_message("")
+            self.role_label.setStyleSheet("")
+        self._location = location
+        self._show_location()
+
+    def _show_location(self):
+        location = self._location or "—"
+        if self.language.code == "en":
+            place, separator, origin = location.partition(" (")
+            location = LOCATIONS.get(place, place)
+            if separator:
+                origin = origin.removesuffix(")")
+                location += f" ({LOCATIONS.get(origin, origin)})"
+        self.location_label.setText(location)
 
     def _arrange(self, compact):
         if compact == self._compact:

@@ -32,6 +32,12 @@ class PageStack(QStackedWidget):
         return super().minimumSizeHint() if page is None else page.minimumSizeHint()
 
 
+class _FormBody(QWidget):
+    def heightForWidth(self, width):
+        # Keep the form at the viewport height while a list can still shrink.
+        return self.layout().minimumHeightForWidth(width)
+
+
 def scrollable_form(page):
     outer = QVBoxLayout(page)
     outer.setContentsMargins(0, 0, 0, 0)
@@ -39,10 +45,11 @@ def scrollable_form(page):
     scroll.setFrameShape(QFrame.NoFrame)
     scroll.setWidgetResizable(True)
     scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-    body = QWidget()
+    body = _FormBody()
+    layout = QVBoxLayout(body)
     scroll.setWidget(body)
     outer.addWidget(scroll)
-    return QVBoxLayout(body)
+    return layout
 
 
 def resize_to_screen(window, width, height):

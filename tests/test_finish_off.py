@@ -22,6 +22,7 @@ from core.finish_off import DayTiming, DayTracker, LogReceipt, read_day_phase
 from core.log_parser import LogPageParser, SERVER_ZONE
 from core.workers import FinishOffWorker
 from ui.finish_off_page import FinishOffPage
+from ui.language import Language
 from ui.main_window import MainWindow
 
 
@@ -180,7 +181,10 @@ class FinishOffWorkerTests(unittest.TestCase):
         self.client.session.post.side_effect = post
         _, click_at = self.arm()
         self.assertTrue(self.finished.wait(2))
-        self.assertEqual(self.results, [("Click performed. Voted for Анна.", False)])
+        self.assertEqual(len(self.results), 1)
+        message, is_error = self.results[0]
+        self.assertFalse(is_error)
+        self.assertEqual(Language().text(message), "Click performed. Voted for Анна.")
         self.assertAlmostEqual(self.plans[0], click_at)
         self.assertGreaterEqual(posted_at[0], click_at)
         self.assertLess(posted_at[0] - click_at, 0.065)
@@ -292,8 +296,8 @@ class FinishOffUiTests(unittest.TestCase):
 
     def test_offsets_follow_automatic_defaults_until_the_user_edits_and_resets(self):
         widget = FinishOffPage({})
-        changed = []
-        widget.offset_changed.connect(changed.append)
+        requests = []
+        widget.start_requested.connect(requests.append)
         phase = read_day_phase(snapshot(DAY_1))
         estimated = DayTiming("101", phase, 120, 10)
         live = replace(estimated, observed_live=True)
@@ -315,12 +319,16 @@ class FinishOffUiTests(unittest.TestCase):
         offset.stepUp()
         widget.set_presence_state(with_timing(live))
         self.assertEqual(offset.value(), -1999)
+        widget.set_available_players(["Анна"])
+        widget.targets_combo.setCurrentIndex(0)
+        widget.start_button.click()
+        self.assertEqual(requests[-1], {"target": "Анна", "offset_ms": -1999})
         widget.reset_offset_button.click()
         self.assertEqual(offset.value(), -2000)
         widget.set_presence_state(with_timing(estimated))
         self.assertEqual(offset.value(), -3000)
-        self.assertEqual(changed, [-2000, -1999, None])
-        self.assertEqual(FinishOffPage({}, saved_offset=-1578).offset_spin.value(), -1578)
+        widget.start_button.click()
+        self.assertEqual(requests[-1], {"target": "Анна", "offset_ms": None})
 
     def test_monitor_tracks_day_while_another_mode_is_open_and_cancels_from_the_ui(self):
         with tempfile.TemporaryDirectory() as workspace:

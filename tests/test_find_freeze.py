@@ -138,14 +138,14 @@ class FindFreezePageTests(unittest.TestCase):
         second = [*DAY_1, "Ход № 2.", system("59:10", "Честные продолжают поиск.")]
         widget.set_timeline(history(second))
         self.assertTrue(picker.view().isVisible())
-        self.assertEqual(picker.currentText(), "Ходы 1–2")
+        self.assertEqual(picker.currentText(), "Turns 1–2")
         third = [*second, "Ход № 3.", system("00:10", "Наступил день.")]
         widget.set_timeline(history(third))
-        self.assertEqual(picker.currentText(), "Ходы 1–2")
-        self.assertEqual(picker.itemText(1), "Ход 3")
+        self.assertEqual(picker.currentText(), "Turns 1–2")
+        self.assertEqual(picker.itemText(1), "Turn 3")
         picker.hidePopup()
         self.app.processEvents()
-        self.assertEqual(picker.currentText(), "Ход 3")
+        self.assertEqual(picker.currentText(), "Turn 3")
 
         picker.showPopup()
         self.app.processEvents()
@@ -153,23 +153,23 @@ class FindFreezePageTests(unittest.TestCase):
         QTest.mouseClick(view.viewport(), Qt.LeftButton, pos=view.visualRect(picker.model().index(0, 0)).center())
         self.app.processEvents()
         self.assertFalse(widget.auto_advance.isChecked())
-        self.assertEqual(picker.currentText(), "Ходы 1–2")
+        self.assertEqual(picker.currentText(), "Turns 1–2")
         widget.set_timeline(history([*third, "Ход № 4.", system("01:10", "Наступил день.")]))
-        self.assertEqual(picker.currentText(), "Ходы 1–2")
+        self.assertEqual(picker.currentText(), "Turns 1–2")
         widget.auto_advance.setChecked(True)
-        self.assertEqual(picker.currentText(), "Ход 4")
+        self.assertEqual(picker.currentText(), "Turn 4")
 
     def test_card_colors_copying_and_confirmed_role(self):
         widget = self.widget
         rows = [BOSS, system("59:39", "Ход мафии."), *DAY_2]
         widget.set_timeline(history([*rows, "00:20 [Анна] тут", system("00:25", "Честная Вера отправлена в тюрьму.")]))
-        self.assertEqual(widget.boss_status.text(), "Boss (мог не сходить)")
+        self.assertEqual(widget.boss_status.text(), "Boss may not have acted")
         self.assertEqual(widget._cards["Анна"].property("freezeState"), "white")
         self.assertEqual(widget._cards["Вера"].property("freezeState"), "eliminated")
         self.assertEqual(widget._cards["Даша"].property("freezeState"), "possible")
         summary = widget.copy_line.text()
-        self.assertIn("никто (босс мог не сходить)", summary)
-        self.assertIn("[Вера] (был посажен без свидетельств о присутствии)", summary)
+        self.assertIn("nobody (the boss may not have acted)", summary)
+        self.assertIn("[Вера] (jailed before confirming activity)", summary)
         self.assertTrue(widget.copy_line.isReadOnly())
         self.assertFalse(widget.copy_button.icon().isNull())
         QTest.mouseClick(widget.copy_button, Qt.LeftButton)
@@ -180,7 +180,7 @@ class FindFreezePageTests(unittest.TestCase):
             *DAY_2, system("00:22", "Врач Вера убита мафией."),
         ]
         widget.set_timeline(history(known, roles="босс, врач"))
-        self.assertEqual(widget.copy_line.text(), "Врач в морозе: [Вера]")
+        self.assertEqual(widget.copy_line.text(), "Doctor is frozen: [Вера]")
         self.assertEqual(widget._cards["Вера"].property("freezeState"), "confirmed")
 
     def test_frozen_day_survives_revised_archive_and_long_roster_scrolls(self):
@@ -197,8 +197,8 @@ class FindFreezePageTests(unittest.TestCase):
         rows.insert(3, system("58:58", f"Босс Борис морозит {roster[6]}."))
         widget.set_timeline(history(rows, players=roster, finished=True))
         self.app.processEvents()
-        self.assertEqual(widget.turn_picker.currentText(), "Ход 2")
-        self.assertEqual(widget.copy_line.text(), f"Точный мороз: [{roster[6]}]")
+        self.assertEqual(widget.turn_picker.currentText(), "Turn 2")
+        self.assertEqual(widget.copy_line.text(), f"Confirmed freeze: [{roster[6]}]")
         card = widget._cards[roster[6]]
         self.assertIn(roster[6], card.toolTip())
         self.assertNotEqual(card.text(), roster[6])

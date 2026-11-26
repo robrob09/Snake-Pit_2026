@@ -14,6 +14,7 @@ from PyQt5.QtWidgets import (
 )
 
 from .controls import scrollable_form
+from .language import Language, MessageLabel
 
 
 class HoverUnderlineCheckBox(QCheckBox):
@@ -65,11 +66,14 @@ class HoverUnderlineCheckBox(QCheckBox):
 class AuthPage(QWidget):
     login_requested = pyqtSignal(str, str, bool)
 
-    def __init__(self):
+    def __init__(self, language=None):
         super().__init__()
+        self.language = language if language is not None else Language()
         self.password_visible = False
         self._loading = False
         self._build_ui()
+        self.language.changed.connect(self._retranslate)
+        self._retranslate()
 
     def _build_ui(self):
         root = scrollable_form(self)
@@ -88,19 +92,16 @@ class AuthPage(QWidget):
         card_layout.setContentsMargins(20, 20, 20, 20)
         card_layout.setSpacing(10)
 
-        title = QLabel("Authorization")
-        title.setObjectName("authTitle")
-        card_layout.addWidget(title, alignment=Qt.AlignLeft)
+        self.title = QLabel()
+        self.title.setObjectName("authTitle")
+        card_layout.addWidget(self.title, alignment=Qt.AlignLeft)
 
         self.login_edit = QLineEdit()
-        self.login_edit.setPlaceholderText("Login")
         card_layout.addWidget(self.login_edit)
 
         self.password_edit = QLineEdit()
-        self.password_edit.setPlaceholderText("Password")
         self.password_edit.setEchoMode(QLineEdit.Password)
         self.password_toggle_button = QToolButton(self.password_edit)
-        self.password_toggle_button.setText("Show")
         self.password_toggle_button.setCursor(Qt.ArrowCursor)
         self.password_toggle_button.setStyleSheet("border: none; background: transparent; color: #2c7be5; padding: 0 4px;")
         self.password_toggle_button.setVisible(False)
@@ -110,14 +111,13 @@ class AuthPage(QWidget):
         self.password_edit.textChanged.connect(self._on_password_text_changed)
         card_layout.addWidget(self.password_edit)
 
-        self.save_checkbox = HoverUnderlineCheckBox("Save for future logins")
-        self.save_checkbox.setToolTip("Save login and password locally in AppData/auth.json for future logins.")
+        self.save_checkbox = HoverUnderlineCheckBox()
         card_layout.addWidget(self.save_checkbox, alignment=Qt.AlignLeft)
 
         login_row = QHBoxLayout()
         login_row.setSpacing(8)
 
-        self.login_button = QPushButton("Login")
+        self.login_button = QPushButton()
         self.login_button.setMaximumWidth(140)
         self.login_button.clicked.connect(self.on_login_clicked)
         login_row.addWidget(self.login_button)
@@ -125,7 +125,7 @@ class AuthPage(QWidget):
         login_row.addStretch(1)
         card_layout.addLayout(login_row)
 
-        self.status_label = QLabel("")
+        self.status_label = MessageLabel(self.language)
         self.status_label.setObjectName("statusLabel")
         self.status_label.setWordWrap(True)
         card_layout.addWidget(self.status_label)
@@ -140,6 +140,18 @@ class AuthPage(QWidget):
         self.password_edit.returnPressed.connect(self.on_login_clicked)
         self.login_edit.returnPressed.connect(self.on_login_clicked)
 
+    def _retranslate(self):
+        tr = self.language.text
+        self.title.setText(tr("Sign in"))
+        self.login_edit.setPlaceholderText(tr("Login"))
+        self.login_edit.setAccessibleName(tr("Login"))
+        self.password_edit.setPlaceholderText(tr("Password"))
+        self.password_edit.setAccessibleName(tr("Password"))
+        self.save_checkbox.setText(tr("Remember me"))
+        self.save_checkbox.setToolTip(tr("Save your login and password on this computer."))
+        self._show_loading_caption()
+        self._show_password_caption()
+
     def set_loading(self, loading):
         self._loading = loading
         self.login_edit.setEnabled(not loading)
@@ -147,7 +159,10 @@ class AuthPage(QWidget):
         self.save_checkbox.setEnabled(not loading)
         self.login_button.setEnabled(not loading)
         self.password_toggle_button.setEnabled(not loading)
-        self.login_button.setText("Signing in..." if loading else "Login")
+        self._show_loading_caption()
+
+    def _show_loading_caption(self):
+        self.login_button.setText(self.language.text("Signing in…" if self._loading else "Log in"))
 
     def _on_password_text_changed(self, text):
         has_text = bool(text)
@@ -155,12 +170,17 @@ class AuthPage(QWidget):
         if not has_text and self.password_visible:
             self.password_visible = False
             self.password_edit.setEchoMode(QLineEdit.Password)
-            self.password_toggle_button.setText("Show")
+            self._show_password_caption()
 
     def toggle_password(self):
         self.password_visible = not self.password_visible
         self.password_edit.setEchoMode(QLineEdit.Normal if self.password_visible else QLineEdit.Password)
-        self.password_toggle_button.setText("Hide" if self.password_visible else "Show")
+        self._show_password_caption()
+
+    def _show_password_caption(self):
+        self.password_toggle_button.setText(self.language.text("Hide" if self.password_visible else "Show"))
+        self.password_toggle_button.adjustSize()
+        self._layout_password_button()
 
     def _layout_password_button(self):
         frame_width = self.password_edit.style().pixelMetric(QStyle.PM_DefaultFrameWidth)
@@ -193,7 +213,7 @@ class AuthPage(QWidget):
         text = text or ""
         color = "#b71c1c" if is_error else "#1b5e20"
         self.status_label.setStyleSheet(f"color: {color};")
-        self.status_label.setText(text)
+        self.status_label.set_message(text)
         self.status_label.setVisible(bool(text))
 
     def clear_status(self):

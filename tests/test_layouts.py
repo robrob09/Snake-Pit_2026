@@ -1,4 +1,5 @@
 import os
+from itertools import product
 import unittest
 from unittest.mock import patch
 
@@ -42,7 +43,8 @@ class WindowLayoutTests(unittest.TestCase):
         self.app.processEvents()
 
     def verify_bounds(self, window, width, height):
-        self.app.processEvents()
+        for _ in range(3):
+            self.app.processEvents()
         self.assertEqual((window.width(), window.height()), (width, height))
         for scroll in window.findChildren(QScrollArea):
             if scroll.isVisibleTo(window) and scroll.widget() is not None:
@@ -66,10 +68,11 @@ class WindowLayoutTests(unittest.TestCase):
             "log": log, "freeze_timeline": build_freeze_timeline(log),
         }
         self.window.on_game_state(state)
-        self.window.anti_afk_page.message_table.set_messages(["Длинное сообщение " * 12 for _ in range(15)])
-        for width, height in ((640, 360), (683, 512), (1092, 614), (1280, 720), (1920, 1080), (2752, 1152)):
+        sizes = ((640, 360), (683, 512), (980, 720), (1092, 614), (1280, 720), (1920, 1080), (2752, 1152))
+        for language, (width, height) in product(("en", "ru"), sizes):
+            self.window.language.select(language)
             for mode in ("auth", "prefire", "finishoff", "antiafk", "antifreeze", "findfreeze", "calc"):
-                with self.subTest(mode=mode, width=width, height=height):
+                with self.subTest(language=language, mode=mode, width=width, height=height):
                     self.window.resize(width, height)
                     if mode == "auth":
                         self.window._switch_page(self.window.auth_page)
@@ -84,12 +87,48 @@ class WindowLayoutTests(unittest.TestCase):
                     if mode == "calc":
                         view = CalcView(catalogue(listed(101, long_name)), log.game_id, calculate_day_lives(log), "ready")
                         self.window.calc_page.present(view, "")
+                    if mode == "antiafk":
+                        self.window.anti_afk_page.message_table.set_messages(["Длинное сообщение " * 12 for _ in range(15)])
                     self.verify_bounds(self.window, width, height)
 
+    def test_tables_scroll_only_when_rows_do_not_fit(self):
+        window = self.window
+        window.language.select("ru")
+        names = tuple(f"Игрок {i}" for i in range(22))
+        log = game(players=names)
+        window.on_game_state({"in_game": True, "in_party": True, "party_id": log.game_id, "players": list(names)})
+        for mode in ("calc", "prefire", "antiafk"):
+            with self.subTest(mode=mode):
+                wide_size = (980, 720) if mode == "calc" else (1280, 1152)
+                window.resize(*wide_size)
+                window._switch_app_mode(mode)
+                page = window.stack.currentWidget()
+                if mode == "calc":
+                    page.present(CalcView(catalogue(listed(101)), log.game_id, calculate_day_lives(log), "ready"), "")
+                    table = page.table
+                elif mode == "prefire":
+                    page.target_mode_combo.setCurrentIndex(2)
+                    page.queue_targets = list(names[:12])
+                    page.refresh_targets_view()
+                    table = page.queue_table
+                else:
+                    table = page.message_table
+                    table.set_messages(names[:12])
+                self.verify_bounds(window, *wide_size)
+                self.assertEqual(table.verticalScrollBar().maximum(), 0)
+                for scroll in page.findChildren(QScrollArea):
+                    self.assertEqual(scroll.verticalScrollBar().maximum(), 0)
+                window.resize(640, 360)
+                self.verify_bounds(window, 640, 360)
+                self.assertTrue(table.verticalScrollBar().maximum() or any(
+                    area.verticalScrollBar().maximum() for area in page.findChildren(QScrollArea)
+                ))
+
     def test_small_message_editor_and_guide_keep_controls_and_content_visible(self):
-        guide = HelpDialog(self.window)
+        self.window.language.select("ru")
+        guide = HelpDialog(self.window, self.window.language)
         guide.set_selected_mode("calc")
-        editor = AntiAfkMessagesEditorDialog("", ["Привет"], self.window)
+        editor = AntiAfkMessagesEditorDialog("", ["Привет"], self.window, self.window.language)
         editor.error_label.setText("Не удалось сохранить сообщение. " * 7)
         editor.error_label.show()
         for dialog in (guide, editor):

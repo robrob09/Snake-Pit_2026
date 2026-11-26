@@ -63,17 +63,19 @@ After `pip install -e .`:
 snakepit
 ```
 
+Use the Russian or US flag at the top right to switch the interface and help language. The flags are available on the sign-in screen. The app remembers the selected language.
+
 ### FinishOff
 
-Open **Modes → FinishOff** during a game day, choose a target, and press **Start** to schedule a vote. The time offset uses milliseconds from −5000 to +5000. The default is −2000 ms for a day observed from the start and −3000 ms when the start is estimated from the log. Manual offsets are saved. **Reset to default** restores automatic selection.
+Open **Modes → FinishOff** during a game day, choose a target, and press **Start** to schedule a vote. The time offset uses milliseconds from −5000 to +5000. The default is −2000 ms for a day observed from the start and −3000 ms when the start is estimated from the log. A manual offset stays in effect while the mode is open. **Auto** or reopening the mode restores automatic selection.
 
 The game status shows the HTTP round-trip time in every mode. FinishOff uses the latest opening event and accounts for both the log's arrival and the outgoing vote. The scheduled time is shown in the local time zone. A fresh log and vote form must confirm the same open day before the vote is sent.
 
 ### Calc
 
-Open **Modes → Calc** to watch a Twilight Alley party. **Авто** follows your current Twilight game, then the newest active one with your displayed nickname or passport, then the newest active Twilight game. Choose a party by number to keep it selected when changing modes or joining another game. The log refresh uses the shared app setting with a 200 ms default.
+Open **Modes → Calc** to watch a Twilight Alley party. **Auto** follows your current Twilight game, then the newest active one with your displayed nickname or passport, then the newest active Twilight game. Choose a party by number to follow it while Calc is open. Reopening Calc starts in **Auto**. The log refresh uses the shared app setting with a 200 ms default.
 
-Starting daytime lives are 20 for 6–8 players, 25 for 9–11 and 30 for 12–22. A bold gray zero marks a player awaiting jail. Confirmed jail, timeout and death replace the number with a status symbol.
+Starting daytime lives are 20 for 6–8 players, 25 for 9–11 and 30 for 12–22. An italic zero marks a player awaiting jail. Jail, timeout and death replace the number with a status symbol. The role column shows roles revealed in the log.
 
 ### Local user data
 

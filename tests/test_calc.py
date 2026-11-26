@@ -128,6 +128,14 @@ class DailyLifeTests(unittest.TestCase):
         row = calculate_day_lives(log)[0]
         self.assertEqual((row.hp, row.status, row.role), (None, "dead", "mafia"))
 
+    def test_later_role_reveal_keeps_first_departure(self):
+        log = game(
+            "00:30 [ОМОНОВЕЦ] Лера вышла из партии по тайм-ауту.",
+            "00:31 [ОМОНОВЕЦ] Босс Лера убита мафией.",
+        )
+        row = calculate_day_lives(log)[0]
+        self.assertEqual((row.hp, row.status, row.role), (None, "timeout", "boss"))
+
     def test_promoted_sergeant_uses_role_at_elimination(self):
         log = game(
             "00:25 [ОМОНОВЕЦ] Сержант получает повышение. Мои поздравления, господин комиссар.",
@@ -248,7 +256,7 @@ class CalcMonitorTests(unittest.TestCase):
         self.client.fetch_display_name.return_value = {"ok": True, "nickname": "Даша"}
         self.assertEqual(self.poll(1).game_id, "102")
 
-    def test_manual_selection_survives_own_party_change_and_reentry(self):
+    def test_manual_request_survives_own_party_change(self):
         for when, generation, own in ((0, 1, ""), (0.2, 1, "101"), (0.4, 2, "103")):
             view = self.poll(when, manual=(generation, "102"), presence={"party_id": own, "log": game(game_id=own or "103")})
             self.assertEqual(view.game_id, "102")
@@ -300,6 +308,12 @@ class CalcMonitorTests(unittest.TestCase):
         self.poll(0.2, presence={"party_id": "101", "log": game()})
         view = self.poll(0.4, final=final)
         self.assertEqual((view.game_id, view.status), ("101", "finished"))
+
+    def test_reentering_in_auto_cannot_restore_previous_manual_party(self):
+        self.assertEqual(self.poll(0, manual=(1, "102")).game_id, "102")
+        self.client.fetch_current_parties.return_value = {"ok": True, "parties": ()}
+        view = self.poll(0.2, manual=(2, ""))
+        self.assertEqual((view.game_id, view.players, view.status), ("", (), "empty"))
 
     def test_close_during_catalogue_fetch_skips_identity_and_log_requests(self):
         self.assertIsNone(self.monitor.poll(self.request, {}, None, 0, still_open=lambda: False))

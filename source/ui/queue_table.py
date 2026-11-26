@@ -1,10 +1,11 @@
-from PyQt5.QtCore import Qt, pyqtSignal
+from PyQt5.QtCore import QSize, Qt, pyqtSignal
 from PyQt5.QtGui import QColor, QFont, QIcon
 from PyQt5.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QHeaderView,
     QHBoxLayout,
+    QSizePolicy,
     QStyle,
     QTableWidget,
     QTableWidgetItem,
@@ -13,22 +14,45 @@ from PyQt5.QtWidgets import (
 )
 
 
-class TargetQueueTable(QTableWidget):
+class FormTable(QTableWidget):
+    def __init__(self):
+        super().__init__(0, 2)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        self.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
+        header = self.verticalHeader()
+        row_height = max(24, self.fontMetrics().height() + 8)
+        header.setMinimumSectionSize(row_height)
+        header.setDefaultSectionSize(row_height)
+        header.sectionResized.connect(self.updateGeometry)
+        self.horizontalHeader().geometriesChanged.connect(self.updateGeometry)
+
+    def _height_with_rows(self, height):
+        return 2 * self.frameWidth() + self.horizontalHeader().sizeHint().height() + height
+
+    def sizeHint(self):
+        return QSize(super().sizeHint().width(), self._height_with_rows(self.verticalHeader().length()))
+
+    def minimumSizeHint(self):
+        header = self.verticalHeader()
+        visible_rows = min(header.length(), 2 * header.defaultSectionSize())
+        return QSize(super().minimumSizeHint().width(), self._height_with_rows(visible_rows))
+
+
+class TargetQueueTable(FormTable):
     remove_requested = pyqtSignal(int)
     interaction_blocked = pyqtSignal()
 
-    def __init__(self, trash_icon_path=""):
-        super().__init__(0, 2)
+    def __init__(self, language, trash_icon_path=""):
+        super().__init__()
+        self.language = language
         self._targets = []
         self._current_index = -1
         self._completed_count = 0
         self._removable = True
         self._interaction_blocked = False
         self._blocked_tooltip = ""
-        self._max_visible_rows = 8
         self._trash_icon = QIcon(trash_icon_path) if trash_icon_path else QIcon()
 
-        self.setHorizontalHeaderLabels(["Targets queue", ""])
         self.verticalHeader().setVisible(False)
         self.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
         self.horizontalHeader().setSectionResizeMode(1, QHeaderView.Fixed)
@@ -44,7 +68,18 @@ class TargetQueueTable(QTableWidget):
         self.setTextElideMode(Qt.ElideRight)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self._update_height()
+        language.changed.connect(self._retranslate)
+        self._retranslate()
+
+    def _retranslate(self):
+        tr = self.language.text
+        self.setHorizontalHeaderLabels([tr("Targets queue"), ""])
+        tooltip = self._blocked_tooltip if self._interaction_blocked else tr("Remove target")
+        for row in range(self.rowCount()):
+            if button := self.cellWidget(row, 1):
+                button.setToolTip(tooltip)
+                button.setAccessibleName(tr("Remove target"))
+        self.updateGeometry()
 
     def set_removable(self, removable):
         if self._removable == removable:
@@ -58,7 +93,7 @@ class TargetQueueTable(QTableWidget):
         self._interaction_blocked = blocked
         self._blocked_tooltip = tooltip_text
         self.setToolTip(tooltip_text if blocked else "")
-        self._render(self._targets, self._current_index, self._completed_count)
+        self._retranslate()
 
     def set_queue_config(self, targets):
         self._render(targets, current_index=-1, completed_count=0)
@@ -78,7 +113,9 @@ class TargetQueueTable(QTableWidget):
             button.setIcon(self.style().standardIcon(QStyle.SP_TrashIcon))
         button.setAutoRaise(True)
         button.setCursor(Qt.ArrowCursor)
-        button.setToolTip(self._blocked_tooltip if self._interaction_blocked else "Remove target")
+        caption = self.language.text("Remove target")
+        button.setAccessibleName(caption)
+        button.setToolTip(self._blocked_tooltip if self._interaction_blocked else caption)
         button.clicked.connect(lambda _, r=row: self._on_remove_clicked(r))
         return button
 
@@ -87,19 +124,6 @@ class TargetQueueTable(QTableWidget):
             self.interaction_blocked.emit()
             return
         self.remove_requested.emit(row)
-
-    def _update_height(self):
-        row_count = self.rowCount()
-        visible_rows = min(row_count, self._max_visible_rows)
-        header_height = self.horizontalHeader().height()
-        default_height = self.verticalHeader().defaultSectionSize()
-
-        rows_height = 0
-        for idx in range(visible_rows):
-            rows_height += self.rowHeight(idx) or default_height
-
-        frame_height = self.frameWidth() * 2
-        self.setFixedHeight(frame_height + header_height + rows_height)
 
     def _render(self, targets, current_index, completed_count):
         self._targets = list(targets)
@@ -136,7 +160,7 @@ class TargetQueueTable(QTableWidget):
                 filler.setForeground(item.foreground())
                 self.setItem(row, 1, filler)
 
-        self._update_height()
+        self.updateGeometry()
 
     def mousePressEvent(self, event):
         if self._interaction_blocked:
@@ -152,28 +176,19 @@ class TargetQueueTable(QTableWidget):
             return
         super().mouseDoubleClickEvent(event)
 
-    def wheelEvent(self, event):
-        if self._interaction_blocked:
-            self.interaction_blocked.emit()
-            event.accept()
-            return
-        super().wheelEvent(event)
 
-
-class AntiAfkMessageTable(QTableWidget):
+class AntiAfkMessageTable(FormTable):
     checked_changed = pyqtSignal()
     interaction_blocked = pyqtSignal()
 
-    def __init__(self):
-        super().__init__(0, 2)
+    def __init__(self, language):
+        super().__init__()
+        self.language = language
         self._messages = []
         self._checked = []
         self._interaction_blocked = False
         self._blocked_tooltip = ""
-        self._max_visible_rows = 8
-        self._max_table_height = 280
 
-        self.setHorizontalHeaderLabels(["", "Messages"])
         self.verticalHeader().setVisible(False)
         self.horizontalHeader().setSectionResizeMode(0, QHeaderView.Fixed)
         self.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
@@ -185,11 +200,16 @@ class AntiAfkMessageTable(QTableWidget):
         self.setFocusPolicy(Qt.NoFocus)
         self.viewport().setFocusPolicy(Qt.NoFocus)
         self.setAlternatingRowColors(True)
-        self.setWordWrap(True)
-        self.setTextElideMode(Qt.ElideNone)
+        self.setWordWrap(False)
+        self.setTextElideMode(Qt.ElideRight)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self._update_height()
+        language.changed.connect(self._retranslate)
+        self._retranslate()
+
+    def _retranslate(self):
+        self.setHorizontalHeaderLabels(["", self.language.text("Messages")])
+        self.updateGeometry()
 
     def set_messages(self, messages, checked_state=None):
         self._messages = [str(message) for message in messages if str(message).strip()]
@@ -223,7 +243,12 @@ class AntiAfkMessageTable(QTableWidget):
         self._interaction_blocked = blocked
         self._blocked_tooltip = tooltip_text
         self.setToolTip(tooltip_text if blocked else "")
-        self._render()
+        for row in range(self.rowCount()):
+            cell = self.cellWidget(row, 0)
+            checkbox = cell.findChild(QCheckBox)
+            checkbox.setEnabled(not blocked)
+            checkbox.setToolTip(tooltip_text)
+            cell.setToolTip(tooltip_text)
 
     def _on_checkbox_changed(self, row, state):
         if row < 0 or row >= len(self._checked):
@@ -231,26 +256,13 @@ class AntiAfkMessageTable(QTableWidget):
         self._checked[row] = state == Qt.Checked
         self.checked_changed.emit()
 
-    def _update_height(self):
-        row_count = self.rowCount()
-        visible_rows = min(row_count, self._max_visible_rows)
-        header_height = self.horizontalHeader().height()
-        default_height = self.verticalHeader().defaultSectionSize()
-
-        rows_height = 0
-        for idx in range(visible_rows):
-            rows_height += self.rowHeight(idx) or default_height
-
-        frame_height = self.frameWidth() * 2
-        calculated_height = frame_height + header_height + rows_height
-        self.setFixedHeight(min(calculated_height, self._max_table_height))
-
     def _render(self):
         self.setRowCount(len(self._messages))
 
         for row, message in enumerate(self._messages):
             checkbox = QCheckBox()
             checkbox.setChecked(self._checked[row])
+            checkbox.setAccessibleName(message)
             checkbox.setEnabled(not self._interaction_blocked)
             checkbox.setToolTip(self._blocked_tooltip if self._interaction_blocked else "")
             checkbox.stateChanged.connect(lambda state, r=row: self._on_checkbox_changed(r, state))
@@ -269,8 +281,7 @@ class AntiAfkMessageTable(QTableWidget):
             text_item.setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter)
             self.setItem(row, 1, text_item)
 
-        self.resizeRowsToContents()
-        self._update_height()
+        self.updateGeometry()
 
     def mousePressEvent(self, event):
         if self._interaction_blocked:

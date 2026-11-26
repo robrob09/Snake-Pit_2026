@@ -1,25 +1,28 @@
-from PyQt5.QtCore import QEvent, Qt, pyqtSignal
+from PyQt5.QtCore import QEvent, QSignalBlocker, Qt, pyqtSignal
 from PyQt5.QtGui import QCursor
 from PyQt5.QtWidgets import (
+    QBoxLayout,
     QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
     QPushButton,
     QSizePolicy,
+    QStyle,
     QToolTip,
     QVBoxLayout,
     QWidget,
 )
 
-
 from .controls import scrollable_form
 from .game_status import GameStatusGrid, set_game_status
+from .language import Language, MessageLabel
 from .queue_table import TargetQueueTable
 
 
 class SessionPage(QWidget):
-    BLOCKED_TOOLTIP_TEXT = "Break the process to edit targets."
+    BLOCKED_TOOLTIP_TEXT = "Stop to change targets."
+    TARGET_MODES = {"A": "Single once (A)", "B": "Single loop (B)", "C": "Multiple targets (C)"}
     ROLE_COLOR_NEUTRAL = "#4b5563"
     ROLE_COLOR_POSITIVE = "#2e7d32"
     ROLE_COLOR_NEGATIVE = "#8e3b46"
@@ -54,8 +57,9 @@ class SessionPage(QWidget):
     mode_switched = pyqtSignal(str)
     edit_blocked = pyqtSignal(str)
 
-    def __init__(self, icon_paths=None):
+    def __init__(self, icon_paths=None, language=None):
         super().__init__()
+        self.language = language if language is not None else Language()
         self.icon_paths = icon_paths or {}
         self.queue_targets = []
         self.is_in_party = False
@@ -67,6 +71,8 @@ class SessionPage(QWidget):
         self._set_presence(in_game=False, in_party=False, party_id="", role="", location="")
         self._last_mode_index = self.target_mode_combo.currentIndex()
         self._apply_mode_ui()
+        self.language.changed.connect(self._retranslate)
+        self._retranslate()
 
     def _build_ui(self):
         root = self.form_layout = scrollable_form(self)
@@ -74,7 +80,7 @@ class SessionPage(QWidget):
         root.setSpacing(10)
         root.setAlignment(Qt.AlignTop)
 
-        self.status_grid_widget = GameStatusGrid()
+        self.status_grid_widget = GameStatusGrid(self.language)
         self.in_game_label = self.status_grid_widget.in_game_label
         self.party_label = self.status_grid_widget.party_label
         self.role_label = self.status_grid_widget.role_label
@@ -87,13 +93,14 @@ class SessionPage(QWidget):
         target_mode_row = QHBoxLayout(self.target_mode_row_widget)
         target_mode_row.setContentsMargins(0, 0, 0, 0)
         target_mode_row.setSpacing(8)
-        target_mode_row.addWidget(QLabel("Target mode"))
+        self.target_mode_label = QLabel()
+        target_mode_row.addWidget(self.target_mode_label)
 
         self.target_mode_combo = QComboBox()
-        self.target_mode_combo.setMaximumWidth(220)
-        self.target_mode_combo.addItem("Single once (A)", "A")
-        self.target_mode_combo.addItem("Single loop (B)", "B")
-        self.target_mode_combo.addItem("Multiple targets (C)", "C")
+        self.target_mode_combo.setMaximumWidth(240)
+        self.target_mode_label.setBuddy(self.target_mode_combo)
+        for key, name in self.TARGET_MODES.items():
+            self.target_mode_combo.addItem(name, key)
         self.target_mode_combo.currentIndexChanged.connect(self._on_mode_changed)
         self.target_mode_combo.installEventFilter(self)
         target_mode_row.addWidget(self.target_mode_combo)
@@ -102,17 +109,18 @@ class SessionPage(QWidget):
 
         self.targets_block = QFrame()
         self.targets_block.setObjectName("sessionBlock")
-        self.targets_block.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.targets_block.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         targets_layout = QVBoxLayout(self.targets_block)
         targets_layout.setContentsMargins(10, 10, 10, 10)
         targets_layout.setSpacing(8)
 
         self.target_controls_widget = QWidget()
+        self.target_controls_widget.setMaximumWidth(460)
         target_controls_layout = QHBoxLayout(self.target_controls_widget)
         target_controls_layout.setContentsMargins(0, 0, 0, 0)
         target_controls_layout.setSpacing(8)
 
-        self.target_label = QLabel("Target")
+        self.target_label = QLabel()
         self.target_label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         target_controls_layout.addWidget(self.target_label, 0, Qt.AlignVCenter)
 
@@ -122,38 +130,37 @@ class SessionPage(QWidget):
         self.targets_combo.setMaximumWidth(380)
         self.targets_combo.currentIndexChanged.connect(self._on_target_combo_changed)
         self.targets_combo.installEventFilter(self)
+        self.target_label.setBuddy(self.targets_combo)
         target_controls_layout.addWidget(self.targets_combo, 1, Qt.AlignTop)
         self.target_label.setMinimumHeight(self.targets_combo.sizeHint().height())
 
-        target_actions = QHBoxLayout()
+        self.target_actions_widget = QWidget()
+        target_actions = QHBoxLayout(self.target_actions_widget)
+        target_actions.setContentsMargins(0, 0, 0, 0)
         target_actions.setSpacing(8)
-        self.add_button = QPushButton("Add")
+        self.add_button = QPushButton()
         self.add_button.setObjectName("secondaryButton")
         self.add_button.clicked.connect(self._add_target)
         self.add_button.installEventFilter(self)
         target_actions.addWidget(self.add_button)
 
-        self.reset_button = QPushButton("Reset")
+        self.reset_button = QPushButton()
         self.reset_button.setObjectName("secondaryButton")
         self.reset_button.clicked.connect(self._reset_targets)
         self.reset_button.installEventFilter(self)
         target_actions.addWidget(self.reset_button)
         target_actions.addStretch(1)
-        target_controls_layout.addStretch(1)
 
-        targets_layout.addWidget(self.target_controls_widget, 0, Qt.AlignTop)
-        targets_layout.addLayout(target_actions)
+        self.target_row = QBoxLayout(QBoxLayout.TopToBottom)
+        self.target_row.setSpacing(8)
+        self.target_row.addWidget(self.target_controls_widget)
+        self.target_row.addWidget(self.target_actions_widget)
+        targets_layout.addLayout(self.target_row)
 
-        self.queue_table = TargetQueueTable(trash_icon_path=self.icon_paths.get("trash", ""))
+        self.queue_table = TargetQueueTable(self.language, trash_icon_path=self.icon_paths.get("trash", ""))
         self.queue_table.remove_requested.connect(self._remove_target_at)
         self.queue_table.interaction_blocked.connect(lambda: self._notify_edit_blocked(self.queue_table))
-        self.queue_table.installEventFilter(self)
-        self.queue_table.viewport().installEventFilter(self)
         targets_layout.addWidget(self.queue_table, 0, Qt.AlignTop)
-
-        self.next_target_label = QLabel("Next target: -")
-        self.next_target_label.setWordWrap(True)
-        targets_layout.addWidget(self.next_target_label, 0, Qt.AlignTop)
 
         self.actions_block = QFrame()
         self.actions_block.setObjectName("sessionBlock")
@@ -167,13 +174,13 @@ class SessionPage(QWidget):
         start_stop_row.setContentsMargins(0, 0, 0, 0)
         start_stop_row.setSpacing(8)
 
-        self.start_button = QPushButton("Start")
+        self.start_button = QPushButton()
         self.start_button.setObjectName("primaryButton")
         self.start_button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.start_button.clicked.connect(self._start_clicked)
         start_stop_row.addWidget(self.start_button, 1)
 
-        self.stop_button = QPushButton("Stop")
+        self.stop_button = QPushButton()
         self.stop_button.setObjectName("dangerButton")
         self.stop_button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.stop_button.clicked.connect(self.stop_requested.emit)
@@ -188,7 +195,7 @@ class SessionPage(QWidget):
         emergency_row.setSpacing(8)
 
         emergency_row.addStretch(1)
-        self.emergency_label = QLabel("Emergency key")
+        self.emergency_label = QLabel()
         emergency_row.addWidget(self.emergency_label)
 
         self.emergency_button = QPushButton("F12")
@@ -208,12 +215,44 @@ class SessionPage(QWidget):
         blocks_layout.addWidget(self.actions_block)
         root.addWidget(self.blocks_grid_widget, 0, Qt.AlignTop)
 
-        self.status_label = QLabel("")
+        self.status_label = MessageLabel(self.language)
         self.status_label.setObjectName("statusLabel")
         self.status_label.setWordWrap(True)
         root.addWidget(self.status_label, 0, Qt.AlignTop)
 
         root.addStretch(1)
+
+    def _retranslate(self):
+        tr = self.language.text
+        self.target_mode_label.setText(tr("Target mode"))
+        with QSignalBlocker(self.target_mode_combo):
+            for index, name in enumerate(self.TARGET_MODES.values()):
+                self.target_mode_combo.setItemText(index, tr(name))
+        self.target_label.setText(tr("Target"))
+        self.add_button.setText(tr("Add"))
+        self.reset_button.setText(tr("Reset"))
+        self.start_button.setText(tr("Start"))
+        self.stop_button.setText(tr("Stop"))
+        self.emergency_label.setText(tr("Emergency key"))
+        self._sync_control_states()
+        self._sync_actions_block_height()
+        self._arrange_target_row()
+
+    def _arrange_target_row(self):
+        outer = self.form_layout.contentsMargins()
+        inner = self.targets_block.layout().contentsMargins()
+        scrollbar = self.style().pixelMetric(QStyle.PM_ScrollBarExtent)
+        available = self.width() - outer.left() - outer.right() - inner.left() - inner.right() - scrollbar - 2
+        required = (
+            self.target_controls_widget.minimumSizeHint().width()
+            + self.target_actions_widget.minimumSizeHint().width()
+            + self.target_row.spacing()
+        )
+        self.target_row.setDirection(QBoxLayout.LeftToRight if available >= required else QBoxLayout.TopToBottom)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._arrange_target_row()
 
     def _mode(self):
         return self.target_mode_combo.currentData()
@@ -224,9 +263,6 @@ class SessionPage(QWidget):
     def _render_queue_config(self):
         if self._mode() == "C":
             self.queue_table.set_queue_config(self.queue_targets)
-            self.set_next_target(self.queue_targets[0] if self.queue_targets else "")
-        else:
-            self.set_next_target(self._selected_target())
 
     def _apply_mode_ui(self):
         queue_mode = self._mode() == "C"
@@ -235,6 +271,7 @@ class SessionPage(QWidget):
         self.queue_table.set_removable(queue_mode and not self._running)
         self._sync_control_states()
         self._render_queue_config()
+        self._arrange_target_row()
 
     def _sync_actions_block_height(self):
         visible_rows = []
@@ -258,8 +295,9 @@ class SessionPage(QWidget):
 
         self.start_button.setEnabled(start_enabled)
         self.stop_button.setEnabled(stop_enabled)
-        self.start_button.setToolTip("Already started" if has_party_controls and self._running else "")
-        self.stop_button.setToolTip("Not started" if has_party_controls and not self._running else "")
+        tr = self.language.text
+        self.start_button.setToolTip(tr("Already started") if has_party_controls and self._running else "")
+        self.stop_button.setToolTip(tr("Not started") if has_party_controls and not self._running else "")
 
         self.target_mode_combo.setEnabled(has_party_controls)
         self.targets_combo.setEnabled(has_party_controls)
@@ -270,7 +308,8 @@ class SessionPage(QWidget):
         self.queue_table.setEnabled(has_party_controls and queue_mode)
         queue_edit_blocked = self._running and queue_mode and has_party_controls
         self.queue_table.set_removable(queue_mode and not self._running)
-        self.queue_table.set_interaction_blocked(queue_edit_blocked, self.BLOCKED_TOOLTIP_TEXT if queue_edit_blocked else "")
+        blocked_tip = tr(self.BLOCKED_TOOLTIP_TEXT) if self._running else ""
+        self.queue_table.set_interaction_blocked(queue_edit_blocked, blocked_tip if queue_edit_blocked else "")
 
         controls_blocked = self._running and has_party_controls
         self._set_edit_block_visual(self.targets_combo, controls_blocked)
@@ -279,7 +318,6 @@ class SessionPage(QWidget):
         self._set_edit_block_visual(self.queue_table, controls_blocked and queue_mode)
         self._set_edit_block_visual(self.queue_table.viewport(), controls_blocked and queue_mode)
 
-        blocked_tip = self.BLOCKED_TOOLTIP_TEXT if self._running else ""
         self.target_mode_combo.setToolTip(blocked_tip)
         self.targets_combo.setToolTip(blocked_tip)
         self.add_button.setToolTip(blocked_tip if queue_mode else "")
@@ -291,7 +329,7 @@ class SessionPage(QWidget):
 
     def _notify_edit_blocked(self, widget=None):
         target_widget = widget if widget is not None else self
-        QToolTip.showText(QCursor.pos(), self.BLOCKED_TOOLTIP_TEXT, target_widget)
+        QToolTip.showText(QCursor.pos(), self.language.text(self.BLOCKED_TOOLTIP_TEXT), target_widget)
 
     @staticmethod
     def _normalize_role(role):
@@ -333,7 +371,7 @@ class SessionPage(QWidget):
             self._last_mode_index = 0
         self._apply_mode_ui()
         if clear_status:
-            self.status_label.setText("")
+            self.set_fast_status("")
 
     def _on_mode_changed(self):
         if self._running:
@@ -357,8 +395,6 @@ class SessionPage(QWidget):
 
         self._last_target_index = self.targets_combo.currentIndex()
         self._single_target = self.targets_combo.currentText().strip()
-        if self._mode() in ("A", "B"):
-            self.set_next_target(self._single_target)
 
     def _add_target(self):
         if self._running:
@@ -427,9 +463,6 @@ class SessionPage(QWidget):
         if self.targets_combo.currentIndex() >= 0:
             self._single_target = self.targets_combo.currentText().strip()
 
-        if self._mode() in ("A", "B") and not self._running:
-            self.set_next_target(self._selected_target())
-
     def set_presence_state(self, state):
         self._set_presence(
             in_game=state.get("in_game", False),
@@ -443,16 +476,7 @@ class SessionPage(QWidget):
     def _set_presence(self, in_game, in_party, party_id, role, location, ping_ms=None):
         set_game_status(self.in_game_label, in_game, ping_ms)
 
-        if in_party:
-            self.party_label.setText(f"In party: {party_id or '-'}")
-            self.role_label.setText(f"Role: {role or '-'}")
-            self.role_label.setStyleSheet(f"color: {self._role_color(role)}; font-weight: 600;")
-        else:
-            self.party_label.setText("Not in party")
-            self.role_label.setText("")
-            self.role_label.setStyleSheet("")
-
-        self.location_label.setText(location or "-")
+        self.status_grid_widget.set_party_details(in_party, party_id, role, location, self._role_color(role))
         self._set_party_controls_visible(in_party)
 
     def _set_party_controls_visible(self, visible, *, clear_status=True):
@@ -466,7 +490,7 @@ class SessionPage(QWidget):
         self.stop_button.setVisible(visible)
 
         if not visible and clear_status:
-            self.status_label.setText("")
+            self.set_fast_status("")
 
         self._sync_control_states()
         self._sync_actions_block_height()
@@ -474,13 +498,8 @@ class SessionPage(QWidget):
     def set_fast_status(self, text, is_error=False):
         color = "#b71c1c" if is_error else "#263238"
         self.status_label.setStyleSheet(f"color: {color};")
-        self.status_label.setText(text)
-
-    def set_next_target(self, target):
-        if target:
-            self.next_target_label.setText(f"Next target: <b>{target}</b>")
-        else:
-            self.next_target_label.setText("Next target: -")
+        self.status_label.set_message(text)
+        self.status_label.setVisible(bool(text))
 
     def set_emergency_caption(self, text):
         self.emergency_button.setText(text)
@@ -497,7 +516,6 @@ class SessionPage(QWidget):
     def set_queue_state(self, queue_state):
         if self._mode() == "C":
             self.queue_table.set_queue_state(queue_state)
-        self.set_next_target(queue_state.get("next_target", ""))
 
     def refresh_targets_view(self):
         self._render_queue_config()
@@ -513,8 +531,6 @@ class SessionPage(QWidget):
                 self.targets_combo,
                 self.add_button,
                 self.reset_button,
-                self.queue_table,
-                self.queue_table.viewport(),
             }
             if obj in guarded:
                 if event.type() in (QEvent.Enter, QEvent.HoverEnter):

@@ -19,69 +19,56 @@ from PyQt5.QtWidgets import (
 )
 
 from .controls import PopupComboBox
-from .game_status import set_game_status
+from .game_status import ROLE_NAMES, set_game_status
+from .language import Language, MessageLabel
 
 
 BOSS_LABELS = {
     "idle": "Boss did not act",
-    "boss_turn": "Boss's turn",
-    "acted": "Boss (сходил)",
-    "uncertain": "Boss (мог не сходить)",
-    "new_freeze": "Boss сделал новый мороз",
-    "released": "Boss (сходил)",
+    "boss_turn": "Boss’s turn",
+    "acted": "Boss acted",
+    "uncertain": "Boss may not have acted",
+    "new_freeze": "Boss froze a new player",
+    "released": "Boss acted",
     "jailed": "Boss is jailed",
     "dead": "Boss is dead",
-    "left": "Boss left the game",
+    "left": "Boss left the party",
     "incomplete": "Log incomplete",
 }
-DEPARTED_LABELS = {"jailed": "Босс посажен.", "dead": "Босс умер.", "left": "Босс вышел из партии."}
-ROLE_LABELS = {
-    "boss": "Босс",
-    "commissioner": "Комиссар",
-    "sergeant": "Сержант",
-    "doctor": "Врач",
-    "maniac": "Маньяк",
-    "hooligan": "Хулиган",
-    "lawyer": "Адвокат",
-    "sheriff": "Шериф",
-    "guard": "Телохранитель",
-    "ninja": "Ниндзя",
-    "samurai": "Самурай",
-}
 DEPARTURE_REASONS = {
-    "death": "умер без свидетельств о присутствии",
-    "jail": "был посажен без свидетельств о присутствии",
-    "automatic_jail": "был посажен без свидетельств о присутствии",
-    "timeout": "вышел по тайм-ауту без свидетельств о присутствии",
-    "exit": "вышел без свидетельств о присутствии",
+    "death": "Died before confirming activity",
+    "jail": "Jailed before confirming activity",
+    "automatic_jail": "Jailed before confirming activity",
+    "timeout": "Timed out before confirming activity",
+    "exit": "Left before confirming activity",
 }
 STATE_LABELS = {
-    "white": "Вне списка кандидатов",
-    "possible": "Возможный мороз",
-    "eliminated": "Выбывший кандидат",
-    "confirmed": "Точный мороз",
+    "white": "Outside the candidate list",
+    "possible": "Possibly frozen",
+    "eliminated": "Departed candidate",
+    "confirmed": "Confirmed freeze",
 }
 
 
-def _turn_title(turn):
+def _turn_title(turn, tr):
     if turn.kind == "night_result":
-        return f"Итог ночи хода {turn.first}"
+        return tr("Night result for turn {turn}", turn=turn.first)
     if turn.kind == "auto_night":
-        return f"Ход {turn.first} (автоночь)"
+        return tr("Turn {turn} (automatic night)", turn=turn.first)
     if turn.first != turn.last:
-        return f"Ходы {turn.first}–{turn.last}"
-    return f"Ход {turn.first}"
+        return tr("Turns {first}–{last}", first=turn.first, last=turn.last)
+    return tr("Turn {turn}", turn=turn.first)
 
 
-def _summary(view, players):
+def _summary(view, players, tr):
     assessment = view.assessment
     confirmed = {player.name for player in (*assessment.confirmed, *assessment.eliminated) if player.confirmed}
     departed = {
-        player.name: DEPARTURE_REASONS[player.reason]
+        player.name: tr(DEPARTURE_REASONS[player.reason])
         for player in assessment.eliminated if not player.confirmed
     }
     pending = {player.name for player in assessment.possible}
-    death_note = "не отписался на момент смерти босса" if view.at_boss_death else ""
+    death_note = tr("No activity by the time the boss died") if view.at_boss_death else ""
     cards = {}
     exact = []
     possible = []
@@ -92,30 +79,30 @@ def _summary(view, players):
         elif name in pending or name in departed:
             note = departed.get(name, death_note)
             cards[name] = ("eliminated" if name in departed else "possible"), note
-            possible.append(f"[{name}] ({note})" if note else f"[{name}]")
+            possible.append(f"[{name}] ({note.lower()})" if note else f"[{name}]")
 
     parts = []
-    if view.status in DEPARTED_LABELS:
-        parts.append(DEPARTED_LABELS[view.status])
-    role = ROLE_LABELS.get(assessment.role)
+    if view.status in ("jailed", "dead", "left"):
+        parts.append(tr(BOSS_LABELS[view.status]) + ".")
+    role = ROLE_NAMES.get(assessment.role)
     if role and (exact or possible):
-        parts.append(f"{role} в морозе: " + (" или ".join(exact or possible)))
+        parts.append(tr("{role} is frozen", role=tr(role)) + ": " + tr(" or ").join(exact or possible))
     else:
         if exact:
-            heading = "Точный мороз" if len(exact) == 1 else "Точные морозы"
+            heading = tr("Confirmed freeze" if len(exact) == 1 else "Confirmed freezes")
             parts.append(f"{heading}: " + ", ".join(exact))
         if possible:
             if assessment.absence_possible:
-                none = "мороз мог не состояться" if view.status == "acted" else "босс мог не сходить"
-                possible.insert(0, f"никто ({none})")
-            parts.append("Возможные морозы: " + ", ".join(possible))
+                none = "nobody (the freeze may have failed)" if view.status == "acted" else "nobody (the boss may not have acted)"
+                possible.insert(0, tr(none))
+            parts.append(tr("Possible freezes") + ": " + ", ".join(possible))
     if not parts:
         if view.status == "idle":
-            parts.append("Босс не сходил, мороза не было.")
+            parts.append(tr("Boss did not act. Nobody was frozen."))
         elif view.status == "released":
-            parts.append("Мороз снят.")
+            parts.append(tr("The freeze was lifted."))
         elif view.status in {"acted", "uncertain", "incomplete"}:
-            parts.append("Недостаточно данных для определения мороза.")
+            parts.append(tr("The log does not show who was frozen."))
     summary = ". ".join(part.rstrip(".") for part in parts[:-1])
     if parts:
         summary = f"{summary}. {parts[-1]}" if summary else parts[-1]
@@ -123,8 +110,9 @@ def _summary(view, players):
 
 
 class _PlayerCard(QLabel):
-    def __init__(self, name, parent):
+    def __init__(self, name, parent, language):
         super().__init__(parent)
+        self.language = language
         self.nickname = name
         self.setObjectName("freezePlayer")
         self.setTextFormat(Qt.PlainText)
@@ -140,7 +128,8 @@ class _PlayerCard(QLabel):
             self.style().unpolish(self)
             self.style().polish(self)
             self.update()
-        description = f"{STATE_LABELS[state]}. {note}" if note else STATE_LABELS[state]
+        label = self.language.text(STATE_LABELS[state])
+        description = f"{label}. {note}" if note else label
         if self.accessibleDescription() != description:
             self.setAccessibleDescription(description)
             self.setToolTip(f"<qt>{escape(self.nickname)}<br>{escape(description)}</qt>")
@@ -151,21 +140,22 @@ class _PlayerCard(QLabel):
 
 
 class FindFreezePage(QWidget):
-    def __init__(self, copy_icon):
+    def __init__(self, copy_icon, language=None):
         super().__init__()
+        self.language = language if language is not None else Language()
         self.timeline = None
         self._stale = False
         self._cards = {}
         self._columns = 0
         self._build_ui(copy_icon)
         self.set_presence_state({})
-        self._render()
+        self.language.changed.connect(self._retranslate)
+        self._retranslate()
 
     def _build_ui(self, copy_icon):
         root = QVBoxLayout(self)
         root.setContentsMargins(18, 18, 18, 18)
-        self.in_game_label = QLabel()
-        self.in_game_label.setToolTip("HTTP round-trip time to the game server")
+        self.in_game_label = MessageLabel(self.language)
         root.addWidget(self.in_game_label)
         frame = QFrame()
         frame.setObjectName("sessionBlock")
@@ -177,14 +167,11 @@ class FindFreezePage(QWidget):
         controls = QHBoxLayout()
         controls.setSpacing(14)
         self.turn_picker = PopupComboBox()
-        self.turn_picker.setAccessibleName("Ход партии")
-        self.turn_picker.setMinimumContentsLength(8)
+        self.turn_picker.setMinimumContentsLength(6)
         self.turn_picker.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.turn_picker.setPlaceholderText("Ход партии")
         self.turn_picker.setMaxVisibleItems(10)
-        self.auto_advance = QCheckBox("Автопереход")
+        self.auto_advance = QCheckBox()
         self.auto_advance.setChecked(True)
-        self.auto_advance.setToolTip("Открывать новый ход автоматически")
         controls.addWidget(self.turn_picker, 1)
         controls.addWidget(self.auto_advance)
         layout.addLayout(controls)
@@ -196,16 +183,14 @@ class FindFreezePage(QWidget):
         self.boss_status = QLabel()
         self.boss_status.setObjectName("freezeBossStatus")
         self.boss_status.setWordWrap(True)
-        self.stale_label = QLabel("Последний снимок")
+        self.stale_label = QLabel()
         self.stale_label.setObjectName("freezeStale")
-        self.stale_label.setToolTip("Обновление лога задерживается")
         status_row.addWidget(self.boss_status)
         status_row.addStretch(1)
         status_row.addWidget(self.stale_label)
         layout.addLayout(status_row)
-        self.error_label = QLabel()
+        self.error_label = MessageLabel(self.language)
         self.error_label.setObjectName("freezeError")
-        self.error_label.setTextFormat(Qt.PlainText)
         self.error_label.setWordWrap(True)
         self.error_label.hide()
         layout.addWidget(self.error_label)
@@ -214,7 +199,6 @@ class FindFreezePage(QWidget):
         self.scroll.setFrameShape(QFrame.NoFrame)
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.scroll.setAccessibleName("Игроки")
         self.cards_host = QWidget()
         self.cards_host.setObjectName("freezeCards")
         self.grid = QGridLayout(self.cards_host)
@@ -229,12 +213,9 @@ class FindFreezePage(QWidget):
         footer.setSpacing(8)
         self.copy_line = QLineEdit()
         self.copy_line.setReadOnly(True)
-        self.copy_line.setAccessibleName("Сводка о морозе")
         self.copy_button = QPushButton(QIcon(copy_icon), "")
         self.copy_button.setObjectName("freezeCopy")
         self.copy_button.setIconSize(QSize(20, 20))
-        self.copy_button.setToolTip("Скопировать")
-        self.copy_button.setAccessibleName("Скопировать сводку")
         self.copy_button.clicked.connect(lambda: QApplication.clipboard().setText(self.copy_line.text()))
         footer.addWidget(self.copy_line, 1)
         footer.addWidget(self.copy_button)
@@ -258,8 +239,25 @@ class FindFreezePage(QWidget):
             QPushButton#freezeCopy { min-width: 32px; min-height: 30px; padding: 2px; }
         """)
 
+    def _retranslate(self):
+        tr = self.language.text
+        self.in_game_label.setToolTip(tr("Round-trip time to the game server"))
+        self.turn_picker.setAccessibleName(tr("Turn"))
+        self.turn_picker.setPlaceholderText(tr("Turn"))
+        self.auto_advance.setText(tr("Auto-follow"))
+        self.auto_advance.setToolTip(tr("Open new turns automatically"))
+        self.stale_label.setText(tr("Last known state"))
+        self.stale_label.setToolTip(tr("The log is out of date."))
+        self.scroll.setAccessibleName(tr("Players"))
+        self.copy_line.setAccessibleName(tr("Freeze summary"))
+        self.copy_button.setToolTip(tr("Copy summary"))
+        self.copy_button.setAccessibleName(tr("Copy summary"))
+        if self.timeline is not None:
+            self._update_turns(same_game=True)
+        self._render()
+
     def set_status(self, text, is_error=False):
-        self.error_label.setText(text if is_error else "")
+        self.error_label.set_message(text if is_error else "")
         self.error_label.setVisible(bool(text and is_error))
 
     def set_presence_state(self, state):
@@ -282,7 +280,7 @@ class FindFreezePage(QWidget):
                 self.grid.removeWidget(card)
                 card.hide()
                 card.deleteLater()
-            self._cards = {name: _PlayerCard(name, self.cards_host) for name in players}
+            self._cards = {name: _PlayerCard(name, self.cards_host, self.language) for name in players}
             self._reflow(force=True)
         self._render()
 
@@ -300,7 +298,7 @@ class FindFreezePage(QWidget):
             # Normal polling extends the last range or appends a new item. If a
             # revised archive changes a boundary, replace only the affected suffix.
             for row, turn in enumerate(turns):
-                title = _turn_title(turn)
+                title = _turn_title(turn, self.language.text)
                 if picker.itemData(row) != turn.key:
                     while picker.count() > row:
                         picker.removeItem(picker.count() - 1)
@@ -334,6 +332,13 @@ class FindFreezePage(QWidget):
             self.turn_picker.setCurrentIndex(self.turn_picker.count() - 1)
             self._render()
 
+    def reset_selection_to_default(self):
+        self.turn_picker.hidePopup()
+        self.scroll.verticalScrollBar().setValue(0)
+        with QSignalBlocker(self.auto_advance):
+            self.auto_advance.setChecked(True)
+        self._follow_latest()
+
     def _render(self):
         self.stale_label.setVisible(self._stale)
         if self.timeline is None:
@@ -345,8 +350,8 @@ class FindFreezePage(QWidget):
             view = turns[row].view if 0 <= row < len(turns) else self.timeline.current
             bold = bool(self.timeline.night_status and (not turns or row == len(turns) - 1))
             status = BOSS_LABELS[self.timeline.night_status if bold else view.status]
-            summary, results = _summary(view, self.timeline.players)
-        self.boss_status.setText(status)
+            summary, results = _summary(view, self.timeline.players, self.language.text)
+        self.boss_status.setText(self.language.text(status))
         font = self.boss_status.font()
         font.setBold(bold)
         self.boss_status.setFont(font)

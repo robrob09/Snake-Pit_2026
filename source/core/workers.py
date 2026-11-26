@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from PyQt5.QtCore import QThread, pyqtSignal
 
 from .calc import CalcMonitor
+from .messages import Message, request_error
 from .finish_off import DayTracker, read_day_phase
 from .refresh import DEFAULT_REFRESH_MS, REFRESH_STEP_MS
 
@@ -42,7 +43,7 @@ class CloseClientWorker(QThread):
 class FastVoteWorker(QThread):
     status_changed = pyqtSignal(str)
     queue_state_changed = pyqtSignal(object)
-    worker_error = pyqtSignal(str)
+    worker_error = pyqtSignal(object)
     active_changed = pyqtSignal(bool)
     vote_done = pyqtSignal(object)
     queue_completed = pyqtSignal(object)
@@ -229,7 +230,7 @@ class FastVoteWorker(QThread):
                     self.stop_voting("Session expired. Prefire stopped.", generation)
                     continue
                 if state.get("error_kind") != "backoff":
-                    self.worker_error.emit(f"Prefire error: {state['error']}")
+                    self.worker_error.emit(Message("Prefire error. {reason}", reason=request_error(state)))
                 failures += 1
                 self._sleep_cycle(cycle_start, max(snapshot["interval_ms"], min(5000, 250 * 2 ** min(failures, 5))), state.get("retry_after", 0))
                 continue
@@ -273,7 +274,7 @@ class FastVoteWorker(QThread):
                 continue
             if not result["ok"]:
                 if result.get("error_kind") != "backoff":
-                    self.worker_error.emit(f"Vote error: {result['error']}")
+                    self.worker_error.emit(Message("Could not vote. {reason}", reason=request_error(result)))
                 if result.get("uncertain"):
                     self.stop_voting("Vote outcome unknown. Verify it in the game before restarting.", generation)
                 elif result.get("session_lost"):
@@ -320,7 +321,7 @@ class _FinishOffVote:
 
 class FinishOffWorker(QThread):
     plan_changed = pyqtSignal(object, float)
-    vote_finished = pyqtSignal(object, str, bool)
+    vote_finished = pyqtSignal(object, object, bool)
 
     DAY_ENDED = "The day has ended. Click was not performed."
     UNVERIFIED = "The daytime vote could not be verified. Click was not performed."
@@ -456,7 +457,7 @@ class FinishOffWorker(QThread):
                 vote.party_id, option["value"], lambda: self._can_send(vote, day, click_at, checked_at, log_at)
             )
             if result["ok"]:
-                self._complete(vote, f"Click performed. Voted for {option['name']}.", is_error=False)
+                self._complete(vote, Message("Click performed. Voted for {target}.", target=option["name"]), is_error=False)
             elif result.get("uncertain"):
                 self._complete(vote, "Click outcome is unknown. Check the vote in the game.")
             elif result["error"] == "vote cancelled":
@@ -468,7 +469,7 @@ class FinishOffWorker(QThread):
                     continue
                 self._complete(vote, blocked or self.TOO_LATE)
             else:
-                self._complete(vote, f"Click was not performed. {result['error']}.")
+                self._complete(vote, Message("Could not vote. {reason}", reason=request_error(result)))
 
     def _prepare_vote(self, vote, day, checked_at, check_log_at):
         form = self.client.fetch_vote_state()
@@ -507,7 +508,7 @@ class FinishOffWorker(QThread):
 
 class AntiAfkWorker(QThread):
     status_changed = pyqtSignal(str)
-    worker_error = pyqtSignal(str)
+    worker_error = pyqtSignal(object)
     active_changed = pyqtSignal(bool)
     message_sent = pyqtSignal(str)
 
@@ -622,7 +623,7 @@ class AntiAfkWorker(QThread):
             if not self._can_send(generation):
                 continue
             if not snapshot["messages"]:
-                self.worker_error.emit("AntiAFK error: no messages selected")
+                self.worker_error.emit("Select at least one message.")
                 continue
 
             message = self._choose_message(snapshot["messages"])
@@ -632,7 +633,7 @@ class AntiAfkWorker(QThread):
             retry_after = result.get("retry_after", 0)
             if not result["ok"]:
                 if result.get("error_kind") != "backoff":
-                    self.worker_error.emit(f"AntiAFK error: {result['error']}")
+                    self.worker_error.emit(Message("Could not send a message. {reason}", reason=request_error(result)))
                 if result.get("uncertain"):
                     self.stop_sending("Message outcome unknown. AntiAFK stopped.", generation)
                 elif result.get("session_lost"):
@@ -646,7 +647,7 @@ class AntiAfkWorker(QThread):
 
 
 class AntiFreezeWorker(QThread):
-    worker_error = pyqtSignal(str)
+    worker_error = pyqtSignal(object)
     active_changed = pyqtSignal(bool)
     message_sent = pyqtSignal(str)
 
@@ -749,7 +750,7 @@ class AntiFreezeWorker(QThread):
 
             message = snapshot["message"]
             if not message:
-                self.worker_error.emit("AntiFreeze error: message is empty")
+                self.worker_error.emit("Enter a message.")
                 continue
 
             result = self.client.send_chat_message(message, snapshot["party_id"], lambda: self._can_send(generation))
@@ -758,7 +759,7 @@ class AntiFreezeWorker(QThread):
             retry_after = result.get("retry_after", 0)
             if not result["ok"]:
                 if result.get("error_kind") != "backoff":
-                    self.worker_error.emit(f"AntiFreeze error: {result['error']}")
+                    self.worker_error.emit(Message("Could not send a message. {reason}", reason=request_error(result)))
                 if result.get("uncertain") or result.get("session_lost"):
                     self.stop_sending(generation=generation)
                 continue
@@ -773,7 +774,7 @@ class LogMonitorWorker(QThread):
     players_changed = pyqtSignal(object)
     game_over = pyqtSignal()
     log_finalized = pyqtSignal(object, object)
-    monitor_error = pyqtSignal(str)
+    monitor_error = pyqtSignal(object)
     session_expired = pyqtSignal(str)
     calc_changed = pyqtSignal(object, object)
 
@@ -875,7 +876,7 @@ class LogMonitorWorker(QThread):
                 self._log_failures += 1
                 self._next_log_at = now + (time.monotonic() - started) + max(self._backoff(self._log_failures), log_state.get("retry_after", 0))
                 if log_state.get("error_kind") != "backoff":
-                    self.monitor_error.emit(f"Log error: {log_state['error']}")
+                    self.monitor_error.emit(Message("Could not read the log. {reason}", reason=request_error(log_state)))
 
         if self._log:
             state.update(players=self._log["players"], log=self._log["log"], freeze=self._log["freeze"])
@@ -931,7 +932,7 @@ class LogMonitorWorker(QThread):
                     break
                 failures += 1
                 if state.get("error_kind") != "backoff":
-                    self.monitor_error.emit(f"Monitor error: {state['error']}")
+                    self.monitor_error.emit(Message("Could not update game status. {reason}", reason=request_error(state)))
                 if self._last_state:
                     self._publish(dict(self._last_state, stale=True, ping_ms=None))
             else:

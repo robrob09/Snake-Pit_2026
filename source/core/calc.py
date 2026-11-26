@@ -93,12 +93,13 @@ def calculate_day_lives(log, nickname=""):
     departed = {}
     for event in log.events:
         target = event.target
-        if target not in hp or target in departed:
+        if target not in hp:
             continue
-        if event.kind == "day_hit" and event.value is not None and hp[target] is not None:
+        if event.kind in DEPARTURES:
+            status, role = departed.get(target, (DEPARTURES[event.kind], ""))
+            departed[target] = status, role or event.role
+        elif target not in departed and event.kind == "day_hit" and event.value is not None and hp[target] is not None:
             hp[target] = max(0, hp[target] - abs(event.value))
-        elif event.kind in DEPARTURES:
-            departed[target] = DEPARTURES[event.kind], event.role
 
     pictures = {player.name.casefold(): player for player in log.picture_players}
     own_name = clean(nickname).casefold()
@@ -138,6 +139,7 @@ class CalcMonitor:
         self._nickname = ""
         self._identity_at = 0
         self._selected = ""
+        self._selection_request = None
         self._log = None
         self._log_at = 0
         self._stale = False
@@ -214,8 +216,9 @@ class CalcMonitor:
             own_log.street_code == TWILIGHT and not own_log.is_over
         ) else ""
         selected = select_calc_party(parties, own_twilight, self._nickname, manual_id)
-        if not selected:
+        if not selected and request == self._selection_request:
             selected = self._selected
+        self._selection_request = request
         if selected != self._selected:
             self._selected = selected
             self._log = self._last_final if self._last_final and self._last_final.game_id == selected else None

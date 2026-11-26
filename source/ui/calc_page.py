@@ -1,60 +1,54 @@
 from html import escape
 
 from PyQt5.QtCore import QAbstractTableModel, QModelIndex, QTimer, Qt, pyqtSignal
-from PyQt5.QtGui import QColor, QFont
-from PyQt5.QtWidgets import QAbstractItemView, QComboBox, QHeaderView, QLabel, QTableView, QVBoxLayout, QWidget
+from PyQt5.QtGui import QColor, QFont, QFontMetrics, QPalette
+from PyQt5.QtWidgets import QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QTableView, QVBoxLayout, QWidget
 
 from core.calc import CalcView
+from core.messages import Message
 
 from .controls import PopupComboBox
-from .game_status import set_game_status
+from .game_status import ROLE_NAMES, set_game_status
+from .language import Language, MessageLabel
 
 
-ROLE_LABELS = {
-    "child": "Внебрачное дитя босса",
-    "citizen": "Честный житель",
-    "sergeant": "Сержант",
-    "commissioner": "Комиссар",
-    "mafia": "Мафия",
-    "boss": "Босс",
-    "doctor": "Врач",
-    "maniac": "Маньяк",
-}
-ROLE_COLORS = {
-    "child": "#2e7d32",
-    "citizen": "#2e7d32",
-    "sergeant": "#2e7d32",
-    "commissioner": "#2e7d32",
-    "mafia": "#8e3b46",
-    "boss": "#8e3b46",
-    "doctor": "#2e7d32",
-    "maniac": "#6d4c9a",
-}
+COLUMNS = ("Player", "Lives", "Role")
+EMOJI_FONT = "Segoe UI Emoji"
 STATUS_MARKS = {"jailed": "#", "dead": "⚰️", "timeout": "🕒", "left": "—"}
 STATUS_LABELS = {
-    "jailed": "В тюрьме",
-    "dead": "Убит",
-    "timeout": "Тайм-аут",
-    "left": "Вышел из партии",
-    "pending_jail": "Ожидает посадки",
+    "jailed": "Jailed",
+    "dead": "Dead",
+    "timeout": "Timed out",
+    "left": "Left the party",
+    "pending_jail": "Awaiting jail",
 }
 MESSAGES = {
-    "loading": "Загрузка партии…",
-    "empty": "Нет активных партий Сумрака.",
-    "incomplete": "Лог неполный. Дневные жизни пока неизвестны.",
-    "unsupported": "Стартовый запас жизней для этого формата неизвестен.",
-    "unavailable": "Лог временно недоступен.",
-    "stale": "Последний снимок. Обновление лога задерживается.",
-    "finished": "Партия завершена.",
-    "stopped": "Партия остановлена.",
+    "loading": "Loading party…",
+    "empty": "No active Twilight Alley parties.",
+    "incomplete": "The log is incomplete. Daytime lives are unknown.",
+    "unsupported": "Starting lives are unknown for this game format.",
+    "unavailable": "The log is temporarily unavailable.",
+    "stale": "The log is out of date.",
+    "finished": "Party finished.",
+    "stopped": "Party stopped.",
 }
 
 
 class _PlayerTableModel(QAbstractTableModel):
-    def __init__(self, table):
+    def __init__(self, table, language):
         super().__init__(table)
         self.players = ()
         self.table = table
+        self.language = language
+        language.changed.connect(self._retranslate)
+
+    def _retranslate(self):
+        self.headerDataChanged.emit(Qt.Horizontal, 0, len(COLUMNS) - 1)
+        self._refresh_cells()
+
+    def _refresh_cells(self):
+        if self.players:
+            self.dataChanged.emit(self.index(0, 0), self.index(len(self.players) - 1, len(COLUMNS) - 1))
 
     def set_players(self, players):
         if self.players == players:
@@ -65,54 +59,54 @@ class _PlayerTableModel(QAbstractTableModel):
             self.endResetModel()
         else:
             self.players = players
-            self.dataChanged.emit(self.index(0, 0), self.index(len(players) - 1, 1))
+            self._refresh_cells()
 
     def rowCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() else len(self.players)
 
     def columnCount(self, parent=QModelIndex()):
-        return 0 if parent.isValid() else 2
+        return 0 if parent.isValid() else len(COLUMNS)
 
     def headerData(self, section, orientation, role=Qt.DisplayRole):
-        if orientation == Qt.Horizontal and role == Qt.DisplayRole:
-            return ("Игрок", "HP")[section]
+        if orientation == Qt.Horizontal and 0 <= section < len(COLUMNS):
+            if role == Qt.DisplayRole:
+                return self.language.text(COLUMNS[section])
+            if role == Qt.TextAlignmentRole:
+                return Qt.AlignCenter if section == 1 else Qt.AlignLeft | Qt.AlignVCenter
         return None
 
     def data(self, index, role=Qt.DisplayRole):
         if not index.isValid():
             return None
         player = self.players[index.row()]
-        health_column = index.column() == 1
+        column = index.column()
+        revealed_role = ROLE_NAMES.get(player.role)
+        tr = self.language.text
         if role == Qt.DisplayRole:
-            if not health_column:
+            if column == 0:
                 return player.name
-            return STATUS_MARKS.get(player.status, "—" if player.hp is None else str(player.hp))
-        if role == Qt.TextAlignmentRole and health_column:
+            if column == 1:
+                return STATUS_MARKS.get(player.status, "—" if player.hp is None else str(player.hp))
+            if revealed_role:
+                return tr(revealed_role)
+            return tr("Unrevealed") if player.status in STATUS_MARKS else ""
+        if role == Qt.TextAlignmentRole and column == 1:
             return Qt.AlignCenter
-        if role == Qt.BackgroundRole:
-            if player.status == "pending_jail":
-                return QColor("#e5e7eb")
-            if color := ROLE_COLORS.get(player.role):
-                shade = QColor(color)
-                shade.setAlpha(42)
-                return shade
-        if role == Qt.FontRole and health_column:
-            if player.status == "pending_jail":
-                font = QFont(self.table.font())
-                font.setBold(True)
-                return font
-            if player.status in ("dead", "timeout"):
-                font = QFont(self.table.font())
-                font.setFamily("Segoe UI Emoji")
-                return font
+        if role == Qt.FontRole and (player.hp == 0 or player.status in STATUS_MARKS):
+            font = QFont(self.table.font())
+            font.setItalic(True)
+            font.setWeight(QFont.Normal)
+            if column == 1 and player.status in ("dead", "timeout"):
+                font.setFamily(EMOJI_FONT)
+            return font
         if role in (Qt.ToolTipRole, Qt.AccessibleTextRole):
             parts = [player.name]
-            if player.role in ROLE_LABELS:
-                parts.append(ROLE_LABELS[player.role])
+            if revealed_role:
+                parts.append(tr(revealed_role))
             if player.status in STATUS_LABELS:
-                parts.append(STATUS_LABELS[player.status])
+                parts.append(tr(STATUS_LABELS[player.status]))
             if player.hp is not None:
-                parts.append(f"Дневные жизни: {player.hp}")
+                parts.append(tr("Daytime lives: {hp}", hp=player.hp))
             if role == Qt.ToolTipRole:
                 return "<qt>" + "<br>".join(escape(part) for part in parts) + "</qt>"
             return ", ".join(parts)
@@ -122,8 +116,9 @@ class _PlayerTableModel(QAbstractTableModel):
 class CalcPage(QWidget):
     party_selected = pyqtSignal(str)
 
-    def __init__(self):
+    def __init__(self, language=None):
         super().__init__()
+        self.language = language if language is not None else Language()
         self._view = CalcView((), "", (), "empty")
         self._manual_id = ""
         self._picker_items = ()
@@ -132,39 +127,65 @@ class CalcPage(QWidget):
         root.setContentsMargins(18, 12, 18, 12)
         root.setSpacing(8)
         self.party_picker = PopupComboBox()
-        self.party_picker.setAccessibleName("Партия Сумрака")
         self.party_picker.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.party_picker.setMinimumContentsLength(18)
+        self.party_picker.setMinimumContentsLength(10)
         self.party_picker.setMaxVisibleItems(10)
         self.party_picker.activated[int].connect(self._select_party)
         self.party_picker.popup_closed.connect(lambda: QTimer.singleShot(0, self._update_picker))
-        root.addWidget(self.party_picker)
-
-        self.in_game_label = QLabel()
-        self.in_game_label.setToolTip("HTTP round-trip time to the game server")
-        root.addWidget(self.in_game_label)
-        self.status_label = QLabel()
-        self.status_label.setTextFormat(Qt.PlainText)
+        header = QHBoxLayout()
+        header.addWidget(self.party_picker)
+        header.addStretch(1)
+        self.in_game_label = MessageLabel(self.language)
+        self.in_game_label.setWordWrap(True)
+        header.addWidget(self.in_game_label)
+        root.addLayout(header)
+        self.status_label = MessageLabel(self.language)
         self.status_label.setWordWrap(True)
         root.addWidget(self.status_label)
 
         self.table = QTableView()
         self.table.setObjectName("calcPlayers")
-        self.table.setAccessibleName("Дневные жизни игроков")
+        font = self.table.font()
+        if font.pointSizeF() > 0:
+            font.setPointSizeF(font.pointSizeF() * 0.9)
+        else:
+            font.setPixelSize(max(1, round(font.pixelSize() * 0.9)))
+        self.table.setFont(font)
+        self.table.setAlternatingRowColors(True)
+        self.table.setShowGrid(False)
+        palette = self.table.palette()
+        palette.setColor(QPalette.AlternateBase, QColor("#edf2f8"))
+        self.table.setPalette(palette)
         self.table.setSelectionMode(QAbstractItemView.NoSelection)
         self.table.setFocusPolicy(Qt.StrongFocus)
         self.table.setTextElideMode(Qt.ElideRight)
         self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.table.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
-        self.model = _PlayerTableModel(self.table)
+        self.model = _PlayerTableModel(self.table, self.language)
         self.table.setModel(self.model)
-        self.table.verticalHeader().hide()
-        self.table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+        rows = self.table.verticalHeader()
+        rows.hide()
+        rows.setSectionResizeMode(QHeaderView.Fixed)
+        emoji_font = QFont(font)
+        emoji_font.setFamily(EMOJI_FONT)
+        row_height = max(self.table.fontMetrics().height(), QFontMetrics(emoji_font).height()) + 8
+        rows.setMinimumSectionSize(row_height)
+        rows.setDefaultSectionSize(row_height)
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
         root.addWidget(self.table, 1)
         self.set_presence_state({})
         self.present(self._view, "")
+        self.language.changed.connect(self._retranslate)
+        self._retranslate()
+
+    def _retranslate(self):
+        tr = self.language.text
+        self.party_picker.setAccessibleName(tr("Twilight Alley party"))
+        self.in_game_label.setToolTip(tr("Round-trip time to the game server"))
+        self.table.setAccessibleName(tr("Daytime lives of players"))
+        self._update_picker()
 
     def _select_party(self, index):
         value = self.party_picker.itemData(index)
@@ -174,12 +195,13 @@ class CalcPage(QWidget):
     def _update_picker(self):
         if self.party_picker.popup_open:
             return
-        auto = "Авто"
+        tr = self.language.text
+        auto = tr("Auto")
         if not self._manual_id and self._view.game_id:
             auto += f" · №{self._view.game_id}"
         items = [(auto, "")]
         for party in self._view.parties:
-            vip = " · VIP" if party.vip else ""
+            vip = f" · {tr('VIP')}" if party.vip else ""
             items.append((f"№{party.game_id} · {party.started_at:%H:%M}{vip}", party.game_id))
         if self._manual_id and all(value != self._manual_id for _, value in items):
             items.append((f"№{self._manual_id}", self._manual_id))
@@ -196,7 +218,7 @@ class CalcPage(QWidget):
 
     def set_status(self, text, is_error=False):
         self.status_label.setVisible(bool(text))
-        self.status_label.setText(text)
+        self.status_label.set_message(text)
         self.status_label.setStyleSheet("color: #9f2626;" if is_error else "")
 
     def begin_selection(self, manual_id):
@@ -214,7 +236,8 @@ class CalcPage(QWidget):
         self.model.set_players(view.players)
         message = MESSAGES.get(view.status, "")
         if view.catalogue_stale:
-            message = " ".join(part for part in (message, "Список партий временно не обновляется.") if part)
+            catalogue_message = "The party list is out of date."
+            message = Message("{first} {second}", first=Message(message), second=Message(catalogue_message)) if message else catalogue_message
         self.set_status(message, is_error=view.status == "unavailable")
 
     def reset(self):

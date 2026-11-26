@@ -18,6 +18,7 @@ from core.calc import CalcView, calculate_day_lives
 from core.client import MafiaClient
 from core.workers import LogMonitorWorker
 from ui.calc_page import CalcPage
+from ui.language import Language
 from ui.main_window import MainWindow
 
 
@@ -97,7 +98,7 @@ class CalcUiTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self):
-        self.widget = CalcPage()
+        self.widget = CalcPage(Language("ru"))
         self.widget.resize(640, 300)
         self.widget.show()
         self.addCleanup(self.widget.close)
@@ -108,39 +109,48 @@ class CalcUiTests(unittest.TestCase):
         self.widget.present(CalcView(self.parties, log.game_id, calculate_day_lives(log, nickname), "ready"), manual_id)
         self.app.processEvents()
 
-    def test_zero_is_bold_and_gray_until_jail_then_status_is_symbol_only(self):
+    def test_zero_uses_italics_only_and_jail_shows_role(self):
         self.present(game(hit("Лера", 20)))
         hp = self.widget.model.index(0, 1)
         self.assertEqual(hp.data(), "0")
-        self.assertTrue(hp.data(Qt.FontRole).bold())
-        gray = self.widget.model.index(0, 0).data(Qt.BackgroundRole)
-        self.assertLess(gray.saturation(), 12)
+        for column in range(self.widget.model.columnCount()):
+            index = self.widget.model.index(0, column)
+            self.assertTrue(index.data(Qt.FontRole).italic())
+            self.assertFalse(index.data(Qt.FontRole).bold())
+            self.assertIsNone(index.data(Qt.BackgroundRole))
+        self.assertEqual(self.widget.model.index(0, 2).data(), "")
+        self.assertIsNone(self.widget.model.index(1, 1).data(Qt.FontRole))
+        self.assertTrue(self.widget.table.alternatingRowColors())
+        self.assertAlmostEqual(self.widget.table.font().pointSizeF(), self.app.font().pointSizeF() * 0.9)
         self.present(game(hit("Лера", 20), jail("Лера", "Бандитка")))
         self.assertEqual(hp.data(), "#")
+        self.assertEqual(self.widget.model.index(0, 2).data(), "Мафия")
         self.assertIn("Мафия", hp.data(Qt.ToolTipRole))
-        self.assertLess(hp.data(Qt.BackgroundRole).alpha(), 255)
-        self.assertIsNone(hp.data(Qt.FontRole))
+        self.assertTrue(hp.data(Qt.FontRole).italic())
+        self.assertFalse(hp.data(Qt.FontRole).bold())
 
-    def test_death_and_timeout_render_single_icon_with_full_status_in_tooltip(self):
+    def test_death_and_timeout_show_icon_and_role(self):
         self.present(game(
             "00:30 [ОМОНОВЕЦ] Маньяк Лера убита мафией.",
             "00:31 [ОМОНОВЕЦ] Врач Даша вышла из партии по тайм-ауту.",
         ))
-        for row, sign, hint in ((0, "⚰️", "Убит"), (1, "🕒", "Тайм-аут")):
+        for row, sign, hint, role in ((0, "⚰️", "Убит", "Маньяк"), (1, "🕒", "Тайм-аут", "Врач")):
             with self.subTest(sign=sign):
                 index = self.widget.model.index(row, 1)
                 self.assertEqual(index.data(), sign)
                 self.assertIn(hint, index.data(Qt.AccessibleTextRole))
+                self.assertEqual(self.widget.model.index(row, 2).data(), role)
+                self.assertTrue(self.widget.model.index(row, 0).data(Qt.FontRole).italic())
                 self.assertGreaterEqual(self.widget.table.rowHeight(row), QFontMetrics(index.data(Qt.FontRole)).height())
 
-    def test_table_keeps_two_columns_and_bottom_row_after_resize_and_refresh(self):
+    def test_table_keeps_columns_and_bottom_row_after_resize_and_refresh(self):
         long_name = "Очень длинный ник игрока " * 10 + "X"
         players = ("Паспорт", long_name, *(f"Игрок {n}" for n in range(20)))
         self.present(game(players=players), nickname="Паспорт")
         self.widget.resize(490, 250)
         self.app.processEvents()
         table, model = self.widget.table, self.widget.model
-        self.assertEqual(model.columnCount(), 2)
+        self.assertEqual(model.columnCount(), 3)
         self.assertLess(table.columnWidth(1), table.columnWidth(0) // 2)
         self.assertEqual(model.index(21, 0).data(), "Паспорт")
         self.assertIn(long_name, model.index(0, 0).data(Qt.ToolTipRole))
@@ -176,7 +186,7 @@ class CalcUiTests(unittest.TestCase):
         self.assertNotEqual(picker.findData("103"), -1)
         self.assertEqual(picker.currentData(), "101")
 
-    def test_modes_menu_retains_manual_choice_and_drops_queued_state_from_previous_view(self):
+    def test_reentering_calc_uses_auto_and_drops_queued_state_from_previous_view(self):
         with patch.object(MainWindow, "_ensure_user_json_defaults"), patch.object(MainWindow, "_load_auth"):
             window = MainWindow()
         self.addCleanup(window.client.close)
@@ -193,8 +203,15 @@ class CalcUiTests(unittest.TestCase):
         view = CalcView(self.parties, "101", calculate_day_lives(game()), "ready")
         window.on_calc_state(old_generation, view)
         self.assertEqual(window.calc_page.model.rowCount(), 0)
+        window.language.select("ru")
+        self.assertEqual(window.calc_page.party_picker.currentData(), "102")
+        self.assertEqual(monitor.set_calc_request.call_args.args[0], manual_request)
         window.find_freeze_action.trigger()
         monitor.set_calc_request.assert_called_with(None)
         window.calc_action.trigger()
-        self.assertEqual(monitor.set_calc_request.call_args.args[0][1], "102")
+        reopened = monitor.set_calc_request.call_args.args[0]
+        self.assertEqual(reopened[1], "")
+        self.assertNotEqual(reopened[0], manual_request[0])
+        window.on_calc_state(manual_request[0], view)
+        self.assertEqual(window.calc_page.model.rowCount(), 0)
         window.log_worker = None

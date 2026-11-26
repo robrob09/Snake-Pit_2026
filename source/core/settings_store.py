@@ -44,10 +44,7 @@ class SettingsStore:
         data["emergency_hotkey"] = QKeySequence(key).toString()
         self.save(data)
 
-    def save_finish_off_offset(self, offset_ms):
+    def save_language(self, code):
         data = self.load()
-        if offset_ms is None:
-            data.pop("finish_off_offset_ms", None)
-        else:
-            data["finish_off_offset_ms"] = offset_ms
+        data["language"] = code
         self.save(data)

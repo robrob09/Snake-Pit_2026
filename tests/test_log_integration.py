@@ -270,9 +270,9 @@ class WorkerTests(unittest.TestCase):
             mode = window.find_freeze_page
             self.assertIs(window.stack.currentWidget(), mode)
             self.assertFalse(mode.stale_label.isHidden())
-            self.assertEqual(mode.copy_line.text(), "Точный мороз: [Анна]")
+            self.assertEqual(mode.copy_line.text(), window.language.text("Confirmed freeze") + ": [Анна]")
             window.on_game_state(game_state("202"))
-            self.assertEqual(mode.boss_status.text(), "Waiting for game log")
+            self.assertEqual(mode.boss_status.text(), window.language.text("Waiting for game log"))
             self.assertFalse(mode.copy_button.isEnabled())
         finally:
             window.close()

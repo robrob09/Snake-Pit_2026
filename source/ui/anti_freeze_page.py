@@ -13,13 +13,13 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-
 from .controls import scrollable_form
 from .game_status import GameStatusGrid, set_game_status
+from .language import Language, MessageLabel
 
 
 class AntiFreezePage(QWidget):
-    BLOCKED_TOOLTIP_TEXT = "Break the process to edit message."
+    BLOCKED_TOOLTIP_TEXT = "Stop to edit the message."
     EMPTY_MESSAGE_TOOLTIP = "Enter a message."
     ROLE_COLOR_NEUTRAL = "#4b5563"
     ROLE_COLOR_POSITIVE = "#2e7d32"
@@ -52,14 +52,17 @@ class AntiFreezePage(QWidget):
     interval_changed = pyqtSignal(int)
     emergency_setup_requested = pyqtSignal()
 
-    def __init__(self):
+    def __init__(self, language=None):
         super().__init__()
+        self.language = language if language is not None else Language()
         self.is_in_game = False
         self.is_in_party = False
         self._running = False
         self._build_ui()
         self._set_presence(in_game=False, in_party=False, party_id="", role="", location="")
         self._sync_control_states()
+        self.language.changed.connect(self._retranslate)
+        self._retranslate()
 
     def _build_ui(self):
         root = self.form_layout = scrollable_form(self)
@@ -67,7 +70,7 @@ class AntiFreezePage(QWidget):
         root.setSpacing(10)
         root.setAlignment(Qt.AlignTop)
 
-        self.status_grid_widget = GameStatusGrid()
+        self.status_grid_widget = GameStatusGrid(self.language)
         self.in_game_label = self.status_grid_widget.in_game_label
         self.party_label = self.status_grid_widget.party_label
         self.role_label = self.status_grid_widget.role_label
@@ -87,20 +90,22 @@ class AntiFreezePage(QWidget):
         controls_layout = QHBoxLayout(controls_row)
         controls_layout.setContentsMargins(0, 0, 0, 0)
         controls_layout.setSpacing(8)
-        controls_layout.addWidget(QLabel("Send interval"), 0, Qt.AlignVCenter)
+        self.send_interval_label = QLabel()
+        self.send_interval_label.setWordWrap(True)
+        controls_layout.addWidget(self.send_interval_label, 0, Qt.AlignVCenter)
 
         self.send_interval_spin = QSpinBox()
         self.send_interval_spin.setRange(200, 1000)
         self.send_interval_spin.setSingleStep(100)
         self.send_interval_spin.setValue(300)
-        self.send_interval_spin.setSuffix(" ms")
+        self.send_interval_label.setBuddy(self.send_interval_spin)
         self.send_interval_spin.setMaximumWidth(130)
         self.send_interval_spin.lineEdit().setFocusPolicy(Qt.NoFocus)
         self.send_interval_spin.lineEdit().setReadOnly(True)
         self.send_interval_spin.installEventFilter(self)
         controls_layout.addWidget(self.send_interval_spin, 0, Qt.AlignVCenter)
 
-        self.reset_button = QPushButton("Reset")
+        self.reset_button = QPushButton()
         self.reset_button.setObjectName("secondaryButton")
         self.reset_button.clicked.connect(self._on_reset_clicked)
         self.reset_button.installEventFilter(self)
@@ -110,7 +115,6 @@ class AntiFreezePage(QWidget):
         message_layout.addWidget(controls_row, 0, Qt.AlignTop)
 
         self.message_input = QLineEdit()
-        self.message_input.setPlaceholderText("Message")
         self.message_input.textChanged.connect(self._sync_control_states)
         self.message_input.installEventFilter(self)
         message_layout.addWidget(self.message_input, 0, Qt.AlignTop)
@@ -127,13 +131,13 @@ class AntiFreezePage(QWidget):
         start_stop_row.setContentsMargins(0, 0, 0, 0)
         start_stop_row.setSpacing(8)
 
-        self.start_button = QPushButton("Start")
+        self.start_button = QPushButton()
         self.start_button.setObjectName("primaryButton")
         self.start_button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.start_button.clicked.connect(self._start_clicked)
         start_stop_row.addWidget(self.start_button, 1)
 
-        self.stop_button = QPushButton("Stop")
+        self.stop_button = QPushButton()
         self.stop_button.setObjectName("dangerButton")
         self.stop_button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.stop_button.clicked.connect(self.stop_requested.emit)
@@ -148,7 +152,7 @@ class AntiFreezePage(QWidget):
         emergency_row.setSpacing(8)
 
         emergency_row.addStretch(1)
-        self.emergency_label = QLabel("Emergency key")
+        self.emergency_label = QLabel()
         emergency_row.addWidget(self.emergency_label)
 
         self.emergency_button = QPushButton("F12")
@@ -168,12 +172,24 @@ class AntiFreezePage(QWidget):
         blocks_layout.addWidget(self.actions_block)
         root.addWidget(self.blocks_grid_widget, 0, Qt.AlignTop)
 
-        self.status_label = QLabel("")
+        self.status_label = MessageLabel(self.language)
         self.status_label.setObjectName("statusLabel")
         self.status_label.setWordWrap(True)
         root.addWidget(self.status_label, 0, Qt.AlignTop)
 
         root.addStretch(1)
+        self._sync_actions_block_height()
+
+    def _retranslate(self):
+        tr = self.language.text
+        self.send_interval_label.setText(tr("Send interval"))
+        self.send_interval_spin.setSuffix(" " + tr("ms"))
+        self.reset_button.setText(tr("Reset"))
+        self.message_input.setPlaceholderText(tr("Message"))
+        self.start_button.setText(tr("Start"))
+        self.stop_button.setText(tr("Stop"))
+        self.emergency_label.setText(tr("Emergency key"))
+        self._sync_control_states()
         self._sync_actions_block_height()
 
     def showEvent(self, event):
@@ -194,20 +210,21 @@ class AntiFreezePage(QWidget):
 
     def _sync_control_states(self):
         message_text = self.message_input.text()
-        has_message = bool(message_text)
+        has_message = bool(message_text.strip())
         start_enabled = self.is_in_game and has_message and not self._running
         stop_enabled = self._running
 
         self.start_button.setEnabled(start_enabled)
         self.stop_button.setEnabled(stop_enabled)
 
+        tr = self.language.text
         if self._running:
-            self.start_button.setToolTip("Already started")
+            self.start_button.setToolTip(tr("Already started"))
         elif not has_message:
-            self.start_button.setToolTip(self.EMPTY_MESSAGE_TOOLTIP)
+            self.start_button.setToolTip(tr(self.EMPTY_MESSAGE_TOOLTIP))
         else:
             self.start_button.setToolTip("")
-        self.stop_button.setToolTip("Not started" if not self._running else "")
+        self.stop_button.setToolTip(tr("Not started") if not self._running else "")
 
         self.interval_spin.setEnabled(not self._running)
         self.send_interval_spin.setEnabled(not self._running)
@@ -217,14 +234,14 @@ class AntiFreezePage(QWidget):
         self._set_edit_block_visual(self.send_interval_spin, self._running)
         self._set_edit_block_visual(self.reset_button, self._running)
         self._set_edit_block_visual(self.message_input, self._running, normal_cursor=Qt.IBeamCursor)
-        blocked_tip = self.BLOCKED_TOOLTIP_TEXT if self._running else ""
+        blocked_tip = tr(self.BLOCKED_TOOLTIP_TEXT) if self._running else ""
         self.send_interval_spin.setToolTip(blocked_tip)
         self.reset_button.setToolTip(blocked_tip)
         self.message_input.setToolTip(blocked_tip)
 
     def _notify_edit_blocked(self, widget=None):
         target_widget = widget if widget is not None else self
-        QToolTip.showText(QCursor.pos(), self.BLOCKED_TOOLTIP_TEXT, target_widget)
+        QToolTip.showText(QCursor.pos(), self.language.text(self.BLOCKED_TOOLTIP_TEXT), target_widget)
 
     @staticmethod
     def _normalize_role(role):
@@ -278,22 +295,14 @@ class AntiFreezePage(QWidget):
 
         set_game_status(self.in_game_label, in_game, ping_ms)
 
-        if in_party:
-            self.party_label.setText(f"In party: {party_id or '-'}")
-            self.role_label.setText(f"Role: {role or '-'}")
-            self.role_label.setStyleSheet(f"color: {self._role_color(role)}; font-weight: 600;")
-        else:
-            self.party_label.setText("Not in party")
-            self.role_label.setText("")
-            self.role_label.setStyleSheet("")
-
-        self.location_label.setText(location or "-")
+        self.status_grid_widget.set_party_details(in_party, party_id, role, location, self._role_color(role))
         self._sync_control_states()
 
     def set_status(self, text, is_error=False):
         color = "#b71c1c" if is_error else "#263238"
         self.status_label.setStyleSheet(f"color: {color};")
-        self.status_label.setText(text)
+        self.status_label.set_message(text)
+        self.status_label.setVisible(bool(text))
 
     def set_emergency_caption(self, text):
         self.emergency_button.setText(text)
