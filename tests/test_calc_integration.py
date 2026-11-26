@@ -13,7 +13,7 @@ from PyQt5.QtGui import QFontMetrics
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication
 
-from test_calc import catalogue, game, hit, jail, listed
+from test_calc import PLAYERS, catalogue, game, hit, jail, listed
 from core.calc import CalcView, calculate_day_lives
 from core.client import MafiaClient
 from core.workers import LogMonitorWorker
@@ -162,6 +162,27 @@ class CalcUiTests(unittest.TestCase):
         self.assertEqual(model.index(21, 1).data(), "28")
         self.assertTrue(table.viewport().rect().contains(table.visualRect(model.index(21, 0))))
         self.assertEqual(table.horizontalScrollBar().maximum(), 0)
+
+    def test_table_uses_two_thirds_and_expands_only_when_content_requires_it(self):
+        self.widget.resize(1100, 450)
+        self.present(game())
+        table = self.widget.table
+        available = self.widget.width() - 36
+        usual_width = round(available * 2 / 3)
+        self.assertEqual(table.width(), usual_width)
+        self.assertEqual(table.x(), 18)
+
+        name = "Ш" * ((usual_width - 140) // table.fontMetrics().horizontalAdvance("Ш"))
+        self.present(game(jail(PLAYERS[1], "Внебрачная дочь босса"), players=(name, *PLAYERS[1:])))
+        self.assertGreater(table.width(), usual_width)
+        self.assertLessEqual(table.width(), available)
+        self.assertGreaterEqual(table.columnWidth(0), table.sizeHintForColumn(0))
+        self.widget.language.select("en")
+        self.app.processEvents()
+        self.assertGreaterEqual(table.columnWidth(0), table.sizeHintForColumn(0))
+
+        self.present(game())
+        self.assertEqual(table.width(), usual_width)
 
     def test_party_picker_keyboard_selection_emits_id_and_auto(self):
         self.present(game())

@@ -14,9 +14,10 @@ from test_finish_off import CLOSE, DAY_1, NIGHT, snapshot, with_timing
 from test_log_integration import game_state
 from test_log_parser import system
 
-from PyQt5.QtCore import QEvent, Qt
+from PyQt5.QtCore import QEvent, QSize, Qt
+from PyQt5.QtGui import QIcon
 from PyQt5.QtTest import QTest
-from PyQt5.QtWidgets import QApplication, QCheckBox
+from PyQt5.QtWidgets import QApplication, QCheckBox, QToolButton
 
 from core.finish_off import DayTiming, read_day_phase
 from core.messages import Message, request_error
@@ -60,11 +61,15 @@ class LanguageAndSettingsTests(unittest.TestCase):
         QApplication.sendPostedEvents(None, QEvent.DeferredDelete)
 
     def switch_language(self, code):
-        QTest.mouseClick(self.window.language_buttons[code], Qt.LeftButton)
+        QTest.mouseClick(self.window.language_button, Qt.LeftButton)
         self.assertEqual(self.window.language.code, code)
         self.app.processEvents()
+        size = QSize(24, 16)
+        visible_icon = self.window.language_button.icon().pixmap(size).toImage()
+        expected_icon = QIcon(self.window.icon_paths[f"flag_{code}"]).pixmap(size).toImage()
+        self.assertEqual(visible_icon, expected_icon)
 
-    def test_login_flags_translate_live_form_and_keep_input(self):
+    def test_login_flag_toggles_language_and_keeps_form_input(self):
         window, page = self.window, self.window.auth_page
         page.login_edit.setText("Test player")
         page.password_edit.setText("test-password")
@@ -73,11 +78,11 @@ class LanguageAndSettingsTests(unittest.TestCase):
         window.on_login_requested("", "", False)
 
         self.assertTrue(window.logout_button.isHidden())
-        for button in window.language_buttons.values():
-            self.assertTrue(button.isVisible())
-            self.assertFalse(button.icon().isNull())
+        self.assertEqual(window.findChildren(QToolButton, "languageButton"), [window.language_button])
+        self.assertTrue(window.language_button.isVisible())
+        self.assertEqual(window.language_button.accessibleName(), "Switch interface to Russian")
         self.switch_language("ru")
-        self.assertTrue(window.language_buttons["ru"].isChecked())
+        self.assertIn("Английский", window.language_button.accessibleName())
         self.assertIs(window.stack.currentWidget(), page)
         self.assertEqual(page.title.text(), "Вход")
         self.assertEqual(page.password_toggle_button.text(), "Скрыть")
@@ -123,8 +128,7 @@ class LanguageAndSettingsTests(unittest.TestCase):
             "Автоголосование", "Добив", "Анти-АФК", "Антимороз", "Поиск мороза", "Калькулятор",
         ])
         self.assertEqual(window.logout_button.text(), "Выйти")
-        for button in window.language_buttons.values():
-            self.assertLess(button.geometry().right(), window.logout_button.geometry().left())
+        self.assertLess(window.language_button.geometry().right(), window.logout_button.geometry().left())
         self.assertEqual(window.anti_afk_page.in_game_label.text(), "В игре · Пинг 28 мс")
         self.assertIn("Не удалось найти сервер игры.", window.anti_afk_page.status_label.text())
         self.assertEqual(guide.mode_combo.currentData(), "calc")

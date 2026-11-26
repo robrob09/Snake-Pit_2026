@@ -141,6 +141,9 @@ class FreezeTracker:
         self.reliable = log.complete
         self.standard_boss = not log.constructor and log.street_code in {"ul1", "ul2", "ul3", "ul4", "ul5"}
         self.plurality = log.street_code in {"ul1", "ul2", "ul4", "ul5"}
+        # A Twilight doctor can disappear from the night announcement while
+        # still listed as alive and with a different player frozen.
+        self.announced_night_roles = NIGHT_ROLES - {"doctor"} if log.street_code == "ul3" else NIGHT_ROLES
         self.disordered = {index for index, reason in log.diagnostics if reason == "timestamp_out_of_order"}
         self.role_counts = _standard_roles(log)
         self.counts_reliable = self.role_counts is not None
@@ -276,7 +279,7 @@ class FreezeTracker:
             expected = YAKUZA_ROLES
         elif event.reason == "night" and "mafia" in announced and announced <= NIGHT_ROLES | {"mafia"}:
             window.main_seen = True
-            expected = NIGHT_ROLES
+            expected = self.announced_night_roles
             if not window.yakuza_seen and sum(self.role_counts.get(role, 0) for role in YAKUZA_ROLES) == 1:
                 expected = expected | YAKUZA_ROLES
         else:

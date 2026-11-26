@@ -63,7 +63,7 @@ After `pip install -e .`:
 snakepit
 ```
 
-Use the Russian or US flag at the top right to switch the interface and help language. The flags are available on the sign-in screen. The app remembers the selected language.
+Click the current language flag at the top right to switch the interface and help between Russian and English. The flag also appears on the sign-in screen. The app remembers the selected language.
 
 ### FinishOff
 

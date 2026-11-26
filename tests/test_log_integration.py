@@ -86,6 +86,21 @@ class ClientTests(unittest.TestCase):
         self.assertIs(snapshots[1], snapshots[3])
         self.assertEqual(parse.call_count, 2)
 
+    def test_partial_html_and_stale_active_html_do_not_replace_complete_logs(self):
+        live = response(200, page([]))
+        final = response(200, page([system("59:12", "Игра окончена. Мафия победила.")], finished=True))
+        start = response(200, live.text.replace('id="log_chat"', 'id="log_short"'))
+        partial = response(200, final.text.replace('id="log_chat"', 'id="log_short"'))
+        self.client.log_session.get.side_effect = [start, live, partial, live, final, live, final]
+
+        self.assertFalse(self.client.fetch_log_state("101")["log"].complete)
+        current = self.client.fetch_log_state("101")["log"]
+        self.assertFalse(self.client.fetch_log_state("101")["ok"])
+        self.assertIs(self.client.fetch_log_state("101")["log"], current)
+        completed = self.client.fetch_log_state("101")["log"]
+        self.assertFalse(self.client.fetch_log_state("101")["ok"])
+        self.assertIs(self.client.fetch_log_state("101")["log"], completed)
+
     def test_presence_checks_auth_and_rejects_bad_shape(self):
         self.client.session.get.side_effect = [response(503, "down"), response(200, '{"error":"server"}'), response(200, "<input name='login'><input name='pass'>")]
         with patch("core.http_policy.time.monotonic", return_value=100.0) as clock:

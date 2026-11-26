@@ -9,7 +9,6 @@ from PyQt5.QtWidgets import (
     QAction,
     QActionGroup,
     QApplication,
-    QButtonGroup,
     QGraphicsOpacityEffect,
     QHBoxLayout,
     QMainWindow,
@@ -247,20 +246,13 @@ class MainWindow(QMainWindow):
         corner_layout = QHBoxLayout(corner_widget)
         corner_layout.setContentsMargins(0, 0, 8, 0)
         corner_layout.setSpacing(0)
-        self.language_buttons = {}
-        self.language_group = QButtonGroup(self)
-        for code in LANGUAGES:
-            button = QToolButton()
-            button.setObjectName("languageButton")
-            button.setIcon(QIcon(self.icon_paths[f"flag_{code}"]))
-            button.setIconSize(QSize(24, 16))
-            button.setFixedSize(34, 28)
-            button.setFocusPolicy(Qt.TabFocus)
-            button.setCheckable(True)
-            button.clicked.connect(lambda checked, code=code: self._select_language(code))
-            self.language_group.addButton(button)
-            self.language_buttons[code] = button
-            corner_layout.addWidget(button, alignment=Qt.AlignVCenter)
+        self.language_button = QToolButton()
+        self.language_button.setObjectName("languageButton")
+        self.language_button.setIconSize(QSize(24, 16))
+        self.language_button.setFixedSize(34, 28)
+        self.language_button.setFocusPolicy(Qt.TabFocus)
+        self.language_button.clicked.connect(self._toggle_language)
+        corner_layout.addWidget(self.language_button, alignment=Qt.AlignVCenter)
         corner_layout.addSpacing(8)
 
         self.logout_button = QPushButton()
@@ -282,11 +274,12 @@ class MainWindow(QMainWindow):
         self.help_menu.setTitle(tr("Help"))
         self.help_user_guide_action.setText(tr("User guide"))
         self.logout_button.setText(tr("Log out"))
-        for code, button in self.language_buttons.items():
-            name = tr(LANGUAGES[code])
-            button.setToolTip(name)
-            button.setAccessibleName(name)
-            button.setChecked(code == self.language.code)
+        code = self.language.code
+        target = "en" if code == "ru" else "ru"
+        caption = tr("Switch interface to {language}", language=tr(LANGUAGES[target]))
+        self.language_button.setIcon(QIcon(self.icon_paths[f"flag_{code}"]))
+        self.language_button.setToolTip(caption)
+        self.language_button.setAccessibleName(caption)
 
     def _translate_qt_controls(self):
         app = QApplication.instance()
@@ -298,9 +291,8 @@ class MainWindow(QMainWindow):
             app.removeTranslator(self._qt_translator)
             self._has_qt_translation = False
 
-    def _select_language(self, code):
-        if code not in LANGUAGES or code == self.language.code:
-            return
+    def _toggle_language(self):
+        code = "en" if self.language.code == "ru" else "ru"
         self.language.select(code)
         self._translate_qt_controls()
         self._refresh_emergency_caption()
@@ -479,16 +471,12 @@ class MainWindow(QMainWindow):
                 background: #9d1717;
             }
             QToolButton#languageButton {
-                background: transparent;
-                border: 1px solid transparent;
+                background: #e4edf9;
+                border: 1px solid #a2b9d7;
                 border-radius: 6px;
             }
-            QToolButton#languageButton:hover {
-                background: #edf4fb;
-            }
-            QToolButton#languageButton:checked {
-                background: #e4edf9;
-                border-color: #a2b9d7;
+            QToolButton#languageButton:hover, QToolButton#languageButton:pressed {
+                background: #d8e6f6;
             }
             QToolButton#languageButton:focus {
                 border-color: #2c7be5;
@@ -498,9 +486,6 @@ class MainWindow(QMainWindow):
                 gridline-color: #ecf1f7;
                 background: #ffffff;
                 alternate-background-color: #f8fbff;
-            }
-            QTableView#calcPlayers {
-                alternate-background-color: #edf2f8;
             }
             QTableView#calcPlayers::item {
                 padding: 0 6px;

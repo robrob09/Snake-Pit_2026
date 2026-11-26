@@ -48,6 +48,40 @@ class LogParserTests(unittest.TestCase):
         self.assertEqual((vote.kind, vote.actor, vote.target, vote.turn, vote.at), ("vote", "Анна", "A La Magnifique", 1, 3601))
         self.assertEqual(log.phases[-1].opened_at, 3598)
 
+    def test_late_row_from_previous_hour_does_not_add_a_second_rollover(self):
+        log = LogPageParser.parse(page([
+            "Ход № 1.",
+            system("00:00", "Наступил день."),
+            "59:59 [Борис] Сообщение пришло с задержкой",
+            system("00:05", "Анна хочет отправить в тюрьму Глеб"),
+            system("01:00", "Внимание! Сейчас будет следующий ход."),
+            system("01:06", "Ход комиссара."),
+        ]))
+        day = log.phases[0]
+        self.assertEqual((day.opened_at, day.closed_at, day.applied_at), (3600, 3660, 3666))
+        delayed = next(event for event in log.events if event.kind == "chat")
+        self.assertEqual(delayed.at, 3599)
+        self.assertIn((delayed.index, "timestamp_out_of_order"), log.diagnostics)
+
+    def test_action_uses_roster_when_nickname_includes_an_action_phrase(self):
+        nickname = "хочет отправить в тюрьму"
+        messages = [
+            f"Анна нанёс удар по репутации жителя города {nickname} −5",
+            f"Мафиози Анна наносит удар по жизни {nickname} −3",
+            f"Честный(-ая) {nickname} убит(-а).",
+            "Борис что-то шепнул Честный Борис отправлен в тюрьму .",
+        ]
+        log = LogPageParser.parse(page([system("58:15", text) for text in messages], players=(*PLAYERS, nickname)))
+        self.assertEqual([(event.kind, event.target) for event in log.events[-4:-1]], [
+            ("day_hit", nickname), ("night_hit", nickname), ("death", nickname),
+        ])
+        self.assertEqual((log.events[-1].kind, log.events[-1].actor), ("whisper", "Борис"))
+
+    def test_deeply_nested_markup_keeps_text_and_ignores_scripts(self):
+        nested = '<span>' * 600 + 'Анна <script>ignored</script>хочет отправить в тюрьму Борис' + '</span>' * 600
+        log = LogPageParser.parse(page([system("58:15", nested)]))
+        self.assertEqual((log.events[-1].kind, log.events[-1].target), ("vote", "Борис"))
+
     def test_timing_for_every_supported_announcement(self):
         for minutes, word in ((1, "минута"), (2, "минуты"), (3, "минуты"), (4, "минуты"), (5, "минут")):
             with self.subTest(minutes=minutes):

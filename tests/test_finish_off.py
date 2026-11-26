@@ -102,6 +102,20 @@ class DayTrackerTests(unittest.TestCase):
         self.assertTrue(next_day.observed_live)
         self.assertEqual(next_day.default_offset_ms, -2000)
 
+    def test_joining_after_midnight_with_a_delayed_log_row(self):
+        html = page([
+            *DAY_1,
+            "59:59 [Борис] Строка из предыдущего часа",
+            system("00:01", "Итоги ночи. Мафия никого не убила."),
+        ]).replace("2026-07-14 13:58:00", "2026-07-14 23:58:00")
+        day = LogPageParser.parse(html)
+        midnight = datetime(2026, 7, 15, tzinfo=SERVER_ZONE).timestamp()
+        timing = self.tracker.observe(day, LogReceipt(100, midnight + 20, 40), 200)
+        self.assertEqual(timing.phase.server_second, 3601)
+        self.assertFalse(timing.observed_live)
+        self.assertEqual(timing.started_at, 81)
+        self.assertAlmostEqual(timing.click_at(-3000, 40), 197.98)
+
     def test_gap_and_old_snapshot_cannot_generate_a_new_live_start(self):
         self.observe([], 119.9, 10)
         self.tracker.mark_gap()

@@ -385,6 +385,12 @@ class MafiaClient:
                     return self._error(str(exc))
                 if log.game_id != game_id:
                     return self._error("log party ID does not match the request")
+                if cached and cached[3] < sequence:
+                    previous = cached[1]
+                    if previous.complete and not log.complete:
+                        return self._error("log no longer contains the full transcript")
+                    if previous.is_over and not log.is_over:
+                        return self._error("log reverted to an active party")
                 timeline = build_freeze_timeline(log)
             if cached is None or cached[3] < sequence:
                 self._log_cache[game_id] = digest, log, timeline, sequence

@@ -38,6 +38,7 @@ class CalcView:
     players: tuple[CalcPlayer, ...]
     status: str
     catalogue_stale: bool = False
+    unmatched_damage: bool = False
 
 
 def current_twilight_parties(payload):
@@ -147,6 +148,7 @@ class CalcMonitor:
         self._rendered_log = None
         self._rendered_nickname = None
         self._players = ()
+        self._unmatched_damage = False
 
     def _refresh_catalogue(self, now):
         result = self.client.fetch_current_parties()
@@ -233,6 +235,9 @@ class CalcMonitor:
 
         if self._rendered_log is not self._log or self._rendered_nickname != self._nickname:
             self._players = calculate_day_lives(self._log, self._nickname) if self._log else ()
+            self._unmatched_damage = self._log is not None and any(
+                event.kind == "day_hit" and event.target in event.unresolved for event in self._log.events
+            )
             self._rendered_log, self._rendered_nickname = self._log, self._nickname
         if self._stale:
             status = "stale" if self._log else "unavailable"
@@ -244,4 +249,4 @@ class CalcMonitor:
             status = "ready" if starting_day_hp(self._log) is not None else "unsupported"
         else:
             status = "loading" if selected else "empty"
-        return CalcView(parties, selected, self._players, status, self._catalogue_stale)
+        return CalcView(parties, selected, self._players, status, self._catalogue_stale, self._unmatched_damage)

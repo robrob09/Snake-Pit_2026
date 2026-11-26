@@ -1,8 +1,8 @@
 {
   "4449136": {
     "find_freeze": [
-      {"turn": 2, "public_only": true, "role": "doctor", "confirmed": [], "possible": ["Кешью", "Идеал"]},
-      {"turn": 2, "role": "doctor", "confirmed": ["Идеал"]}
+      {"turn": 2, "public_only": true, "role": "", "confirmed": [], "possible": ["Кешью", "Идеал"]},
+      {"turn": 2, "confirmed": ["Идеал"]}
     ]
   },
   "4451859": {
@@ -83,6 +83,12 @@
       {"match": {"kind": "exit", "target": "Адвокат шерифа", "clock": "26:53"}, "count": 1}
     ]
   },
+  "4632691": {
+    "counts": [
+      {"match": {"kind": "whisper", "actor": "Воздух", "contains": "отправлен в тюрьму"}, "count": 1},
+      {"match": {"kind": "jail", "target": "Воздух", "reason": "reputation"}, "count": 1}
+    ]
+  },
   "4641735": {
     "fields": {"duration_seconds": 180, "duration_explicit": true}
   },
@@ -114,6 +120,21 @@
       {"phase": true, "match": {"name": "day", "turn": 2, "observed": false}, "count": 1},
       {"phase": true, "match": {"name": "day", "turn": 5, "observed": false}, "count": 1},
       {"phase": true, "match": {"name": "day", "turn": 6, "observed": true}, "count": 1}
+    ]
+  },
+  "4684731": {
+    "counts": [
+      {"match": {"kind": "day_hit", "target": "хочет отправить в тюрьму", "value": -5}, "count": 1},
+      {"match": {"kind": "night_hit", "target": "хочет отправить в тюрьму"}, "count": 2},
+      {"match": {"kind": "death", "target": "хочет отправить в тюрьму", "role": "citizen"}, "count": 1}
+    ]
+  },
+  "4698887": {
+    "find_freeze": [
+      {"turn": 3, "public_only": true, "role": "", "confirmed": []},
+      {"turn": 3, "confirmed": ["ЛораПалмер"]},
+      {"turn": 5, "public_only": true, "role": "", "confirmed_eliminated": []},
+      {"turn": 5, "confirmed_eliminated": ["Space"]}
     ]
   },
   "4699467": {

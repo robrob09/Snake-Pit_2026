@@ -286,6 +286,17 @@ class CalcMonitorTests(unittest.TestCase):
         self.assertEqual((view.players[0].hp, view.parties), (12, self.parties))
         self.assertTrue(view.catalogue_stale)
 
+    def test_unmatched_damage_is_reported_without_creating_a_new_player(self):
+        self.client.fetch_log_state.side_effect = None
+        self.client.fetch_log_state.return_value = {"ok": True, "log": game(hit("Чужой ник", 8), hit("Лера", 2, actor="Чужой ник"))}
+        view = self.poll(0)
+        self.assertTrue(view.unmatched_damage)
+        self.assertEqual(view.players[0].hp, 18)
+        self.assertNotIn("Чужой ник", [row.name for row in view.players])
+
+        self.client.fetch_log_state.return_value = {"ok": True, "log": game()}
+        self.assertFalse(self.poll(0.2).unmatched_damage)
+
     def test_spectator_final_is_retained_and_refreshed_once(self):
         self.client.fetch_log_state.side_effect = None
         self.client.fetch_log_state.return_value = {"ok": True, "log": game(game_id="102", finished=True)}

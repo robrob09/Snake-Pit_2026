@@ -140,14 +140,20 @@ def _class(node, name):
 
 
 def _node_text(node):
-    tag = node.tag
-    if tag in ("script", "style", "-comment"):
-        return ""
-    if tag == "img":
-        return node.attrs.get("alt", "")
-    if tag == "-text":
+    if node.tag == "-text":
         return node.text(deep=False)
-    return "".join(_node_text(child) for child in _children(node))
+    parts = []
+    pending = [node]
+    while pending:
+        current = pending.pop()
+        tag = current.tag
+        if tag == "-text":
+            parts.append(current.text(deep=False))
+        elif tag == "img":
+            parts.append(current.attrs.get("alt", ""))
+        elif tag not in ("script", "style", "-comment"):
+            pending.extend(reversed(list(_children(current))))
+    return "".join(parts)
 
 
 def _rows(root):
@@ -260,7 +266,9 @@ FREEZE_FAILURE = re.compile(r"^Босс(?: (?P<actor>.+?))? (?:не может|�
 RELEASE = re.compile(r"^Босс (?P<actor>.+?) (?:размораживает|отпускает) (?P<target>.+?)\.?$", re.IGNORECASE)
 
 
-def _action(text):
+def _action(text, player_names):
+    best_match = None
+    known_names = -1
     for kind, pattern in ACTIONS:
         match = pattern.fullmatch(text)
         if not match:
@@ -280,8 +288,16 @@ def _action(text):
             parts["reason"] = "reputation"
         if "value" in parts:
             parts["value"] = int(parts["value"].replace("−", "-").replace("–", "-"))
-        return {"kind": kind, **parts}
-    return None
+        action = {"kind": kind, **parts}
+        names = [parts[field] for field in ("actor", "target") if parts.get(field)]
+        found = sum(name.casefold() in player_names for name in names)
+        if found == len(names):
+            return action
+        # A nickname may contain the wording of a different action. Preserve
+        # unresolved names when even the best matching action needs them.
+        if found > known_names:
+            best_match, known_names = action, found
+    return best_match
 
 
 def _outcome(text):
@@ -300,7 +316,7 @@ def _outcome(text):
     return ""
 
 
-def _system(text):
+def _system(text, player_names):
     lower = text.casefold()
     if lower.startswith(START_INTRO):
         return {"kind": "start"}
@@ -351,7 +367,7 @@ def _system(text):
         return {"kind": "immunity", "role": "samurai", "reason": "mafia"}
     if lower.startswith(("мафия покушалась на внебрач", "мафия не может убить своего", "мафия не может поднять руку на дитя босса")):
         return {"kind": "immunity", "role": "child", "reason": "mafia"}
-    if event := _action(text):
+    if event := _action(text, player_names):
         return event
     if "хулиган" in lower and "присоединил" in lower:
         return {"kind": "role_change_failed" if "не присоединил" in lower else "role_change", "role": "hooligan", "reason": "mafia"}
@@ -468,8 +484,7 @@ class LogPageParser:
         phases = _Phases()
         diagnostics = []
         roles = ()
-        clock = last_second = last_at = None
-        hour_offset = 0
+        clock = latest_at = None
         duration = DEFAULT_TURN_SECONDS
         duration_explicit = False
         outcome = ""
@@ -481,21 +496,26 @@ class LogPageParser:
                 continue
             index = len(events)
             if (turn := TURN_MARKER.fullmatch(text)) and not _marked_chat(nodes):
-                events.append(phases.consume(LogEvent(index, "turn", text, last_at, value=int(turn[1]))))
+                events.append(phases.consume(LogEvent(index, "turn", text, latest_at, value=int(turn[1]))))
                 continue
             at = None
             match = TIMESTAMP.fullmatch(text)
             if match:
                 minute, second = int(match["minute"]), int(match["second"])
                 clock = f"{minute:02}:{second:02}"
-                seconds = minute * 60 + second
-                if last_second is not None and seconds < last_second:
-                    if last_second >= 2700 and seconds <= 900:
-                        hour_offset += 3600
-                    else:
+                at = minute * 60 + second
+                if latest_at is not None:
+                    # The clock omits the hour. Anchor to the newest timestamp
+                    # so a late row cannot cause the hour to advance twice.
+                    at += latest_at // 3600 * 3600
+                    if at < latest_at - 1800:
+                        at += 3600
+                    elif at > latest_at + 1800 and latest_at >= 3600:
+                        at -= 3600
+                    if at < latest_at:
                         diagnostics.append((index, "timestamp_out_of_order"))
-                last_second = seconds
-                at = last_at = hour_offset + seconds
+                if latest_at is None or at > latest_at:
+                    latest_at = at
                 text = match["body"]
             speaker = SPEAKER.fullmatch(text)
             if speaker and (speaker[1].casefold() != BOT or _marked_chat(nodes)):
@@ -514,7 +534,7 @@ class LogPageParser:
                 diagnostics.append((index, "unstructured_chat_row"))
                 events.append(phases.consume(LogEvent(index, "unknown_row", text, at, clock if match else "")))
                 continue
-            data = _system(text)
+            data = _system(text, player_names)
             kind = data["kind"]
             if kind == "start" and not start_seen:
                 names = _names(nodes)
@@ -567,7 +587,7 @@ class LogPageParser:
             short_events = []
             for nodes in _rows(summary):
                 text = clean("".join(_node_text(node) for node in nodes))
-                if text and _system(text)["kind"] in kinds:
+                if text and _system(text, player_names)["kind"] in kinds:
                     short_events.append(text)
             chat_events = [event.text for event in events if event.kind in kinds]
             if short_events != chat_events:

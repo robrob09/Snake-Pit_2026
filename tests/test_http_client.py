@@ -252,11 +252,22 @@ class LoopbackTests(unittest.TestCase):
                 time.sleep(0.01)
             self.assertEqual(model.index(0, 1).data(), expected)
 
+        def await_status(expected):
+            deadline = time.monotonic() + 2
+            while window.calc_page._view.status != expected and time.monotonic() < deadline:
+                app.processEvents()
+                time.sleep(0.01)
+            self.assertEqual(window.calc_page._view.status, expected)
+
         try:
             await_hp("1")
             self.assertEqual(model.index(21, 0).data(), "Паспорт")
+            source["/log/101"] = game_html(players=names).replace('id="log_chat"', 'id="log_short"')
+            await_status("stale")
+            self.assertEqual(model.index(0, 1).data(), "1")
             source["/log/101"] = game_html(hit("Лера", 29), hit("Лера", 1, "00:13"), players=names)
             await_hp("0")
+            await_status("ready")
             source["/log/101"] = game_html(hit("Лера", 29), hit("Лера", 1, "00:13"), jail("Лера", "Босс"), players=names)
             await_hp("#")
             self.assertTrue(all(method == "GET" for method, _ in self.requests))

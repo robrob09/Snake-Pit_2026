@@ -235,8 +235,11 @@ def _verify_calc(data, log):
         if event.kind == "day_hit":
             cumulative[event.target] += abs(event.value)
         elif event.kind == "jail" and event.reason == "reputation":
-            damage = cumulative[event.target]
             counts["reputation_jails"] += 1
+            if event.target in event.unresolved:
+                counts["unresolved_reputation_jails"] += 1
+                continue
+            damage = cumulative[event.target]
             if size == 22 and damage == 30:
                 counts["22_players_jailed_at_30"] += 1
             before_jail = replace(log, state="active", events=log.events[:event.index], picture_players=())
@@ -291,15 +294,28 @@ def _verify(task):
     examples.extend(("duplicate_death", event.turn, event.clock) for event in log.events if event.kind == "death" and not event.effective)
     examples.extend(("eliminated_candidate", 0, player.last_chat) for player in assessment.eliminated)
     timing = Counter()
+    if log.ended_at:
+        final_event = next((event for event in reversed(log.events) if event.kind == "end" and event.clock), None)
+        if final_event is not None:
+            clock_second = log.ended_at.minute * 60 + log.ended_at.second
+            difference = (clock_second - final_event.at + 1800) % 3600 - 1800
+            timing[(log.duration_seconds, "header_minus_log_end", difference)] += 1
     for index, phase in enumerate(log.phases):
         if phase.opened_at is not None and phase.closed_at is not None and phase.observed:
             timing[(log.duration_seconds, phase.name, phase.closed_at - phase.opened_at)] += 1
+            if phase.closed_at < phase.opened_at:
+                diagnostics["phase_closed_before_opening"] += 1
         if phase.closed_at is not None and phase.applied_at is not None:
             timing[(log.duration_seconds, "transition", phase.applied_at - phase.closed_at)] += 1
+            if phase.applied_at < phase.closed_at:
+                diagnostics["phase_applied_before_close"] += 1
         if phase.closed_at is None and phase.opened_at is not None and phase.observed and index + 1 < len(log.phases):
             following = log.phases[index + 1]
             if following.observed and following.opened_at is not None:
                 timing[(log.duration_seconds, f"{phase.name}_until_next", following.opened_at - phase.opened_at)] += 1
+    calc = _verify_calc(data, log) if check_calc else (Counter(), [])
+    if unmatched := calc[0]["unresolved_reputation_jails"]:
+        diagnostics["calc_unresolved_reputation_jail"] += unmatched
     return {
         "id": game_id,
         "day": day,
@@ -318,7 +334,7 @@ def _verify(task):
         "incomparable_freezes": incomparable_freezes,
         "freeze_disagreements": freeze_disagreements,
         "timing": timing,
-        "calc": _verify_calc(data, log) if check_calc else (Counter(), []),
+        "calc": calc,
         "ms": 1000 * (perf_counter() - began),
     }
 

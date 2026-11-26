@@ -1,7 +1,7 @@
 from html import escape
 
 from PyQt5.QtCore import QAbstractTableModel, QModelIndex, QTimer, Qt, pyqtSignal
-from PyQt5.QtGui import QColor, QFont, QFontMetrics, QPalette
+from PyQt5.QtGui import QFont, QFontMetrics
 from PyQt5.QtWidgets import QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QTableView, QVBoxLayout, QWidget
 
 from core.calc import CalcView
@@ -118,10 +118,12 @@ class CalcPage(QWidget):
 
     def __init__(self, language=None):
         super().__init__()
+        self.setAutoFillBackground(True)
         self.language = language if language is not None else Language()
         self._view = CalcView((), "", (), "empty")
         self._manual_id = ""
         self._picker_items = ()
+        self._table_content_width = 0
 
         root = QVBoxLayout(self)
         root.setContentsMargins(18, 12, 18, 12)
@@ -152,12 +154,9 @@ class CalcPage(QWidget):
             font.setPixelSize(max(1, round(font.pixelSize() * 0.9)))
         self.table.setFont(font)
         self.table.setAlternatingRowColors(True)
-        self.table.setShowGrid(False)
-        palette = self.table.palette()
-        palette.setColor(QPalette.AlternateBase, QColor("#edf2f8"))
-        self.table.setPalette(palette)
         self.table.setSelectionMode(QAbstractItemView.NoSelection)
         self.table.setFocusPolicy(Qt.StrongFocus)
+        self.table.setWordWrap(False)
         self.table.setTextElideMode(Qt.ElideRight)
         self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.table.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
@@ -174,11 +173,40 @@ class CalcPage(QWidget):
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
         self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
         self.table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
-        root.addWidget(self.table, 1)
+        table_row = QHBoxLayout()
+        table_row.setSpacing(0)
+        table_row.addWidget(self.table, 1)
+        table_row.addStretch()
+        root.addLayout(table_row, 1)
+        root.addStretch()
+        self.model.modelReset.connect(self._measure_table)
+        self.model.dataChanged.connect(self._measure_table)
+        self.model.headerDataChanged.connect(self._measure_table)
         self.set_presence_state({})
         self.present(self._view, "")
         self.language.changed.connect(self._retranslate)
         self._retranslate()
+        self._measure_table()
+
+    def _measure_table(self):
+        header = self.table.horizontalHeader()
+        self._table_content_width = sum(
+            max(header.sectionSizeHint(column), self.table.sizeHintForColumn(column))
+            for column in range(len(COLUMNS))
+        ) + 2 * self.table.frameWidth() + self.table.verticalScrollBar().sizeHint().width()
+        rows = self.table.verticalHeader()
+        height = header.sizeHint().height() + max(rows.length(), rows.defaultSectionSize()) + 2 * self.table.frameWidth()
+        self.table.setMaximumHeight(height)
+        self._fit_table_width()
+
+    def _fit_table_width(self):
+        margins = self.layout().contentsMargins()
+        available = max(0, self.width() - margins.left() - margins.right())
+        self.table.setMaximumWidth(min(available, max(round(available * 2 / 3), self._table_content_width)))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._fit_table_width()
 
     def _retranslate(self):
         tr = self.language.text
@@ -234,10 +262,14 @@ class CalcPage(QWidget):
         self._view, self._manual_id = view, manual_id
         self._update_picker()
         self.model.set_players(view.players)
-        message = MESSAGES.get(view.status, "")
-        if view.catalogue_stale:
-            catalogue_message = "The party list is out of date."
-            message = Message("{first} {second}", first=Message(message), second=Message(catalogue_message)) if message else catalogue_message
+        messages = (
+            MESSAGES.get(view.status),
+            "Some hits in the log could not be matched to the roster." if view.unmatched_damage else None,
+            "The party list is out of date." if view.catalogue_stale else None,
+        )
+        message = ""
+        for text in filter(None, messages):
+            message = Message("{first} {second}", first=message, second=Message(text)) if message else Message(text)
         self.set_status(message, is_error=view.status == "unavailable")
 
     def reset(self):
