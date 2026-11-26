@@ -1,11 +1,24 @@
 import json
 import re
 import threading
-from urllib.parse import unquote_plus
+import time
+from datetime import timezone
+from email.utils import parsedate_to_datetime
+from hashlib import sha256
+from urllib.parse import unquote_plus, urljoin, urlsplit
 
 import requests
+from requests.adapters import HTTPAdapter
 
+from .finish_off import LogReceipt
+from .freeze import build_freeze_timeline
+from .http_policy import RequestBackoff, retry_after_seconds, transport_error
 from .parser import GamePageParser, LogPageParser
+from .refresh import DEFAULT_REFRESH_MS
+
+
+_LOGIN_FIELD = re.compile(rb"""\bname\s*=\s*["']?login\b""", re.I)
+_PASSWORD_FIELD = re.compile(rb"""\bname\s*=\s*["']?pass\b""", re.I)
 
 
 class MafiaClient:
@@ -18,15 +31,25 @@ class MafiaClient:
         self.chat_page_url = "https://www.mafiaonline.ru/games/chat/chat.php"
         self.chat_url = "https://www.mafiaonline.ru/games/chat/text_xml.php"
         self.ajax_url = "https://www.mafiaonline.ru/games/_ajax.php"
-        self.api_url = "https://www.mafiaonline.ru/api/api.php"
-        self.timeout = 5
+        self.timeout = (3, 5)
         self.lock = threading.Lock()
-        self.session = None
-        self._new_session()
+        self.log_lock = threading.Lock()
+        self._log_parse_lock = threading.Lock()
+        self._vote_lock = threading.Lock()
+        self._backoff = RequestBackoff()
+        self.session = self._new_session()
+        self.log_session = self._new_session()
+        self._log_cache = {}
+        self._log_sequence = 0
+        self._presence_party_id = None
+        self._vote_revision = 0
+        self._vote_sample = None
 
     def _new_session(self):
-        self.session = requests.Session()
-        self.session.headers.update(
+        session = requests.Session()
+        session.max_redirects = 5
+        session.mount("https://", HTTPAdapter(pool_connections=1, pool_maxsize=1, max_retries=0, pool_block=True))
+        session.headers.update(
             {
                 "User-Agent": (
                     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -37,10 +60,12 @@ class MafiaClient:
                 "Origin": self.site_url,
             }
         )
+        return session
 
     @staticmethod
     def _extract_players(payload):
         players = []
+        seen = set()
         raw_users = payload.get("u", [])
         if not isinstance(raw_users, list):
             return players
@@ -48,48 +73,21 @@ class MafiaClient:
         for item in raw_users:
             if not isinstance(item, dict):
                 continue
-            name = str(item.get("n", "")).strip()
-            if name and name not in players:
+            name = str(item.get("n") or "").strip()
+            if name and name not in seen:
+                seen.add(name)
                 players.append(name)
         return players
 
     @staticmethod
-    def _extract_log_players(payload):
-        players = []
-        if not isinstance(payload, dict):
-            return players
-
-        if str(payload.get("r", "")).strip().lower() != "ok":
-            return players
-
-        loginfo = payload.get("loginfo", {})
-        if not isinstance(loginfo, dict):
-            return players
-
-        raw_players = loginfo.get("players", [])
-        if not isinstance(raw_players, list):
-            return players
-
-        for item in raw_players:
-            if not isinstance(item, dict):
-                continue
-            name = str(item.get("nick", "")).strip()
-            if name and name not in players:
-                players.append(name)
-        return players
+    def _is_auth_page(html):
+        if isinstance(html, str):
+            html = html.encode("utf-8")
+        return bool(_LOGIN_FIELD.search(html) and _PASSWORD_FIELD.search(html))
 
     @staticmethod
-    def _is_auth_page(html_text):
-        page = html_text.lower()
-        return 'name="login"' in page and 'name="pass"' in page
-
-    @staticmethod
-    def _is_auth_status(status_code):
-        return status_code in (401, 403)
-
-    @staticmethod
-    def _error(error, session_lost=False):
-        return {"ok": False, "error": error, "session_lost": session_lost}
+    def _error(error, session_lost=False, uncertain=False, **details):
+        return {"ok": False, "error": error, "session_lost": session_lost, "uncertain": uncertain, **details}
 
     @staticmethod
     def _extract_response_error(response_text):
@@ -119,120 +117,129 @@ class MafiaClient:
             return unquote_plus(qs_match.group(1)).strip()
 
         return ""
-    def _response_error(self, response):
-        if self._is_auth_status(response.status_code):
-            return self._error(f"http {response.status_code}", session_lost=True)
-        if not response.ok:
-            return self._error(f"http {response.status_code}")
-        if self._is_auth_page(response.text):
-            return self._error("session expired", session_lost=True)
-        return None
 
-    def logout(self):
+    def _request(self, session, method, endpoint, url, *, authenticated=True, action=False, **kwargs):
+        if remaining := self._backoff.remaining(endpoint):
+            return None, self._error("HTTP request paused after a failure", error_kind="backoff", retry_after=remaining)
+        followed = False
+        try:
+            if method == "post":
+                response = session.post(url, timeout=self.timeout, allow_redirects=False, **kwargs)
+                if response.status_code in (301, 302, 303) and response.headers.get("Location"):
+                    target = urljoin(url, response.headers["Location"])
+                    if urlsplit(target)[:2] == urlsplit(url)[:2]:
+                        followed = True
+                        response = session.get(target, timeout=self.timeout)
+            else:
+                response = session.get(url, timeout=self.timeout, **kwargs)
+        except (requests.RequestException, ValueError) as exc:
+            kind, message = transport_error(exc)
+            return None, self._error(message, uncertain=action, error_kind=kind, retry_after=self._backoff.fail(endpoint))
+        status = response.status_code
+        if authenticated and (status == 401 or (status in (200, 403) and self._is_auth_page(response.content))):
+            self._set_presence_party(None)
+            return None, self._error("session expired", session_lost=True, uncertain=action and followed, error_kind="auth")
+        if not 200 <= status < 300:
+            uncertain = action and (followed or status >= 500 or status == 408 or 300 <= status < 400)
+            retry_after = retry_after_seconds(response.headers.get("Retry-After"))
+            delay = self._backoff.fail(endpoint, status=status, retry_after=retry_after) if retry_after or status in (408, 429) or status >= 500 else 0
+            return None, self._error(f"http {status}", uncertain=uncertain, error_kind="http", http_status=status, retry_after=delay)
+        self._backoff.success(endpoint)
+        return response, None
+
+    def close(self):
         with self.lock:
-            self._new_session()
+            self.session.close()
+        with self.log_lock:
+            self.log_session.close()
 
     def signin(self, login, password):
         with self.lock:
-            try:
-                self.session.get(self.login_page, timeout=self.timeout)
-                self.session.post(
-                    self.auth_url,
-                    data={"login": login, "pass": password, "dest": "game"},
-                    timeout=self.timeout,
-                )
-                response = self.session.get(self.game_url, timeout=self.timeout)
-            except requests.RequestException as e:
-                return {"ok": False, "error": str(e)}
-
-        page = response.text.lower()
-        ok = 'name="login"' not in page and 'name="pass"' not in page
-        if not ok:
-            return {"ok": False, "error": f"auth failed (status {response.status_code})"}
-        return {"ok": True}
-
-    def fetch_vote_state(self):
+            _, error = self._request(self.session, "get", "landing", self.login_page, authenticated=False)
+            if error:
+                return error
+            _, error = self._request(self.session, "post", "signin", self.auth_url, data={"login": login, "pass": password, "dest": "game"})
+            if error:
+                return error
+        presence = self.fetch_presence_state()
+        if not presence["ok"] or presence["in_game"]:
+            return presence
         with self.lock:
-            try:
-                response = self.session.get(
-                    self.vote_url,
+            _, error = self._request(self.session, "get", "game", self.game_url)
+        return error or self.fetch_presence_state()
+
+    def fetch_vote_state(self, *, reader=None, party_id=None, max_age_ms=DEFAULT_REFRESH_MS):
+        requested = time.monotonic()
+        with self._vote_lock:
+            with self.lock:
+                revision = self._vote_revision
+                cached = self._vote_sample
+                if reader and cached:
+                    taken, version, state, readers = cached
+                    same_party = not party_id or not state["game_id"] or state["game_id"] == party_id
+                    if same_party and version == revision and reader not in readers and requested - taken < max_age_ms / 1000:
+                        readers.add(reader)
+                        return state
+                taken = time.monotonic()
+                response, error = self._request(
+                    self.session, "get", "vote", self.vote_url,
                     headers={
                         "Referer": self.vote_url,
                         "Cache-Control": "no-cache",
                         "Pragma": "no-cache",
                     },
-                    timeout=self.timeout,
                 )
-            except requests.RequestException as e:
-                return self._error(str(e))
-
-        error = self._response_error(response)
-        if error is not None:
-            return error
-
-        state = GamePageParser.parse(response.text)
-        state["ok"] = True
-        state["session_lost"] = False
-        return state
+            if error:
+                self._vote_sample = None
+                return error
+            state = GamePageParser.parse(response.text)
+            state.update(ok=True, session_lost=False, ping_ms=response.elapsed.total_seconds() * 1000)
+            self._vote_sample = taken, revision, state, {reader}
+            return state
 
     def fetch_presence_state(self):
         with self.lock:
+            response, error = self._request(
+                self.session, "get", "presence", self.ajax_url,
+                params={"action": "game|listusers"},
+                headers={
+                    "Referer": self.vote_url,
+                    "X-Requested-With": "XMLHttpRequest",
+                    "Cache-Control": "no-cache",
+                    "Pragma": "no-cache",
+                },
+            )
+            if error:
+                self._set_presence_party(None)
+                return error
             try:
-                response = self.session.get(
-                    self.ajax_url,
-                    params={"action": "game|listusers"},
-                    headers={
-                        "Referer": self.vote_url,
-                        "X-Requested-With": "XMLHttpRequest",
-                        "Cache-Control": "no-cache",
-                        "Pragma": "no-cache",
-                    },
-                    timeout=self.timeout,
-                )
-            except requests.RequestException as e:
-                return self._error(str(e))
+                payload = response.json()
+            except ValueError:
+                self._set_presence_party(None)
+                return self._error("listusers response is not JSON")
+            if not isinstance(payload, dict) or (payload and not {"n", "ul", "u"}.intersection(payload)):
+                self._set_presence_party(None)
+                return self._error("listusers JSON has unexpected shape")
+            presence = GamePageParser.parse_presence_payload(payload)
+            self._set_presence_party(presence["party_id"])
 
-        error = self._response_error(response)
-        if error is not None:
-            return error
-
-        try:
-            payload = response.json()
-        except ValueError:
-            return self._error("listusers response is not JSON")
-
-        if not isinstance(payload, dict):
-            return self._error("listusers JSON has unexpected shape")
-
-        players = self._extract_players(payload)
-
-        if "n" not in payload and "ul" not in payload and "u" not in payload:
-            return {
-                "ok": True,
-                "in_game": False,
-                "in_party": False,
-                "party_id": "",
-                "location": "",
-                "players": [],
-                "session_lost": False,
-            }
-
-        presence = GamePageParser.parse_presence_payload(payload)
         return {
             "ok": True,
-            "in_game": True,
+            "in_game": bool(payload),
             "in_party": presence["in_party"],
             "party_id": presence["party_id"],
             "location": presence["location"],
-            "players": players,
+            "players": self._extract_players(payload),
+            "ping_ms": response.elapsed.total_seconds() * 1000,
             "session_lost": False,
         }
 
-    def fetch_game_state(self):
-        vote_state = self.fetch_vote_state()
-        if not vote_state["ok"]:
-            return vote_state
+    def _set_presence_party(self, party_id):
+        if self._presence_party_id != party_id:
+            self._presence_party_id = party_id
+            self._vote_revision += 1
 
+    def fetch_game_state(self, *, max_age_ms=DEFAULT_REFRESH_MS):
         presence_state = self.fetch_presence_state()
         if not presence_state["ok"]:
             return presence_state
@@ -240,9 +247,16 @@ class MafiaClient:
         in_game = presence_state["in_game"]
         in_party = in_game and presence_state["in_party"]
         party_id = presence_state["party_id"] if in_party else ""
-        game_id = vote_state["game_id"] if in_party else ""
-        if in_party and not game_id:
-            game_id = party_id
+        vote_state = {}
+        if in_party:
+            vote_state = self.fetch_vote_state(reader="monitor", party_id=party_id, max_age_ms=max_age_ms)
+            if not vote_state["ok"]:
+                return vote_state
+            if vote_state["game_id"] and vote_state["game_id"] != party_id:
+                with self.lock:
+                    if self._presence_party_id == party_id:
+                        self._set_presence_party(None)
+                return self._error("party changed during refresh")
 
         return {
             "ok": True,
@@ -251,93 +265,52 @@ class MafiaClient:
             "party_id": party_id,
             "location": presence_state["location"],
             "players": presence_state.get("players", []) if in_party else [],
-            "game_id": game_id,
-            "role": vote_state["role"] if in_party else "",
-            "options": vote_state["options"] if in_party else [],
-            "can_vote": vote_state["can_vote"] if in_party else False,
+            "game_id": party_id,
+            "role": vote_state.get("role", ""),
+            "options": vote_state.get("options", []),
+            "can_vote": vote_state.get("can_vote", False),
+            "ping_ms": vote_state.get("ping_ms", presence_state["ping_ms"]),
             "session_lost": False,
         }
 
-    def fetch_log_players_state(self, game_id):
+    def send_vote(self, game_id, vote_value, can_send=None):
         with self.lock:
-            try:
-                response = self.session.get(
-                    self.api_url,
-                    params={"action": "log", "param": "info", "id": game_id},
-                    headers={
-                        "Referer": self.vote_url,
-                        "X-Requested-With": "XMLHttpRequest",
-                        "Cache-Control": "no-cache",
-                        "Pragma": "no-cache",
-                    },
-                    timeout=self.timeout,
-                )
-            except requests.RequestException as e:
-                return self._error(str(e))
+            if can_send is not None and not can_send():
+                return self._error("vote cancelled")
+            if self._presence_party_id != game_id:
+                return self._error("party changed before vote")
+            self._vote_revision += 1
+            reply, error = self._request(
+                self.session, "post", "send_vote", self.vote_url, action=True,
+                data={"id_game": game_id, "vote": vote_value},
+                headers={"Referer": self.vote_url, "Origin": self.site_url},
+            )
+        return error or self._action_result(reply)
 
-        error = self._response_error(response)
-        if error is not None:
-            return error
-
-        try:
-            payload = response.json()
-        except ValueError:
-            return self._error("log info response is not JSON")
-
-        players = self._extract_log_players(payload)
-        if players:
-            return {"ok": True, "players": players, "session_lost": False}
-
-        if isinstance(payload, dict):
-            result_code = str(payload.get("r", "")).strip()
-            if result_code:
-                return self._error(f"log info API returned r={result_code}")
-
-        return self._error("log info API has no players")
-
-    def send_vote(self, game_id, vote_value):
-        with self.lock:
-            try:
-                response = self.session.post(
-                    self.vote_url,
-                    data={"id_game": game_id, "vote": vote_value},
-                    headers={"Referer": self.vote_url, "Origin": self.site_url},
-                    timeout=self.timeout,
-                )
-            except requests.RequestException as e:
-                return self._error(str(e))
-
-        error = self._response_error(response)
-        if error is not None:
-            return error
-        return {"ok": True, "session_lost": False}
-
-    def send_chat_message(self, text):
+    def send_chat_message(self, text, expected_party=None, can_send=None):
         message = str(text or "")[:255]
         if not message.strip():
             return self._error("message is empty")
 
         with self.lock:
-            try:
-                response = self.session.post(
-                    self.chat_url,
-                    data={"t[0]": "m", "m[0]": message, "length": "1"},
-                    headers={
-                        "Referer": self.chat_page_url,
-                        "Origin": self.site_url,
-                        "X-Requested-With": "XMLHttpRequest",
-                        "Cache-Control": "no-cache",
-                        "Pragma": "no-cache",
-                    },
-                    timeout=self.timeout,
-                )
-            except requests.RequestException as e:
-                return self._error(str(e))
+            if can_send is not None and not can_send():
+                return self._error("message cancelled")
+            if expected_party is not None and self._presence_party_id != expected_party:
+                return self._error("game location changed before sending")
+            reply, error = self._request(
+                self.session, "post", "chat", self.chat_url, action=True,
+                data={"t[0]": "m", "m[0]": message, "length": "1"},
+                headers={
+                    "Referer": self.chat_page_url,
+                    "Origin": self.site_url,
+                    "X-Requested-With": "XMLHttpRequest",
+                    "Cache-Control": "no-cache",
+                    "Pragma": "no-cache",
+                },
+            )
+        return error or self._action_result(reply)
 
-        error = self._response_error(response)
-        if error is not None:
-            return error
-
+    def _action_result(self, response):
         response_error = self._extract_response_error(response.text)
         if response_error:
             return self._error(f"response_error: {response_error}")
@@ -345,31 +318,50 @@ class MafiaClient:
         return {"ok": True, "session_lost": False}
 
     def fetch_log_state(self, game_id):
-        api_state = self.fetch_log_players_state(game_id)
-        api_players = api_state.get("players", []) if api_state.get("ok", False) else []
-
-        with self.lock:
+        game_id = str(game_id)
+        if not re.fullmatch(r"[1-9][0-9]*", game_id):
+            return self._error("invalid party ID")
+        with self.log_lock:
+            response, error = self._request(
+                self.log_session, "get", "log", f"{self.site_url}/log/{game_id}", authenticated=False,
+                headers={"Cache-Control": "no-cache", "Pragma": "no-cache"},
+            )
+            if error:
+                return error
+            received_at = time.monotonic()
+            rtt = response.elapsed.total_seconds()
+            wall_time = time.time() - rtt / 2
+            self._log_sequence += 1
+            sequence = self._log_sequence
+        if date := response.headers.get("Date"):
             try:
-                response = self.session.get(f"{self.site_url}/log/{game_id}", timeout=self.timeout)
-            except requests.RequestException as e:
-                return self._error(str(e))
-
-        error = self._response_error(response)
-        if error is not None:
-            return error
-
-        html = response.text
-        players_map = LogPageParser.extract_players_list(html)
-        html_players = list(players_map.keys())
-        players = api_players if api_players else html_players
+                stamp = parsedate_to_datetime(date)
+                if stamp.tzinfo is None:
+                    stamp = stamp.replace(tzinfo=timezone.utc)
+                wall_time = stamp.timestamp() + 0.5
+            except (ValueError, TypeError, OverflowError, OSError):
+                pass
+        receipt = LogReceipt(received_at - rtt / 2, wall_time, rtt * 1000)
+        content = response.content
+        digest = sha256(content).digest()
+        with self._log_parse_lock:
+            cached = self._log_cache.get(game_id)
+            if cached and cached[0] == digest:
+                _, log, timeline, _ = cached
+            else:
+                try:
+                    log = LogPageParser.parse(content)
+                except ValueError as exc:
+                    return self._error(str(exc))
+                if log.game_id != game_id:
+                    return self._error("log party ID does not match the request")
+                timeline = build_freeze_timeline(log)
+            if cached is None or cached[3] < sequence:
+                self._log_cache[game_id] = digest, log, timeline, sequence
+                if len(self._log_cache) > 2:
+                    oldest = min(self._log_cache, key=lambda key: self._log_cache[key][3])
+                    del self._log_cache[oldest]
         return {
-            "ok": True,
-            "players": players,
-            "is_over": LogPageParser.extract_is_over(html),
-            "session_lost": False,
+            "ok": True, "players": list(log.players), "is_over": log.is_over, "log": log,
+            "freeze": timeline.assessment, "freeze_timeline": timeline, "receipt": receipt, "session_lost": False,
         }
-
-
-
-
-

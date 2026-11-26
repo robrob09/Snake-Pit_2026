@@ -1,6 +1,8 @@
 import re
 
-from bs4 import BeautifulSoup, Comment, Declaration, NavigableString, ProcessingInstruction, Tag
+from bs4 import BeautifulSoup
+
+from .log_parser import LogPageParser
 
 
 class GamePageParser:
@@ -93,11 +95,11 @@ class GamePageParser:
             return {"in_party": False, "party_id": "", "location": ""}
 
         raw_party = str(payload.get("n", "")).strip()
-        party_id = raw_party if raw_party.isdigit() and int(raw_party) > 0 else ""
+        party_id = raw_party.lstrip("0") if re.fullmatch(r"[0-9]+", raw_party) else ""
         in_party = bool(party_id)
 
-        location = GamePageParser.clean_text(str(payload.get("ul", "")))
-        location_origin = GamePageParser.clean_text(str(payload.get("ul_or", "")))
+        location = GamePageParser.clean_text(str(payload.get("ul") or ""))
+        location_origin = GamePageParser.clean_text(str(payload.get("ul_or") or ""))
         if in_party and location_origin:
             location = f"{location} ({location_origin})".strip()
 
@@ -129,80 +131,3 @@ class GamePageParser:
             "party_id": party_id,
             "location": location,
         }
-
-
-class LogPageParser:
-    VOID_TAGS = {
-        "br",
-        "img",
-        "hr",
-        "meta",
-        "link",
-        "input",
-        "area",
-        "base",
-        "col",
-        "embed",
-        "param",
-        "source",
-        "track",
-        "wbr",
-    }
-    GAME_OVER_PHRASES = (
-        "\u0437\u0430\u0432\u0435\u0440\u0448\u0435\u043d\u0430",
-        "\u00f0\u00b7\u00f0\u00b0\u00f0\u00b2\u00f0\u00b5\u00f1\u20ac\u00f1\u02c6\u00f0\u00b5\u00f0\u00bd\u00f0\u00b0",
-    )
-
-    @staticmethod
-    def extract_players_list(page_html):
-        soup = BeautifulSoup(page_html, "html.parser")
-        players_list = {}
-        for td in soup.select("td.align-middle.plus-size"):
-            name = td.get_text(strip=True)
-            if name:
-                players_list[name] = -1
-        return players_list
-
-    @staticmethod
-    def _format_start_tag(tag):
-        if not tag.attrs:
-            return f"<{tag.name}>"
-        parts = []
-        for key, value in tag.attrs.items():
-            if isinstance(value, list):
-                value = " ".join(value)
-            parts.append(f'{key}="{value}"')
-        return f"<{tag.name} {' '.join(parts)}>"
-
-    @staticmethod
-    def _process_nodes(nodes, result):
-        for node in nodes:
-            if isinstance(node, (Comment, Declaration, ProcessingInstruction)):
-                result.append(str(node))
-            elif isinstance(node, NavigableString):
-                text = str(node)
-                if text.strip():
-                    result.append(text)
-            elif isinstance(node, Tag):
-                if node.name in LogPageParser.VOID_TAGS:
-                    result.append(LogPageParser._format_start_tag(node))
-                    if node.contents:
-                        LogPageParser._process_nodes(node.contents, result)
-                else:
-                    result.append(str(node))
-
-    @staticmethod
-    def extract_is_over(page_html):
-        soup = BeautifulSoup(page_html, "html.parser")
-        root = soup.select_one("small")
-        if root is None:
-            return False
-
-        result = []
-        LogPageParser._process_nodes(root.contents, result)
-        for item in result:
-            lowered = item.lower()
-            for phrase in LogPageParser.GAME_OVER_PHRASES:
-                if phrase in lowered:
-                    return True
-        return False

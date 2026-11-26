@@ -16,6 +16,10 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
+from core.refresh import DEFAULT_REFRESH_MS, MAX_REFRESH_MS, REFRESH_STEP_MS
+
+from .game_status import set_game_status
+
 from .queue_table import AntiAfkMessageTable
 
 
@@ -48,6 +52,9 @@ class AntiAfkPage(QWidget):
     }
     THIRD_PARTY_ROLES = {
         "ниндзя якудза",
+        "ниндзя",
+        "самурай",
+        "самурай якудза",
         "маньяк",
     }
 
@@ -88,6 +95,7 @@ class AntiAfkPage(QWidget):
 
         self.in_game_label = QLabel("")
         self.in_game_label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self.in_game_label.setToolTip("HTTP round-trip time to the game server")
         status_grid.addWidget(self.in_game_label, 0, 0, 1, 1, Qt.AlignLeft | Qt.AlignVCenter)
 
         self.party_label = QLabel("")
@@ -109,9 +117,9 @@ class AntiAfkPage(QWidget):
         interval_layout.addWidget(QLabel("Refresh interval:"), 0, Qt.AlignVCenter)
 
         self.interval_spin = QSpinBox()
-        self.interval_spin.setRange(10, 5000)
-        self.interval_spin.setSingleStep(5)
-        self.interval_spin.setValue(20)
+        self.interval_spin.setRange(REFRESH_STEP_MS, MAX_REFRESH_MS)
+        self.interval_spin.setSingleStep(REFRESH_STEP_MS)
+        self.interval_spin.setValue(DEFAULT_REFRESH_MS)
         self.interval_spin.setSuffix("")
         self.interval_spin.setMaximumWidth(120)
         self.interval_spin.lineEdit().setFocusPolicy(Qt.NoFocus)
@@ -335,16 +343,14 @@ class AntiAfkPage(QWidget):
             party_id=state.get("party_id", ""),
             role=state.get("role", ""),
             location=state.get("location", ""),
+            ping_ms=state.get("ping_ms"),
         )
 
-    def _set_presence(self, in_game, in_party, party_id, role, location):
+    def _set_presence(self, in_game, in_party, party_id, role, location, ping_ms=None):
         self.is_in_game = in_game
         self.is_in_party = in_party
 
-        in_game_text = "In game" if in_game else "Not in game"
-        in_game_color = "#1b5e20" if in_game else "#8a6d00"
-        self.in_game_label.setStyleSheet(f"color: {in_game_color}; font-weight: 600;")
-        self.in_game_label.setText(in_game_text)
+        set_game_status(self.in_game_label, in_game, ping_ms)
 
         if in_party:
             self.party_label.setText(f"In party: {party_id or '-'}")

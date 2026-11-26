@@ -1,0 +1,211 @@
+{
+  "4449136": {
+    "find_freeze": [
+      {"turn": 2, "public_only": true, "role": "doctor", "confirmed": [], "possible": ["Кешью", "Идеал"]},
+      {"turn": 2, "role": "doctor", "confirmed": ["Идеал"]}
+    ]
+  },
+  "4451859": {
+    "counts": [
+      {"match": {"kind": "phase", "reason": "yakuza", "contains": "Ход ниндзя и самурая", "turn": 1}, "count": 1},
+      {"match": {"kind": "phase", "reason": "yakuza", "contains": "Ход самурая", "turn": 4}, "count": 1}
+    ],
+    "find_freeze": [
+      {"turn": 4, "public_only": true, "role": ""},
+      {"turn": 5, "public_only": true, "role": "ninja", "confirmed": ["Seychelles"]},
+      {"turn": 6, "public_only": true, "role": "ninja", "confirmed": ["Seychelles"]}
+    ]
+  },
+  "4459423": {
+    "find_freeze": [
+      {"turn": 6, "status": "jailed", "public_only": true, "confirmed": ["Palermo"]},
+      {"turn": 7, "status": "jailed", "confirmed": ["Palermo"]}
+    ]
+  },
+  "4487638": {
+    "find_freeze": [
+      {"turn": 3, "public_only": true, "role": "hooligan", "confirmed": ["Katatenj"]}
+    ]
+  },
+  "4542964": {
+    "fields": {"street_code": "ul1", "outcome": "mafia", "player_count": 7},
+    "counts": [
+      {"match": {"kind": "timeout", "target": "Собакевич", "clock": "10:22"}, "count": 1},
+      {"match": {"kind": "day_omon", "turn": 2, "clock": "11:54"}, "count": 1}
+    ]
+  },
+  "4563854": {
+    "fields": {"street_code": "ul3", "outcome": "maniac"},
+    "counts": [
+      {"match": {"kind": "timeout", "target": "ЛораПалмер", "clock": "02:40", "turn": 3}, "count": 1}
+    ],
+    "freezes": [
+      {"after": {"kind": "freeze", "turn": 2}, "confirmed": ["ЛораПалмер"]},
+      {"after": {"kind": "timeout", "target": "ЛораПалмер"}, "confirmed": [], "eliminated": []}
+    ],
+    "find_freeze": [
+      {"turn": 3, "confirmed": ["ЛораПалмер"]}
+    ]
+  },
+  "4580343": {
+    "fields": {"constructor": true, "outcome": "yakuza", "player_count": 18},
+    "counts": [
+      {"match": {"kind": "acquittal", "target": "bertozim", "turn": 1}, "count": 1},
+      {"match": {"kind": "immunity", "role": "samurai", "turn": 7}, "count": 1},
+      {"match": {"kind": "auto_night", "turn": 8, "clock": "17:30"}, "count": 1}
+    ]
+  },
+  "4582641": {
+    "fields": {"street_code": "ul4", "player_count": 13},
+    "counts": [
+      {"match": {"kind": "close", "turn": 2, "clock": "19:04"}, "count": 1},
+      {"match": {"kind": "vote", "actor": "Sveti", "target": "Hayken", "turn": 2, "clock": "19:04"}, "count": 1},
+      {"match": {"kind": "acquittal", "target": "Hayken", "turn": 2}, "count": 1}
+    ]
+  },
+  "4582737": {
+    "fields": {"duration_seconds": 300, "duration_explicit": true}
+  },
+  "4609881": {
+    "fields": {"street_code": "ul3", "player_count": 13},
+    "counts": [
+      {"match": {"kind": "day_hit", "actor": "Incandescence", "target": "днище", "value": -6, "clock": "09:46"}, "count": 1},
+      {"match": {"kind": "jail", "target": "Uranium_238", "reason": "reputation"}, "count": 1}
+    ],
+    "freezes": [
+      {"after": {"kind": "freeze", "turn": 1}, "confirmed": ["Стыд Испанский"]},
+      {"after": {"kind": "freeze", "turn": 3}, "confirmed": ["днище"]},
+      {"after": {"kind": "day_hit", "actor": "Incandescence"}, "confirmed": [], "eliminated": ["Ah so gern"]}
+    ]
+  },
+  "4618908": {
+    "counts": [
+      {"match": {"kind": "exit", "target": "Адвокат шерифа", "clock": "26:53"}, "count": 1}
+    ]
+  },
+  "4641735": {
+    "fields": {"duration_seconds": 180, "duration_explicit": true}
+  },
+  "4653319": {
+    "counts": [
+      {"match": {"kind": "role_change_failed", "role": "hooligan", "turn": 1}, "count": 1},
+      {"match": {"kind": "auto_omon", "role": "hooligan", "clock": "24:03"}, "count": 1},
+      {"match": {"kind": "automatic_jail", "target": "BlueeyesKitten", "reason": "omon", "turn": 1}, "count": 1}
+    ]
+  },
+  "4653983": {
+    "counts": [
+      {"match": {"kind": "auto_omon", "role": "lawyer", "clock": "13:14"}, "count": 1},
+      {"match": {"kind": "automatic_jail", "target": "Flur", "reason": "omon", "turn": 2}, "count": 1}
+    ]
+  },
+  "4657165": {
+    "counts": [
+      {"match": {"kind": "freeze_failed", "reason": "child", "phase": "boss", "turn": 2}, "count": 1},
+      {"match": {"kind": "freeze", "turn": 2}, "count": 0}
+    ],
+    "freezes": [
+      {"after": {"kind": "phase", "reason": "night", "turn": 2}, "confirmed": [], "possible": []}
+    ]
+  },
+  "4678967": {
+    "fields": {"constructor": true, "player_count": 18},
+    "counts": [
+      {"phase": true, "match": {"name": "day", "turn": 2, "observed": false}, "count": 1},
+      {"phase": true, "match": {"name": "day", "turn": 5, "observed": false}, "count": 1},
+      {"phase": true, "match": {"name": "day", "turn": 6, "observed": true}, "count": 1}
+    ]
+  },
+  "4699467": {
+    "fields": {"street_code": "ul2", "constructor": true, "player_count": 11, "outcome": "law"},
+    "counts": [
+      {"match": {"kind": "auto_night", "turn": 4, "clock": "29:28"}, "count": 1},
+      {"match": {"kind": "death", "target": "Хоккинг"}, "count": 2},
+      {"match": {"kind": "death", "target": "Хоккинг", "effective": true}, "count": 1}
+    ]
+  },
+  "4699953": {
+    "fields": {"constructor": true, "duration_seconds": 60, "outcome": "yakuza"},
+    "counts": [
+      {"match": {"kind": "auto_night"}, "count": 0},
+      {"match": {"kind": "night_omon", "clock": "12:07", "effective": true}, "count": 1}
+    ]
+  },
+  "4699964": {
+    "fields": {"constructor": true, "duration_seconds": 60, "duration_explicit": true},
+    "counts": [
+      {"match": {"kind": "duration", "value": 60, "clock": "06:01"}, "count": 1},
+      {"match": {"kind": "death", "target": "Хоккинг"}, "count": 2}
+    ],
+    "freezes": [
+      {"after": {"kind": "freeze", "turn": 2}, "confirmed": ["Хоккинг"]},
+      {"after": {"kind": "death", "target": "Хоккинг"}, "confirmed": [], "eliminated": ["Хоккинг"], "last_chat": {"Хоккинг": "12:03"}}
+    ],
+    "find_freeze": [
+      {"turn": 2, "public_only": true, "status": "idle", "no_freeze": true},
+      {"turn": 3, "confirmed_eliminated": ["Хоккинг"]},
+      {"turn": 3, "public_only": true, "confirmed_eliminated": ["Хоккинг"]}
+    ]
+  },
+  "4700178": {
+    "fields": {"constructor": true, "duration_seconds": 60},
+    "counts": [
+      {"match": {"kind": "auto_night", "turn": 2}, "count": 1},
+      {"match": {"kind": "night_omon", "turn": 2}, "count": 3},
+      {"match": {"kind": "night_omon", "turn": 2, "effective": true}, "count": 1}
+    ]
+  },
+  "4704162": {
+    "fields": {"street_code": "ul5", "outcome": "yakuza"},
+    "counts": [
+      {"match": {"kind": "immunity", "role": "samurai", "clock": "20:05"}, "count": 1}
+    ]
+  },
+  "4704291": {
+    "fields": {"street_code": "ul5", "duration_seconds": 120, "duration_explicit": false},
+    "counts": [
+      {"match": {"kind": "auto_night", "turn": 13, "clock": "14:29"}, "count": 1},
+      {"match": {"kind": "night_omon"}, "count": 0},
+      {"match": {"kind": "death", "role": "boss", "target": "Барсик", "clock": "17:00"}, "count": 1}
+    ],
+    "freezes": [
+      {"after": {"kind": "freeze", "turn": 12}, "confirmed": ["Off Private"]},
+      {"after": {"kind": "auto_night"}, "confirmed": ["Off Private"]},
+      {"after": {"kind": "death", "role": "boss"}, "confirmed": []},
+      {"after": {"kind": "freeze", "turn": 12}, "public_only": true, "confirmed": []}
+    ],
+    "find_freeze": [
+      {"turn": 12, "public_only": true, "confirmed": ["Фома"]},
+      {"turn": 13, "kind": "auto_night", "confirmed": ["Off Private"]},
+      {"turn": 14, "status": "dead", "at_boss_death": true, "public_only": true, "possible": ["Off Private"]},
+      {"turn": 14, "status": "dead", "at_boss_death": true, "confirmed": ["Off Private"]}
+    ]
+  },
+  "4704949": {
+    "fields": {"street_code": "ul5", "outcome": "law"},
+    "counts": [
+      {"match": {"kind": "auto_night", "turn": 9}, "count": 1},
+      {"match": {"kind": "night_omon", "turn": 9}, "count": 4},
+      {"match": {"kind": "night_omon", "turn": 9, "effective": true}, "count": 1}
+    ]
+  },
+  "4715547": {
+    "fields": {"street_code": "ul5", "outcome": "yakuza"},
+    "counts": [
+      {"match": {"kind": "unknown_system", "text": "якудзой.", "turn": 6}, "count": 1},
+      {"match": {"kind": "auto_night", "turn": 7, "clock": "47:41"}, "count": 1}
+    ]
+  },
+  "4715902": {
+    "fields": {"street_code": "ul4", "player_count": 17},
+    "counts": [
+      {"match": {"kind": "freeze", "target": "Снежный Барс"}, "count": 4}
+    ],
+    "freezes": [
+      {"after": {"kind": "freeze", "target": "Снежный Барс", "turn": 3}, "confirmed": []}
+    ],
+    "find_freeze": [
+      {"turn": 4, "role": "sheriff", "confirmed": []}
+    ]
+  }
+}

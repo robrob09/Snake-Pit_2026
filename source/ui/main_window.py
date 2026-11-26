@@ -22,12 +22,16 @@ from PyQt5.QtWidgets import (
 from core.auth_store import AuthStore
 from core.client import MafiaClient
 from core.paths import ensure_user_json_file, get_resource_path, get_user_data_path
+from core.refresh import DEFAULT_REFRESH_MS
 from core.settings_store import SettingsStore
-from core.workers import AntiAfkWorker, AntiFreezeWorker, FastVoteWorker, LogMonitorWorker, SigninWorker
+from core.workers import AntiAfkWorker, AntiFreezeWorker, CloseClientWorker, FastVoteWorker, FinishOffWorker, LogMonitorWorker, SigninWorker
 from .anti_afk_page import AntiAfkPage
 from .anti_freeze_page import AntiFreezePage
 from .anti_afk_messages_editor import AntiAfkMessagesEditorDialog
 from .auth_page import AuthPage
+from .find_freeze_page import FindFreezePage
+from .finish_off_page import FinishOffPage
+from .game_status import set_game_status
 from .help_dialog import HelpDialog
 from .session_page import SessionPage
 
@@ -51,14 +55,21 @@ class MainWindow(QMainWindow):
         self.capture_emergency_key = False
         self.emergency_key = self.settings_store.load_emergency_key(Qt.Key_F12)
         self.app_mode = "prefire"
-        self._refresh_interval_value = 20
+        self._refresh_interval_value = DEFAULT_REFRESH_MS
         self.fast_worker = None
+        self.finish_off_worker = None
         self.anti_afk_worker = None
         self.anti_freeze_worker = None
         self.log_worker = None
         self.auth_worker = None
         self.auth_payload = None
+        self._retired_workers = set()
+        self._closing_clients = set()
+        self._closing = False
+        self._final_client_close_started = False
+        self.last_finished_freeze = None
         self.fast_vote_active = False
+        self._finish_off_vote = None
         self.anti_afk_active = False
         self.anti_freeze_active = False
         self.last_game_state = {
@@ -103,6 +114,7 @@ class MainWindow(QMainWindow):
             "combobox": _norm("resources/icons/combobox.svg"),
             "select": _norm("resources/icons/select.svg"),
             "trash": _norm("resources/icons/trash.svg"),
+            "copy": _norm("resources/icons/copy.svg"),
             "up": _norm("resources/icons/up.svg"),
             "down": _norm("resources/icons/down.svg"),
         }
@@ -146,16 +158,22 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self.stack)
         self.auth_page = AuthPage()
         self.session_page = SessionPage(icon_paths=self.icon_paths)
+        self.finish_off_page = FinishOffPage(self.icon_paths, self.settings_store.load().get("finish_off_offset_ms"))
         self.anti_afk_page = AntiAfkPage(
             messages_path=str(self.anti_afk_messages_path)
         )
         self.anti_freeze_page = AntiFreezePage()
+        self.find_freeze_page = FindFreezePage(self.icon_paths["copy"])
         self.session_page.interval_spin.lineEdit().setFocusPolicy(Qt.NoFocus)
         self.session_page.interval_spin.lineEdit().setReadOnly(True)
+        self.finish_off_page.interval_spin.lineEdit().setFocusPolicy(Qt.NoFocus)
+        self.finish_off_page.interval_spin.lineEdit().setReadOnly(True)
         self.stack.addWidget(self.auth_page)
         self.stack.addWidget(self.session_page)
+        self.stack.addWidget(self.finish_off_page)
         self.stack.addWidget(self.anti_afk_page)
         self.stack.addWidget(self.anti_freeze_page)
+        self.stack.addWidget(self.find_freeze_page)
         self.stack.setCurrentWidget(self.auth_page)
 
         self.auth_page.login_requested.connect(self.on_login_requested)
@@ -165,6 +183,11 @@ class MainWindow(QMainWindow):
         self.session_page.reset_requested.connect(self.on_reset_requested)
         self.session_page.emergency_setup_requested.connect(self.on_setup_emergency_key)
         self.session_page.mode_switched.connect(self.on_mode_switched)
+        self.finish_off_page.interval_changed.connect(self.on_interval_changed)
+        self.finish_off_page.offset_changed.connect(self.settings_store.save_finish_off_offset)
+        self.finish_off_page.start_requested.connect(self.on_finish_off_start_requested)
+        self.finish_off_page.stop_requested.connect(self.on_stop_requested)
+        self.finish_off_page.emergency_setup_requested.connect(self.on_setup_emergency_key)
         self.anti_afk_page.interval_changed.connect(self.on_interval_changed)
         self.anti_afk_page.start_requested.connect(self.on_anti_afk_start_requested)
         self.anti_afk_page.stop_requested.connect(self.on_stop_requested)
@@ -190,6 +213,11 @@ class MainWindow(QMainWindow):
         self.modes_group.addAction(self.fast_vote_action)
         self.modes_menu.addAction(self.fast_vote_action)
 
+        self.finish_off_action = QAction("FinishOff", self, checkable=True)
+        self.finish_off_action.triggered.connect(self._on_mode_finish_off)
+        self.modes_group.addAction(self.finish_off_action)
+        self.modes_menu.addAction(self.finish_off_action)
+
         self.anti_afk_action = QAction("AntiAFK", self, checkable=True)
         self.anti_afk_action.triggered.connect(self._on_mode_anti_afk)
         self.modes_group.addAction(self.anti_afk_action)
@@ -199,6 +227,11 @@ class MainWindow(QMainWindow):
         self.anti_freeze_action.triggered.connect(self._on_mode_anti_freeze)
         self.modes_group.addAction(self.anti_freeze_action)
         self.modes_menu.addAction(self.anti_freeze_action)
+
+        self.find_freeze_action = QAction("FindFreeze", self, checkable=True)
+        self.find_freeze_action.triggered.connect(self._on_mode_find_freeze)
+        self.modes_group.addAction(self.find_freeze_action)
+        self.modes_menu.addAction(self.find_freeze_action)
 
         self.help_menu = menu.addMenu("Help")
         self.help_user_guide_action = QAction("User guide", self)
@@ -476,6 +509,10 @@ class MainWindow(QMainWindow):
         if checked:
             self._switch_app_mode("prefire")
 
+    def _on_mode_finish_off(self, checked=False):
+        if checked:
+            self._switch_app_mode("finishoff")
+
     def _on_mode_anti_afk(self, checked=False):
         if checked:
             self._switch_app_mode("antiafk")
@@ -483,6 +520,10 @@ class MainWindow(QMainWindow):
     def _on_mode_anti_freeze(self, checked=False):
         if checked:
             self._switch_app_mode("antifreeze")
+
+    def _on_mode_find_freeze(self, checked=False):
+        if checked:
+            self._switch_app_mode("findfreeze")
 
     def _set_session_shell(self, active):
         self.logout_button.setVisible(active)
@@ -492,36 +533,43 @@ class MainWindow(QMainWindow):
 
     def _page_for_app_mode(self, mode=None):
         target_mode = mode or self.app_mode
+        if target_mode == "finishoff":
+            return self.finish_off_page
         if target_mode == "antiafk":
             return self.anti_afk_page
         if target_mode == "antifreeze":
             return self.anti_freeze_page
+        if target_mode == "findfreeze":
+            return self.find_freeze_page
         return self.session_page
 
     def _set_status(self, text, is_error=False):
         page = self._page_for_app_mode()
-        if page in (self.anti_afk_page, self.anti_freeze_page):
+        if page is not self.session_page:
             page.set_status(text, is_error=is_error)
         else:
             page.set_fast_status(text, is_error=is_error)
 
     def _set_checked_app_mode(self, mode):
         self.fast_vote_action.setChecked(mode == "prefire")
+        self.finish_off_action.setChecked(mode == "finishoff")
         self.anti_afk_action.setChecked(mode == "antiafk")
         self.anti_freeze_action.setChecked(mode == "antifreeze")
+        self.find_freeze_action.setChecked(mode == "findfreeze")
 
     def _sync_refresh_interval_controls(self, value):
         self.session_page.set_interval_value(value)
+        self.finish_off_page.set_interval_value(value)
         self.anti_afk_page.set_interval_value(value)
         self.anti_freeze_page.set_interval_value(value)
 
     def _sync_emergency_shortcut_enabled(self):
         self.emergency_shortcut.setEnabled(
-            self.fast_vote_active or self.anti_afk_active or self.anti_freeze_active
+            self.fast_vote_active or self._finish_off_vote is not None or self.anti_afk_active or self.anti_freeze_active
         )
 
     def _switch_app_mode(self, mode):
-        if mode not in ("prefire", "antiafk", "antifreeze"):
+        if mode not in ("prefire", "finishoff", "antiafk", "antifreeze", "findfreeze"):
             return
         if mode == self.app_mode and self.stack.currentWidget() == self._page_for_app_mode(mode):
             return
@@ -536,20 +584,25 @@ class MainWindow(QMainWindow):
         self.app_mode = mode
         self._set_checked_app_mode(mode)
         self._sync_refresh_interval_controls(self._refresh_interval_value)
+        self._sync_emergency_shortcut_enabled()
 
         if mode == "prefire":
             self.session_page.reset_selection_to_default()
             self.session_page.set_presence_state(self.last_game_state)
             self.session_page.set_available_players(self.last_game_state.get("players", []))
             self.session_page.set_fast_status("Mode: Prefire")
+        elif mode == "finishoff":
+            self.finish_off_page.set_presence_state(self.last_game_state)
         elif mode == "antiafk":
             self.anti_afk_page.reset_selection_to_default()
             self.anti_afk_page.set_presence_state(self.last_game_state)
             self.anti_afk_page.set_status("")
-        else:
+        elif mode == "antifreeze":
             self.anti_freeze_page.reset_selection_to_default()
             self.anti_freeze_page.set_presence_state(self.last_game_state)
             self.anti_freeze_page.set_status("")
+        else:
+            self.find_freeze_page.set_status("")
 
         self._refresh_emergency_caption()
         self._switch_page(self._page_for_app_mode(mode))
@@ -564,6 +617,14 @@ class MainWindow(QMainWindow):
             self.session_page.set_running(False)
             return
 
+        if mode == "finishoff":
+            if self.finish_off_worker is not None and self._finish_off_vote is not None:
+                self.finish_off_worker.stop_voting()
+                self.finish_off_page.set_status(status_text)
+            self._finish_off_vote = None
+            self.finish_off_page.set_running(False)
+            return
+
         if mode == "antiafk":
             if self.anti_afk_worker is not None and self.anti_afk_active:
                 self.anti_afk_worker.stop_sending(status_text)
@@ -571,11 +632,12 @@ class MainWindow(QMainWindow):
             self.anti_afk_page.set_running(False)
             return
 
-        if self.anti_freeze_worker is not None and self.anti_freeze_active:
-            self.anti_freeze_worker.stop_sending(status_text)
-        self.anti_freeze_active = False
-        self.anti_freeze_page.set_running(False)
-        self.anti_freeze_page.clear_message_input(clear_status=True)
+        if mode == "antifreeze":
+            if self.anti_freeze_worker is not None and self.anti_freeze_active:
+                self.anti_freeze_worker.stop_sending(status_text)
+            self.anti_freeze_active = False
+            self.anti_freeze_page.set_running(False)
+            self.anti_freeze_page.clear_message_input(clear_status=True)
 
     def _load_auth(self):
         self.auth_page.set_saved_auth(self.auth_store.load())
@@ -590,11 +652,12 @@ class MainWindow(QMainWindow):
     def _refresh_emergency_caption(self):
         key_text = QKeySequence(self.emergency_key).toString() or "None"
         self.session_page.set_emergency_caption(key_text)
+        self.finish_off_page.set_emergency_caption(key_text)
         self.anti_afk_page.set_emergency_caption(key_text)
         self.anti_freeze_page.set_emergency_caption(key_text)
 
     def on_login_requested(self, login, password, save_auth):
-        if self.auth_worker is not None and self.auth_worker.isRunning():
+        if self._closing or self.auth_worker is not None:
             return
 
         if not login or not password:
@@ -611,6 +674,8 @@ class MainWindow(QMainWindow):
         self.auth_worker.start()
 
     def _on_signin_result(self, result):
+        if self._closing:
+            return
         self.auth_page.set_loading(False)
 
         if not result["ok"]:
@@ -631,6 +696,7 @@ class MainWindow(QMainWindow):
         self.app_mode = "prefire"
         self._set_checked_app_mode("prefire")
         self.session_page.reset_selection_to_default()
+        self.finish_off_page.reset_selection_to_default()
         self.anti_afk_page.reset_selection_to_default()
         self.anti_freeze_page.reset_selection_to_default()
         self._sync_refresh_interval_controls(self._refresh_interval_value)
@@ -644,6 +710,7 @@ class MainWindow(QMainWindow):
         self.auth_worker = None
         self.auth_payload = None
         self.auth_page.set_loading(False)
+        self._complete_close_when_idle()
 
     def start_workers(self):
         self.stop_workers()
@@ -652,54 +719,91 @@ class MainWindow(QMainWindow):
         self._pending_auth_message = ""
         self._transient_error_active = False
 
-        self.fast_worker = FastVoteWorker(self.client)
-        self.fast_worker.worker_error.connect(self.on_worker_error)
-        self.fast_worker.queue_state_changed.connect(self.on_queue_state)
-        self.fast_worker.active_changed.connect(self.on_fast_active_changed)
-        self.fast_worker.vote_done.connect(self.on_vote_done)
-        self.fast_worker.queue_completed.connect(self.on_queue_completed)
-        self.fast_worker.start()
-        self.fast_worker.set_interval_ms(self._refresh_interval_value)
+        fast = FastVoteWorker(self.client)
+        fast.set_interval_ms(self._refresh_interval_value)
+        self._start_worker("fast_worker", fast, (
+            (fast.worker_error, self.on_worker_error),
+            (fast.queue_state_changed, self.on_queue_state),
+            (fast.active_changed, self.on_fast_active_changed),
+            (fast.vote_done, self.on_vote_done),
+            (fast.queue_completed, self.on_queue_completed),
+        ))
+        finish_off = FinishOffWorker(self.client)
+        self._start_worker("finish_off_worker", finish_off, (
+            (finish_off.plan_changed, self.on_finish_off_plan_changed),
+            (finish_off.vote_finished, self.on_finish_off_vote_finished),
+        ))
+        afk = AntiAfkWorker(self.client)
+        self._start_worker("anti_afk_worker", afk, (
+            (afk.worker_error, self.on_anti_afk_worker_error),
+            (afk.active_changed, self.on_anti_afk_active_changed),
+            (afk.message_sent, self.on_anti_afk_message_sent),
+        ))
+        freeze = AntiFreezeWorker(self.client)
+        self._start_worker("anti_freeze_worker", freeze, (
+            (freeze.worker_error, self.on_anti_freeze_worker_error),
+            (freeze.active_changed, self.on_anti_freeze_active_changed),
+            (freeze.message_sent, self.on_anti_freeze_message_sent),
+        ))
+        monitor = LogMonitorWorker(self.client, self._refresh_interval_value)
+        monitor.game_state.connect(finish_off.update_game_state, Qt.DirectConnection)
+        self._start_worker("log_worker", monitor, (
+            (monitor.game_state, self.on_game_state),
+            (monitor.players_changed, self.session_page.set_available_players),
+            (monitor.game_over, self.on_game_over),
+            (monitor.log_finalized, self.on_log_finalized),
+            (monitor.monitor_error, self.on_monitor_error),
+            (monitor.session_expired, self.on_session_expired),
+        ))
 
-        self.anti_afk_worker = AntiAfkWorker(self.client)
-        self.anti_afk_worker.worker_error.connect(self.on_anti_afk_worker_error)
-        self.anti_afk_worker.active_changed.connect(self.on_anti_afk_active_changed)
-        self.anti_afk_worker.message_sent.connect(self.on_anti_afk_message_sent)
-        self.anti_afk_worker.start()
+    def _start_worker(self, attr, worker, handlers):
+        setattr(self, attr, worker)
+        for signal, handler in handlers:
+            signal.connect(lambda *args, handler=handler: handler(*args) if getattr(self, attr) is worker else None)
+        worker.finished.connect(self._on_worker_finished)
+        worker.start()
 
-        self.anti_freeze_worker = AntiFreezeWorker(self.client)
-        self.anti_freeze_worker.worker_error.connect(self.on_anti_freeze_worker_error)
-        self.anti_freeze_worker.active_changed.connect(self.on_anti_freeze_active_changed)
-        self.anti_freeze_worker.message_sent.connect(self.on_anti_freeze_message_sent)
-        self.anti_freeze_worker.start()
+    def _on_worker_finished(self):
+        self._release_worker(self.sender())
 
-        self.log_worker = LogMonitorWorker(self.client)
-        self.log_worker.game_state.connect(self.on_game_state)
-        self.log_worker.players_changed.connect(self.session_page.set_available_players)
-        self.log_worker.game_over.connect(self.on_game_over)
-        self.log_worker.monitor_error.connect(self.on_monitor_error)
-        self.log_worker.session_expired.connect(self.on_session_expired)
-        self.log_worker.start()
+    def _release_worker(self, worker):
+        if worker not in self._retired_workers:
+            return
+        self._retired_workers.remove(worker)
+        client = worker.client
+        worker.deleteLater()
+        if client is not self.client and all(old.client is not client for old in self._retired_workers):
+            self._close_client_async(client)
+        self._complete_close_when_idle()
+
+    def _close_client_async(self, client):
+        worker = CloseClientWorker(client)
+        self._closing_clients.add(worker)
+        worker.finished.connect(self._on_client_closed)
+        worker.start()
+
+    def _on_client_closed(self):
+        worker = self.sender()
+        self._closing_clients.remove(worker)
+        worker.deleteLater()
+        self._complete_close_when_idle()
+
+    def _complete_close_when_idle(self):
+        if self._closing and self.auth_worker is None and not self._retired_workers and not self._closing_clients:
+            QTimer.singleShot(0, self.close)
 
     def stop_workers(self, cancel_transient=True):
         self._cancel_status_timers(include_transient=cancel_transient)
-        if self.fast_worker is not None:
-            self.fast_worker.stop_thread()
-            self.fast_worker.wait(1500)
-            self.fast_worker = None
-        if self.anti_afk_worker is not None:
-            self.anti_afk_worker.stop_thread()
-            self.anti_afk_worker.wait(1500)
-            self.anti_afk_worker = None
-        if self.anti_freeze_worker is not None:
-            self.anti_freeze_worker.stop_thread()
-            self.anti_freeze_worker.wait(1500)
-            self.anti_freeze_worker = None
-        if self.log_worker is not None:
-            self.log_worker.stop_thread()
-            self.log_worker.wait(1500)
-            self.log_worker = None
+        for attr in ("fast_worker", "finish_off_worker", "anti_afk_worker", "anti_freeze_worker", "log_worker"):
+            worker = getattr(self, attr)
+            if worker is not None:
+                setattr(self, attr, None)
+                self._retired_workers.add(worker)
+                worker.stop_thread()
+                if worker.isFinished():
+                    self._release_worker(worker)
         self.fast_vote_active = False
+        self._finish_off_vote = None
         self.anti_afk_active = False
         self.anti_freeze_active = False
         self._latest_queue_state = {}
@@ -707,12 +811,19 @@ class MainWindow(QMainWindow):
         self._reset_anti_afk_countdown_state(stop_timer=True)
         self.emergency_shortcut.setEnabled(False)
         self.session_page.set_running(False)
+        self.finish_off_page.set_running(False)
         self.anti_afk_page.set_running(False)
         self.anti_freeze_page.set_running(False)
 
     def _return_to_auth(self, message="", is_error=False):
         self.stop_workers(cancel_transient=True)
-        self.client.logout()
+        old_client, self.client = self.client, MafiaClient()
+        if all(worker.client is not old_client for worker in self._retired_workers):
+            self._close_client_async(old_client)
+        self.last_finished_freeze = None
+        self.find_freeze_page.set_timeline(None)
+        self.find_freeze_page.set_status("")
+        self.find_freeze_page.auto_advance.setChecked(True)
         self._pending_auth_message = ""
         self._transient_error_active = False
         self.last_game_state = {
@@ -725,12 +836,16 @@ class MainWindow(QMainWindow):
         self.app_mode = "prefire"
         self._set_checked_app_mode("prefire")
         self.session_page.reset_selection_to_default()
+        self.finish_off_page.reset_selection_to_default()
         self.anti_afk_page.reset_selection_to_default()
         self.anti_freeze_page.reset_selection_to_default()
         self.session_page.set_presence_state(self.last_game_state)
+        self.finish_off_page.set_presence_state(self.last_game_state)
         self.anti_afk_page.set_presence_state(self.last_game_state)
         self.anti_freeze_page.set_presence_state(self.last_game_state)
+        self.find_freeze_page.set_presence_state(self.last_game_state)
         self.session_page.set_available_players([])
+        self.finish_off_page.set_available_players([])
         self.session_page.set_fast_status("")
         self.anti_afk_page.set_status("")
         self.anti_freeze_page.set_status("")
@@ -775,6 +890,8 @@ class MainWindow(QMainWindow):
         self._sync_refresh_interval_controls(value)
         if self.fast_worker is not None:
             self.fast_worker.set_interval_ms(value)
+        if self.log_worker is not None:
+            self.log_worker.set_interval_ms(value)
 
     def on_start_requested(self, payload):
         if self.app_mode != "prefire":
@@ -804,9 +921,38 @@ class MainWindow(QMainWindow):
             "next_target": targets[0] if targets else "",
             "vote_active": True,
         }
-        self.fast_worker.start_voting(mode, targets)
+        self.fast_worker.start_voting(mode, targets, self.last_game_state["party_id"])
         self.session_page.set_running(True)
         self._show_waiting_status(self._latest_queue_state.get("next_target", ""))
+
+    def on_finish_off_start_requested(self, payload):
+        if self.app_mode != "finishoff" or self._finish_off_vote is not None:
+            return
+        page = self.finish_off_page
+        if self.finish_off_worker is None:
+            page.set_status("FinishOff worker is not running.", is_error=True)
+            return
+        day = page.day_timing
+        if day is None or day.phase.name != "day" or day.started_at is None:
+            page.set_status(FinishOffWorker.UNVERIFIED, is_error=True)
+            return
+        vote = self.finish_off_worker.start_voting(day, payload["target"], payload["offset_ms"])
+        if vote is not None:
+            self._finish_off_vote = vote
+            page.set_status("")
+            page.set_running(True)
+            self._sync_emergency_shortcut_enabled()
+
+    def on_finish_off_plan_changed(self, vote, click_at):
+        if self._finish_off_vote is vote:
+            self.finish_off_page.set_schedule(click_at)
+
+    def on_finish_off_vote_finished(self, vote, message, is_error):
+        if self._finish_off_vote is vote:
+            self._finish_off_vote = None
+            self.finish_off_page.set_running(False)
+            self.finish_off_page.set_status(message, is_error=is_error)
+            self._sync_emergency_shortcut_enabled()
 
     def on_anti_afk_start_requested(self, payload):
         if self.app_mode != "antiafk":
@@ -832,7 +978,7 @@ class MainWindow(QMainWindow):
         self._anti_afk_send_interval_seconds = min(300, max(30, int(send_interval_seconds)))
         self._anti_afk_next_send_at = None
         self._anti_afk_countdown_timer.stop()
-        self.anti_afk_worker.start_sending(messages, send_interval_seconds)
+        self.anti_afk_worker.start_sending(messages, send_interval_seconds, self.last_game_state["party_id"])
         self.anti_afk_page.set_running(True)
         self.anti_afk_page.set_status("Sending AntiAFK message...")
 
@@ -863,7 +1009,7 @@ class MainWindow(QMainWindow):
         self._clear_transient_error(restore_status=False)
         self._cancel_status_timers()
         self._last_success_text = ""
-        self.anti_freeze_worker.start_sending(message, send_interval_ms)
+        self.anti_freeze_worker.start_sending(message, send_interval_ms, self.last_game_state["party_id"])
         self.anti_freeze_page.set_running(True)
         self.anti_freeze_page.set_status("Sending AntiFreeze message...")
 
@@ -990,27 +1136,55 @@ class MainWindow(QMainWindow):
     def on_game_state(self, state):
         if self._pending_auth_message:
             return
-        self._clear_transient_error()
-        was_in_party = self.last_game_state.get("in_party", False)
-        was_in_game = self.last_game_state.get("in_game", False)
+        if not state.get("stale"):
+            self._clear_transient_error()
+        previous = self.last_game_state
+        was_in_party = previous.get("in_party", False)
+        was_in_game = previous.get("in_game", False)
+        changed_party = previous.get("party_id") != state.get("party_id")
+        players = state.get("players", [])
+        if changed_party:
+            self.finish_off_page.clear_targets()
+        if changed_party or players != previous.get("players", []):
+            self.finish_off_page.set_available_players(players)
         self.last_game_state = state
-        self.session_page.set_presence_state(state)
-        self.anti_afk_page.set_presence_state(state)
-        self.anti_freeze_page.set_presence_state(state)
+        presence_changed = any(state.get(key) != previous.get(key) for key in ("in_game", "in_party", "party_id", "role", "location"))
+        for page in (self.session_page, self.anti_afk_page, self.anti_freeze_page):
+            if presence_changed:
+                page.set_presence_state(state)
+            else:
+                set_game_status(page.in_game_label, state.get("in_game", False), state.get("ping_ms"))
+        if presence_changed or state.get("day_timing") != previous.get("day_timing") or state.get("stale") != previous.get("stale"):
+            self.finish_off_page.set_presence_state(state)
+        else:
+            set_game_status(self.finish_off_page.in_game_label, state.get("in_game", False), state.get("ping_ms"))
+        self.find_freeze_page.set_presence_state(state)
+        timeline = state.get("freeze_timeline")
+        if not state.get("party_id"):
+            timeline = self.last_finished_freeze or timeline
+        self.find_freeze_page.set_timeline(timeline, stale=state.get("stale", False))
 
-        if self.fast_vote_active and was_in_party and not state.get("in_party", False):
-            self._stop_active_process("Not in party. Prefire stopped.", preserve_targets=False)
-        if self.anti_afk_active and was_in_game and not state.get("in_game", False):
-            self._stop_active_process("Not in game. AntiAFK stopped.", preserve_targets=True)
-        if self.anti_freeze_active and was_in_game and not state.get("in_game", False):
+        if self.fast_vote_active and was_in_party and changed_party:
+            self._stop_active_process("Party changed. Prefire stopped.", preserve_targets=False)
+        if self.anti_afk_active and was_in_game and (changed_party or not state.get("in_game", False)):
+            self._stop_active_process("Game location changed. AntiAFK stopped.", preserve_targets=True)
+        if self.anti_freeze_active and was_in_game and (changed_party or not state.get("in_game", False)):
             self._stop_active_process(
-                "Not in game. AntiFreeze stopped.",
+                "Game location changed. AntiFreeze stopped.",
                 preserve_targets=True,
                 clear_anti_freeze_message=True,
             )
 
+    def on_log_finalized(self, log, timeline):
+        if timeline is not None:
+            self.last_finished_freeze = timeline
+            if self.last_game_state.get("party_id") in ("", log.game_id):
+                self.find_freeze_page.set_timeline(timeline)
+
     def on_game_over(self):
         self._clear_transient_error(restore_status=False)
+        if self.app_mode == "finishoff":
+            return
         if self.fast_worker is not None and self.fast_vote_active:
             self._stop_active_process("Game is over. Prefire stopped.", preserve_targets=False)
             return
@@ -1036,7 +1210,10 @@ class MainWindow(QMainWindow):
         self._show_transient_error(text)
 
     def on_monitor_error(self, text):
-        self._show_transient_error(text)
+        if self.app_mode == "finishoff":
+            self.finish_off_page.phase_label.setText("Waiting for a fresh game log.")
+        else:
+            self._show_transient_error(text)
 
     def on_mode_switched(self, mode):
         _ = mode
@@ -1071,10 +1248,18 @@ class MainWindow(QMainWindow):
         return super().eventFilter(obj, event)
 
     def closeEvent(self, event):
-        self.stop_workers()
-        if self.auth_worker is not None and self.auth_worker.isRunning():
-            self.auth_worker.wait(1500)
-        event.accept()
+        if not self._closing:
+            self._closing = True
+            self.setEnabled(False)
+            self.stop_workers()
+        if self.auth_worker is not None or self._retired_workers or self._closing_clients:
+            event.ignore()
+        elif not self._final_client_close_started:
+            self._final_client_close_started = True
+            self._close_client_async(self.client)
+            event.ignore()
+        else:
+            event.accept()
 
     def _show_waiting_status(self, target):
         if self._transient_error_active or self._transient_error_timer.isActive():
@@ -1169,6 +1354,10 @@ class MainWindow(QMainWindow):
         self._clear_transient_error(restore_status=False)
         self._cancel_status_timers()
         self._last_success_text = ""
+        if self.app_mode == "finishoff":
+            self._stop_process_for_mode("finishoff", status_text)
+            self._sync_emergency_shortcut_enabled()
+            return
         if self.app_mode == "antiafk":
             if self.anti_afk_worker is not None:
                 self.anti_afk_worker.stop_sending(status_text)

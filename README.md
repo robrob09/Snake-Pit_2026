@@ -1,12 +1,14 @@
 ## SnakePit
 
-SnakePit is a PyQt5 desktop application for Mafia Online helper workflows, including Prefire, AntiAFK and AntiFreeze modes.
+SnakePit is a PyQt5 desktop application for Mafia Online helper workflows, including Prefire, FinishOff, AntiAFK, AntiFreeze and FindFreeze modes.
 
 ### Features
 
 - Prefire mode
+- FinishOff mode for a single vote near the end of the current day
 - AntiAFK mode
 - AntiFreeze mode
+- FindFreeze mode with live boss status, freeze candidates and turn history
 - local portable AppData storage
 - editable AntiAFK messages
 - portable Windows build support
@@ -59,6 +61,12 @@ After `pip install -e .`:
 ```powershell
 snakepit
 ```
+
+### FinishOff
+
+Open **Modes → FinishOff** during a game day, choose a target, and press **Start** to schedule a vote. The time offset uses milliseconds from −5000 to +5000. The default is −2000 ms for a day observed from the start and −3000 ms when the start is estimated from the log. Manual offsets are saved. **Reset to default** restores automatic selection.
+
+The game status shows the HTTP round-trip time in every mode. FinishOff uses the latest opening event and accounts for both the log's arrival and the outgoing vote. The scheduled time is shown in the local time zone. A fresh log and vote form must confirm the same open day before the vote is sent.
 
 ### Local user data
 
@@ -119,3 +127,7 @@ dist/SnakePit/
 - application packages live directly under source/
 - do not create source/snakepit
 - imports should use core.* and ui.*, not snakepit.*
+
+### Parser verification
+
+Run the offline tests with `python -m unittest discover -s tests`. The [log parser report](docs/log-parser.md) describes corpus download and verification, the game rules used by the parser, and the turn timer design.

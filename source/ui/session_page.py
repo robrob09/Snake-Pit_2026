@@ -14,6 +14,9 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
+from core.refresh import DEFAULT_REFRESH_MS, MAX_REFRESH_MS, REFRESH_STEP_MS
+
+from .game_status import set_game_status
 from .queue_table import TargetQueueTable
 
 
@@ -39,6 +42,9 @@ class SessionPage(QWidget):
     }
     THIRD_PARTY_ROLES = {
         "ниндзя якудза",
+        "ниндзя",
+        "самурай",
+        "самурай якудза",
         "маньяк",
     }
 
@@ -83,6 +89,7 @@ class SessionPage(QWidget):
 
         self.in_game_label = QLabel("")
         self.in_game_label.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self.in_game_label.setToolTip("HTTP round-trip time to the game server")
         status_grid.addWidget(self.in_game_label, 0, 0, 1, 1, Qt.AlignLeft | Qt.AlignVCenter)
 
         self.party_label = QLabel("")
@@ -104,9 +111,9 @@ class SessionPage(QWidget):
         interval_layout.addWidget(QLabel("Refresh interval:"), 0, Qt.AlignVCenter)
 
         self.interval_spin = QSpinBox()
-        self.interval_spin.setRange(10, 5000)
-        self.interval_spin.setSingleStep(5)
-        self.interval_spin.setValue(20)
+        self.interval_spin.setRange(REFRESH_STEP_MS, MAX_REFRESH_MS)
+        self.interval_spin.setSingleStep(REFRESH_STEP_MS)
+        self.interval_spin.setValue(DEFAULT_REFRESH_MS)
         self.interval_spin.setSuffix("")
         self.interval_spin.setMaximumWidth(120)
         self.interval_spin.valueChanged.connect(self.interval_changed.emit)
@@ -277,9 +284,9 @@ class SessionPage(QWidget):
 
     def _sync_actions_block_height(self):
         visible_rows = []
-        if self.start_stop_row_widget.isVisible():
+        if not self.start_stop_row_widget.isHidden():
             visible_rows.append(self.start_stop_row_widget.sizeHint().height())
-        if self.emergency_row_widget.isVisible():
+        if not self.emergency_row_widget.isHidden():
             visible_rows.append(self.emergency_row_widget.sizeHint().height())
 
         spacing = self.actions_layout.spacing() if len(visible_rows) > 1 else 0
@@ -292,7 +299,7 @@ class SessionPage(QWidget):
         mode = self._mode()
         queue_mode = mode == "C"
 
-        start_enabled = has_party_controls and not self._running
+        start_enabled = self._can_start()
         stop_enabled = has_party_controls and self._running
 
         self.start_button.setEnabled(start_enabled)
@@ -324,6 +331,9 @@ class SessionPage(QWidget):
         self.add_button.setToolTip(blocked_tip if queue_mode else "")
         self.reset_button.setToolTip(blocked_tip)
         self.queue_table.setToolTip(blocked_tip if queue_mode and self._running else "")
+
+    def _can_start(self):
+        return self.is_in_party and not self._running
 
     def _notify_edit_blocked(self, widget=None):
         target_widget = widget if widget is not None else self
@@ -473,13 +483,11 @@ class SessionPage(QWidget):
             party_id=state.get("party_id", ""),
             role=state.get("role", ""),
             location=state.get("location", ""),
+            ping_ms=state.get("ping_ms"),
         )
 
-    def _set_presence(self, in_game, in_party, party_id, role, location):
-        in_game_text = "In game" if in_game else "Not in game"
-        in_game_color = "#1b5e20" if in_game else "#8a6d00"
-        self.in_game_label.setStyleSheet(f"color: {in_game_color}; font-weight: 600;")
-        self.in_game_label.setText(in_game_text)
+    def _set_presence(self, in_game, in_party, party_id, role, location, ping_ms=None):
+        set_game_status(self.in_game_label, in_game, ping_ms)
 
         if in_party:
             self.party_label.setText(f"In party: {party_id or '-'}")
@@ -493,7 +501,7 @@ class SessionPage(QWidget):
         self.location_label.setText(location or "-")
         self._set_party_controls_visible(in_party)
 
-    def _set_party_controls_visible(self, visible):
+    def _set_party_controls_visible(self, visible, *, clear_status=True):
         self.is_in_party = visible
         self.target_mode_row_widget.setVisible(visible)
         self.targets_block.setVisible(visible)
@@ -503,7 +511,7 @@ class SessionPage(QWidget):
         self.start_button.setVisible(visible)
         self.stop_button.setVisible(visible)
 
-        if not visible:
+        if not visible and clear_status:
             self.status_label.setText("")
 
         self._sync_control_states()

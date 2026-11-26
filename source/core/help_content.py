@@ -168,6 +168,26 @@ HELP_CONTENT = {
             ),
         ],
     },
+    "finishoff": {
+        "title": "FinishOff",
+        "introduction": "FinishOff schedules one vote near the estimated end of the current game day.",
+        "how_to": [
+            "Open Modes and choose FinishOff during the day.",
+            "Select a target and set the time offset in milliseconds. Negative values aim before the estimated end and positive values aim after it.",
+            "Press Start. The scheduled click time is shown in your local time zone.",
+            "Use Stop or the Emergency key to cancel the scheduled vote.",
+        ],
+        "faq": [
+            (
+                "What does Reset to default do?",
+                "It restores the automatic offset of −2000 ms for a live start or −3000 ms for an estimated start.",
+            ),
+            (
+                "What happens if the day ends early?",
+                "FinishOff checks the current day and the voting form. When it detects the day has ended, it cancels the click.",
+            ),
+        ],
+    },
     "antiafk": {
         "title": "AntiAFK",
         "introduction": (
@@ -229,6 +249,15 @@ HELP_CONTENT = {
                 "What does Reset do?",
                 "Reset clears the message field and the current status text.",
             ),
+        ],
+    },
+    "findfreeze": {
+        "title": "FindFreeze",
+        "introduction": "FindFreeze shows who may have been frozen by the boss using the current party log.",
+        "how_to": [
+            "Open Modes and choose FindFreeze.",
+            "Choose a turn to review it. Enable Автопереход to follow new turns.",
+            "Use the copy button to copy the Russian summary for the selected day.",
         ],
     },
 }

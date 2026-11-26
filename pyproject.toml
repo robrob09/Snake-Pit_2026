@@ -12,6 +12,7 @@ dependencies = [
     "PyQt5==5.15.11",
     "requests==2.33.1",
     "beautifulsoup4==4.14.3",
+    "selectolax==1.0.2",
 ]
 
 [project.scripts]
