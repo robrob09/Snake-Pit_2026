@@ -7,6 +7,7 @@ from pathlib import Path
 ROOT_DIR = Path(__file__).resolve().parents[1]
 SOURCE_DIR = ROOT_DIR / "source"
 RESOURCES_DIR = SOURCE_DIR / "resources"
+APP_ICON = RESOURCES_DIR / "icons" / "icon.ico"
 DIST_DIR = ROOT_DIR / "dist" / "SnakePit"
 APP_DATA_DIR = DIST_DIR / "AppData"
 
@@ -14,6 +15,8 @@ APP_DATA_DIR = DIST_DIR / "AppData"
 def main():
     if not RESOURCES_DIR.is_dir():
         raise FileNotFoundError(f"Resources directory not found: {RESOURCES_DIR}")
+    if not APP_ICON.is_file():
+        raise FileNotFoundError(f"Application icon not found: {APP_ICON}")
 
     add_data_separator = ";" if os.name == "nt" else ":"
 
@@ -25,6 +28,8 @@ def main():
         "--clean",
         "--onefile",
         "--windowed",
+        "--icon",
+        str(APP_ICON),
         "--name",
         "SnakePit",
         "--paths",
@@ -34,7 +39,7 @@ def main():
         "--hidden-import",
         "PyQt5.QtSvg",
         "--workpath",
-        str(ROOT_DIR / "build"),
+        str(ROOT_DIR / "build" / "pyinstaller-work"),
         "--specpath",
         str(ROOT_DIR / "build"),
         "--distpath",

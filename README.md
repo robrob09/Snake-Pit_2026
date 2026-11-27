@@ -10,6 +10,7 @@ SnakePit is a PyQt5 desktop application for Mafia Online helper workflows, inclu
 - AntiFreeze mode
 - FindFreeze mode with live boss status, freeze candidates and turn history
 - Calc mode with live daytime lives and confirmed departures for Twilight Alley
+- English and Russian interface and help
 - local portable AppData storage
 - editable AntiAFK messages
 - portable Windows build support
