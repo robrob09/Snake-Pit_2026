@@ -1,0 +1,276 @@
+from dataclasses import replace
+from datetime import datetime
+import gzip
+from pathlib import Path
+import unittest
+from unittest.mock import Mock, patch
+
+from test_log_integration import game_state
+from PyQt5.QtCore import Qt, QTimer
+from PyQt5.QtTest import QTest
+from PyQt5.QtWidgets import QApplication
+
+from core.calc import CalcParty, calculate_day_lives
+from core.finish_off import LogReceipt
+from core.freeze import build_freeze_timeline
+from core.log_parser import LogPageParser
+from core.workers import LogMonitorWorker
+from ui.main_window import MainWindow
+
+
+CORPUS = Path(__file__).resolve().parents[1] / "AppData" / "parser-corpus"
+
+
+class ArchivedTransitionTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+        cls.app.setQuitOnLastWindowClosed(False)
+
+    def setUp(self):
+        with patch.object(MainWindow, "_ensure_user_json_defaults"), patch.object(MainWindow, "_load_auth"):
+            self.window = MainWindow()
+        self.addCleanup(self.window.client.close)
+        self.addCleanup(self.window.deleteLater)
+        self.addCleanup(self.window.hide)
+        self.window.language.select("en")
+        self.window.setAttribute(Qt.WA_DontShowOnScreen)
+        self.window._set_session_shell(True)
+        self.window.show()
+        self.client = Mock()
+        self.worker = LogMonitorWorker(self.client)
+        self.worker.game_state.connect(self.window.on_game_state)
+        self.worker.log_finalized.connect(self.window.on_log_finalized)
+        self.worker.calc_changed.connect(self.window.on_calc_state)
+        self.logs = {}
+        self.client.fetch_log_state.side_effect = self.read_log
+
+    def load(self, relative):
+        path = CORPUS / relative
+        if not path.is_file():
+            self.skipTest(f"Local corpus file {path.name} is unavailable")
+        return LogPageParser.parse(gzip.decompress(path.read_bytes()))
+
+    def archive(self, game_id):
+        return self.load(Path("html") / str(game_id // 1000) / f"{game_id}.html.gz")
+
+    def prefix(self, archive, turn):
+        opening = next(event for event in archive.events if event.kind == "phase" and event.reason == "day" and event.turn == turn)
+        events = tuple(event for event in archive.events[:opening.index + 1] if not event.night_detail)
+        started = archive.started_at
+        if started is None:
+            beginning = next(event.at for event in archive.events if event.kind == "start")
+            hour = round((archive.ended_at.timestamp() - archive.events[-1].at) / 3600) * 3600
+            started = datetime.fromtimestamp(hour + beginning, archive.ended_at.tzinfo)
+        return replace(archive, state="active", started_at=started, ended_at=None, events=events, picture_players=())
+
+    def read_log(self, game_id):
+        log = self.logs.get(game_id)
+        if log is None:
+            return {"ok": False, "error_kind": "backoff"}
+        timeline = build_freeze_timeline(log)
+        state = {
+            "ok": True, "log": log, "is_over": log.is_over, "freeze": timeline.assessment,
+            "freeze_timeline": timeline, "players": list(log.players),
+        }
+        if log.started_at is not None:
+            beginning = next(event.at for event in log.events if event.kind == "start")
+            sampled_at = round((log.started_at.timestamp() - beginning) / 3600) * 3600 + log.events[-1].at
+            state["receipt"] = LogReceipt(sampled_at, sampled_at, 20)
+        return state
+
+    def poll(self, game_id, now, snapshot=None):
+        if snapshot is not None:
+            self.logs[game_id] = snapshot
+        self.worker._publish(self.worker._party_state(game_state(game_id), now))
+        self.app.processEvents()
+
+    def pick_turn(self, row):
+        self.pick_item(self.window.find_freeze_page.turn_picker, row)
+
+    def pick_item(self, picker, row):
+        picker.showPopup()
+        self.app.processEvents()
+        view = picker.view()
+        index = picker.model().index(row, 0)
+        self.assertTrue(index.isValid())
+        view.scrollTo(index)
+        self.app.processEvents()
+        pos = view.visualRect(index).intersected(view.viewport().rect()).center()
+        self.assertEqual(view.indexAt(pos), index)
+        QTest.mouseClick(view.viewport(), Qt.LeftButton, pos=pos)
+        self.app.processEvents()
+
+    def test_find_freeze_replays_turns_popup_return_and_out_of_order_party_archives(self):
+        a, b = self.archive(4451859), self.archive(4704291)
+        active = self.load("live/4718922-live.html.gz")
+        final = self.load("live/4718922-finished.html.gz")
+        self.window.find_freeze_action.trigger()
+        page = self.window.find_freeze_page
+        picker = page.turn_picker
+        self.assertEqual((page.party_label.text(), picker.currentText()), ("", ""))
+
+        self.poll(a.game_id, 0, self.prefix(a, 4))
+        self.assertEqual(picker.currentText(), "Turn 4")
+        self.pick_turn(1)
+        self.assertEqual(picker.currentText(), "Turns 2–3")
+        self.assertFalse(page.auto_advance.isChecked())
+        card = page._cards[a.players[0]]
+        self.poll(a.game_id, 1, self.prefix(a, 5))
+        self.assertEqual(picker.currentText(), "Turns 2–3")
+        self.assertIs(page._cards[a.players[0]], card)
+        self.pick_turn(picker.count() - 1)
+        self.assertTrue(page.auto_advance.isChecked())
+        self.poll(a.game_id, 2, self.prefix(a, 6))
+        self.assertEqual(picker.currentText(), "Turn 6")
+        self.assertIn("[Seychelles]", page.copy_line.text())
+
+        self.pick_turn(1)
+        picker.showPopup()
+        self.poll(b.game_id, 3)
+        self.assertFalse(picker.popup_open)
+        self.assertEqual(page.boss_status.text(), "Waiting for game log")
+        self.assertEqual((page.party_id, picker.currentText(), page.copy_line.text()), (b.game_id, "", ""))
+        self.assertTrue(page.auto_advance.isChecked())
+        self.poll(b.game_id, 4, self.prefix(b, 14))
+        self.assertEqual(picker.currentText(), "Turn 14")
+        self.pick_turn(next(row for row in range(picker.count()) if picker.itemData(row) == ("auto_night", 13)))
+        self.assertEqual(picker.currentText(), "Turn 13 (automatic night)")
+        self.assertIn("[Off Private]", page.copy_line.text())
+
+        self.poll(active.game_id, 5, active)
+        self.poll("", 6)
+        self.assertEqual((page.party_id, picker.currentText()), (active.game_id, "Turn 3"))
+        self.assertFalse(page.stale_label.isHidden())
+        self.logs.update({a.game_id: a, b.game_id: b, final.game_id: final})
+        for now, finished in enumerate((a, b, final), 7):
+            self.worker._refresh_final(now)
+            self.assertIs(self.worker._finished_log, finished)
+            self.assertEqual((page.party_id, picker.currentText()), (final.game_id, "Turn 3"))
+        self.assertTrue(page.timeline.is_over)
+        self.assertTrue(page.stale_label.isHidden())
+
+    def test_calc_switches_real_rosters_and_drops_previous_party_responses(self):
+        a, b = self.archive(4449136), self.archive(4698887)
+        archived = self.archive(4718887)
+        live_a, live_b = self.prefix(a, 3), self.prefix(b, 4)
+        self.logs.update({a.game_id: live_a, b.game_id: live_b, archived.game_id: archived})
+        parties = tuple(CalcParty(log.game_id, log.started_at, frozenset()) for log in (live_b, live_a))
+        self.client.fetch_current_parties.return_value = {"ok": True, "parties": parties}
+        self.client.fetch_display_name.return_value = {"ok": True, "nickname": ""}
+        self.window.log_worker = self.worker
+        self.poll(a.game_id, 0, live_a)
+        self.window.calc_action.trigger()
+        page = self.window.calc_page
+        picker = page.party_picker
+        self.worker._refresh_calc()
+        self.assertEqual(picker.currentText(), f"№{a.game_id}")
+        first_id, first_view = self.worker._last_calc
+        self.assertEqual(page.model.players, calculate_day_lives(live_a))
+
+        picker.setFocus()
+        QTest.keyClick(picker, Qt.Key_Up)
+        self.assertEqual(picker.currentData(), b.game_id)
+        self.window.on_calc_state(first_id, first_view)
+        self.assertEqual(page.model.players, ())
+        self.worker._refresh_calc()
+        self.assertEqual(page.model.players, calculate_day_lives(live_b))
+
+        page.party_input.setText(archived.game_id)
+        QTest.keyClick(page.party_input, Qt.Key_Return)
+        self.worker._refresh_calc()
+        self.assertEqual((picker.currentData(), page.model.players), (archived.game_id, calculate_day_lives(archived)))
+        self.poll(b.game_id, 1, live_b)
+        self.worker._refresh_calc()
+        self.assertEqual(picker.currentData(), archived.game_id)
+
+        self.window.find_freeze_action.trigger()
+        self.window.calc_action.trigger()
+        self.worker._refresh_calc()
+        self.assertEqual((picker.currentData(), page.model.players), (b.game_id, calculate_day_lives(live_b)))
+
+        self.client.fetch_current_parties.return_value = {"ok": True, "parties": ()}
+        self.poll("", 2)
+        self.worker._refresh_calc()
+        self.assertEqual((picker.currentText(), page.status_label.text(), page.model.players), ("", "", ()))
+
+    def test_calc_choosing_the_current_party_keeps_its_final_while_untouched_auto_moves_on(self):
+        a, b = self.archive(4449136), self.archive(4698887)
+        live_a, live_b = self.prefix(a, 3), self.prefix(b, 4)
+        parties = tuple(CalcParty(log.game_id, log.started_at, frozenset()) for log in (live_b, live_a))
+        self.client.fetch_display_name.return_value = {"ok": True, "nickname": ""}
+        self.window.log_worker = self.worker
+
+        for selection in ("auto", "picker", "input"):
+            with self.subTest(selection=selection):
+                self.client.fetch_current_parties.return_value = {"ok": True, "parties": parties}
+                self.poll(a.game_id, 0, live_a)
+                self.window.calc_action.trigger()
+                page = self.window.calc_page
+                picker = page.party_picker
+                self.worker._refresh_calc()
+                self.assertEqual(picker.currentData(), a.game_id)
+                if selection == "picker":
+                    self.pick_item(picker, picker.currentIndex())
+                elif selection == "input":
+                    page.party_input.setText(a.game_id)
+                    QTest.mouseClick(page.party_submit, Qt.LeftButton)
+                self.assertEqual(self.worker._calc_request[1], "" if selection == "auto" else a.game_id)
+                self.worker._refresh_calc()
+
+                self.poll(b.game_id, 1, live_b)
+                self.logs[a.game_id] = a
+                self.worker._refresh_final(1)
+                self.client.fetch_current_parties.return_value = {"ok": True, "parties": parties[:1]}
+                self.worker._refresh_calc()
+                self.worker._refresh_calc()
+                expected = live_b if selection == "auto" else a
+                self.assertEqual((picker.currentData(), page.model.players), (expected.game_id, calculate_day_lives(expected)))
+                self.window.find_freeze_action.trigger()
+                # Replay the same match from the start in the next Calc session.
+                self.worker = LogMonitorWorker(self.client)
+                self.worker.game_state.connect(self.window.on_game_state)
+                self.worker.calc_changed.connect(self.window.on_calc_state)
+                self.window.log_worker = self.worker
+
+    def test_finish_off_drops_previous_day_and_target_when_party_changes(self):
+        a, b = self.archive(4449136), self.archive(4698887)
+        self.window.finish_off_action.trigger()
+        page = self.window.finish_off_page
+        self.poll(a.game_id, 0, self.prefix(a, 2))
+        self.assertTrue(page.phase_label.text().startswith("Day 2"))
+        page.targets_combo.setCurrentIndex(0)
+        self.assertTrue(page.start_button.isEnabled())
+        page.targets_combo.showPopup()
+
+        self.poll(b.game_id, 1)
+        self.assertIsNone(page.day_timing)
+        self.assertEqual(page.targets_combo.currentIndex(), -1)
+        self.assertFalse(page.targets_combo.view().isVisible())
+        self.assertFalse(page.start_button.isEnabled())
+        self.poll(b.game_id, 2, self.prefix(b, 4))
+        self.assertEqual(page.day_timing.party_id, b.game_id)
+        self.assertTrue(page.phase_label.text().startswith("Day 4"))
+        self.assertEqual(page.targets_combo.currentIndex(), -1)
+        self.poll("", 3)
+        self.assertEqual((page.party_label.text(), page.phase_label.text()), ("", ""))
+
+    def test_rapid_mode_changes_keep_the_event_loop_and_current_page(self):
+        window = self.window
+        ticks = []
+        timer = QTimer(window)
+        timer.setInterval(10)
+        timer.timeout.connect(lambda: ticks.append(timer.isActive()))
+        timer.start()
+        for _ in range(4):
+            for mode in ("finishoff", "findfreeze", "calc"):
+                window._switch_app_mode(mode)
+                self.assertIs(window.stack.currentWidget(), window._page_for_app_mode(mode))
+                self.assertGreaterEqual(window.stack.currentWidget().graphicsEffect().opacity(), 0.8)
+                QTest.qWait(5)
+        QTest.qWait(220)
+        self.assertGreater(len(ticks), 3)
+        self.assertIs(window.stack.currentWidget(), window.calc_page)
+        self.assertIsNone(window._page_fade_animation)
+        for mode in ("finishoff", "findfreeze", "calc"):
+            self.assertIsNone(window._page_for_app_mode(mode).graphicsEffect())

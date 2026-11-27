@@ -183,6 +183,22 @@ class FindFreezePageTests(unittest.TestCase):
         self.assertEqual(widget.copy_line.text(), "Doctor is frozen: [Вера]")
         self.assertEqual(widget._cards["Вера"].property("freezeState"), "confirmed")
 
+    def test_manual_turn_survives_merging_and_splitting_a_range(self):
+        widget = self.widget
+        rows = [*DAY_1, *DAY_2, "Ход № 3.", system("01:30", "Наступил день.")]
+        widget.set_timeline(history(rows))
+        widget.turn_picker.setFocus()
+        QTest.keyClick(widget.turn_picker, Qt.Key_Up)
+        self.assertEqual(widget.turn_picker.currentText(), "Turn 2")
+        self.assertFalse(widget.auto_advance.isChecked())
+
+        merged = [*rows]
+        merged[3] = system("00:15", "Честные продолжают поиск.")
+        widget.set_timeline(history(merged))
+        self.assertEqual(widget.turn_picker.currentText(), "Turns 1–2")
+        widget.set_timeline(history(rows))
+        self.assertEqual(widget.turn_picker.currentText(), "Turn 2")
+
     def test_frozen_day_survives_revised_archive_and_long_roster_scrolls(self):
         widget = self.widget
         nickname = "Очень длинный ник игрока " * 5

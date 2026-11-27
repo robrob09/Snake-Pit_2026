@@ -249,8 +249,37 @@ def _verify_calc(data, log):
     return counts, problems
 
 
+def _verify_turns(log):
+    counts = Counter()
+    problems = []
+    numbered_days = {
+        event.turn for event in log.events
+        if event.turn > 0 and (event.kind == "auto_night" or event.kind == "phase" and event.reason == "day")
+    }
+    for public in (False, True):
+        label = "public" if public else "archive"
+        timeline = build_freeze_timeline(log, public_only=public)
+        covered = set()
+        last = 0
+        for index, turn in enumerate(timeline.turns):
+            counts[f"{label}/{turn.kind}"] += 1
+            if turn.kind == "night_result":
+                if index != len(timeline.turns) - 1 or turn.first < last or turn.last != turn.first:
+                    problems.append(f"{label}: misplaced night result for turn {turn.first}")
+                continue
+            if not last < turn.first <= turn.last:
+                problems.append(f"{label}: out-of-order interval {turn.first}–{turn.last}")
+            last = turn.last
+            covered.update(range(turn.first, turn.last + 1))
+            if turn.last > turn.first:
+                counts[f"{label}/merged"] += 1
+        if missing := numbered_days - covered:
+            problems.append(f"{label}: numbered days without a selectable turn: {sorted(missing)}")
+    return counts, problems
+
+
 def _verify(task):
-    root, row, case, check_calc = task
+    root, row, case, check_calc, check_turns = task
     game_id, day, street, constructor, total_players, result, digest = row
     began = perf_counter()
     try:
@@ -335,6 +364,7 @@ def _verify(task):
         "freeze_disagreements": freeze_disagreements,
         "timing": timing,
         "calc": calc,
+        "turns": _verify_turns(log) if check_turns else (Counter(), []),
         "ms": 1000 * (perf_counter() - began),
     }
 
@@ -361,7 +391,7 @@ def _saved_results(args):
     else:
         wanted = set(map(int, case_map))
     missing = sorted(wanted - {row[0] for row in rows})
-    tasks = ((args.corpus, row, case_map.get(str(row[0]), {}), args.calc) for row in rows)
+    tasks = ((args.corpus, row, case_map.get(str(row[0]), {}), args.calc, args.turns) for row in rows)
     return (status, day_status, missing, tasks, download_errors, index_errors)
 
 
@@ -405,6 +435,8 @@ def check(args):
     freeze_disagreements = []
     calc_counts = Counter()
     calc_problems = []
+    turn_counts = Counter()
+    turn_problems = []
     extra_logs = []
     with ProcessPoolExecutor(max_workers=args.jobs) as pool:
         for result in pool.map(_verify, tasks, chunksize=8):
@@ -440,6 +472,9 @@ def check(args):
             calc_checks, problems = result["calc"]
             calc_counts.update(calc_checks)
             calc_problems.extend((gid, message) for message in problems)
+            turn_checks, problems = result["turns"]
+            turn_counts.update(turn_checks)
+            turn_problems.extend((gid, message) for message in problems)
     for path in args.extra_calc_log:
         try:
             data = path.read_bytes()
@@ -488,6 +523,8 @@ def check(args):
     }
     if args.calc:
         report["calc"] = {"checks": calc_counts, "extra_logs": extra_logs, "disagreements": calc_problems}
+    if args.turns:
+        report["turn_history"] = {"choices": turn_counts, "disagreements": turn_problems}
     dest = args.report or args.corpus / ("calc-verification.json" if args.calc else "verification.json")
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(".tmp")
@@ -497,7 +534,10 @@ def check(args):
     if args.calc:
         print(f"Calc checked {calc_counts['twilight_logs']} Twilight logs ({len(extra_logs)} extra), "
               f"{calc_counts['reputation_jails']} reputation jails, {len(calc_problems)} disagreements.")
-    return int(not timings or bool(failures or missing or freeze_disagreements or calc_problems))
+    if args.turns:
+        choices = sum(count for key, count in turn_counts.items() if not key.endswith("/merged"))
+        print(f"FindFreeze checked {choices} turn choices across archive and public views, {len(turn_problems)} disagreements.")
+    return int(not timings or bool(failures or missing or freeze_disagreements or calc_problems or turn_problems))
 
 
 if __name__ == "__main__":
@@ -509,6 +549,7 @@ if __name__ == "__main__":
     parser.add_argument("--ids", nargs="+", type=int)
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--calc", action="store_true", help="verify Calc lives, roles and statuses against the archive")
+    parser.add_argument("--turns", action="store_true", help="verify FindFreeze's selectable turn history")
     parser.add_argument("--extra-calc-log", action="append", type=Path, default=[], help="also verify a standalone Twilight HTML or HTML.GZ log")
     arguments = parser.parse_args()
     if arguments.extra_calc_log:

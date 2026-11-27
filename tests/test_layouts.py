@@ -9,6 +9,7 @@ from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import QApplication, QPushButton, QScrollArea
 
 from test_calc import catalogue, game, listed
+from app import configure_app_font
 from core.calc import CalcView, calculate_day_lives
 from core.finish_off import DayTracker, LogReceipt
 from core.freeze import build_freeze_timeline
@@ -27,9 +28,7 @@ class WindowLayoutTests(unittest.TestCase):
 
     def setUp(self):
         self.previous_font = self.app.font()
-        font = self.app.font()
-        font.setPointSizeF(round((font.pointSizeF() or 10) * 1.21, 1))
-        self.app.setFont(font)
+        configure_app_font(self.app)
         self.addCleanup(self.app.setFont, self.previous_font)
         with patch.object(MainWindow, "_ensure_user_json_defaults"), patch.object(MainWindow, "_load_auth"):
             self.window = MainWindow()
@@ -86,7 +85,7 @@ class WindowLayoutTests(unittest.TestCase):
                         self.window.session_page.queue_table.set_queue_config(names)
                     if mode == "calc":
                         view = CalcView(catalogue(listed(101, long_name)), log.game_id, calculate_day_lives(log), "ready")
-                        self.window.calc_page.present(view, "")
+                        self.window.calc_page.present(view)
                     if mode == "antiafk":
                         self.window.anti_afk_page.message_table.set_messages(["Длинное сообщение " * 12 for _ in range(15)])
                     self.verify_bounds(self.window, width, height)
@@ -104,7 +103,7 @@ class WindowLayoutTests(unittest.TestCase):
                 window._switch_app_mode(mode)
                 page = window.stack.currentWidget()
                 if mode == "calc":
-                    page.present(CalcView(catalogue(listed(101)), log.game_id, calculate_day_lives(log), "ready"), "")
+                    page.present(CalcView(catalogue(listed(101)), log.game_id, calculate_day_lives(log), "ready"))
                     table = page.table
                 elif mode == "prefire":
                     page.target_mode_combo.setCurrentIndex(2)

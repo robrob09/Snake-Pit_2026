@@ -6,6 +6,7 @@ from PyQt5.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSpinBox
 
 from core.finish_off import LIVE_OFFSET_MS, MAX_OFFSET_MS, MIN_OFFSET_MS
 from core.messages import Message
+from core.refresh import REFRESH_STEP_MS
 
 from .language import MessageLabel
 from .session_page import SessionPage
@@ -21,7 +22,6 @@ class FinishOffPage(SessionPage):
     def _build_ui(self):
         super()._build_ui()
         self.phase_label = MessageLabel(self.language)
-        self.phase_label.set_message("The first game day has not started yet.")
         self.phase_label.setWordWrap(True)
         root = self.form_layout
         root.insertWidget(root.indexOf(self.blocks_grid_widget), self.phase_label)
@@ -31,7 +31,7 @@ class FinishOffPage(SessionPage):
         self.offset_label.setWordWrap(True)
         self.offset_spin = QSpinBox()
         self.offset_spin.setRange(MIN_OFFSET_MS, MAX_OFFSET_MS)
-        self.offset_spin.setSingleStep(1)
+        self.offset_spin.setSingleStep(REFRESH_STEP_MS)
         self.offset_spin.setMinimumWidth(90)
         self.offset_spin.setKeyboardTracking(False)
         self.offset_spin.setValue(LIVE_OFFSET_MS)
@@ -69,7 +69,8 @@ class FinishOffPage(SessionPage):
         self.offset_label.setText(tr("Offset"))
         self.offset_unit.setText(tr("ms"))
         self.offset_spin.setToolTip(tr("Milliseconds before or after the estimated end of the day"))
-        self.reset_offset_button.setText(tr("Auto"))
+        self.reset_offset_button.setText(tr("Reset offset"))
+        self.reset_offset_button.setAccessibleName(tr("Use the automatic offset"))
         self.reset_offset_button.setToolTip(tr("Use the automatic offset"))
         self.timing_warning.setText(tr("The exact end time of this day cannot be calculated."))
         self.schedule_label.setToolTip(tr("Scheduled send time in your local time zone"))
@@ -95,11 +96,15 @@ class FinishOffPage(SessionPage):
         self.actions_block.setVisible(available)
 
     def set_presence_state(self, state):
-        self.day_timing = state.get("day_timing")
+        party_id = state.get("party_id") if state.get("in_party") else ""
+        day = state.get("day_timing")
+        self.day_timing = day if day and day.party_id == party_id else None
         self._stale = state.get("stale", False)
         day = self.day_timing
         phase = day.phase.name if day else "waiting"
-        if self._stale:
+        if not party_id:
+            text = ""
+        elif self._stale or day is None:
             text = "Waiting for a fresh game log."
         elif phase == "day":
             text = Message("Day {number} · {minutes} min", number=day.phase.number, minutes=day.duration_seconds // 60)
@@ -115,6 +120,8 @@ class FinishOffPage(SessionPage):
         self.timing_warning.setVisible(phase == "day" and not day.observed_live)
         self._apply_default_offset()
         super().set_presence_state(state)
+        if not party_id:
+            self.party_label.set_message("")
 
     def set_available_players(self, players):
         super().set_available_players(players)

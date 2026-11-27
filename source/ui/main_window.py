@@ -76,7 +76,6 @@ class MainWindow(QMainWindow):
         self._closing_clients = set()
         self._closing = False
         self._final_client_close_started = False
-        self.last_finished_freeze = None
         self.fast_vote_active = False
         self._finish_off_vote = None
         self.anti_afk_active = False
@@ -359,6 +358,9 @@ class MainWindow(QMainWindow):
             QPushButton#secondaryButton {
                 background: #f4f7fb;
             }
+            QPushButton#calcOpenLog {
+                padding: 2px 8px;
+            }
             QPushButton#dangerButton {
                 background: #e53935;
                 border: 1px solid #b92a28;
@@ -483,6 +485,8 @@ class MainWindow(QMainWindow):
             }
             QTableWidget, QTableView#calcPlayers {
                 border: 1px solid #d3dce8;
+                border-radius: 9px;
+                padding: 2px;
                 gridline-color: #ecf1f7;
                 background: #ffffff;
                 alternate-background-color: #f8fbff;
@@ -648,7 +652,7 @@ class MainWindow(QMainWindow):
             self.find_freeze_page.set_status("")
         elif mode == "calc":
             self.calc_page.set_presence_state(self.last_game_state)
-            self._select_calc_party("")
+            self._request_calc_party("")
 
         self._refresh_emergency_caption()
         self._switch_page(self._page_for_app_mode(mode))
@@ -656,8 +660,10 @@ class MainWindow(QMainWindow):
             self.help_dialog.set_selected_mode(mode)
 
     def _select_calc_party(self, game_id):
-        if self.app_mode != "calc":
-            return
+        if self.app_mode == "calc" and game_id:
+            self._request_calc_party(game_id)
+
+    def _request_calc_party(self, game_id):
         self._calc_manual_id = game_id
         self._calc_generation += 1
         self.calc_page.begin_selection(game_id)
@@ -665,8 +671,12 @@ class MainWindow(QMainWindow):
             self.log_worker.set_calc_request((self._calc_generation, game_id))
 
     def on_calc_state(self, generation, view):
-        if self.app_mode == "calc" and generation == self._calc_generation and not self._pending_auth_message and not self._closing:
-            self.calc_page.present(view, self._calc_manual_id)
+        if (
+            self.app_mode == "calc" and generation == self._calc_generation
+            and not self._pending_auth_message and not self._closing
+            and (not self._calc_manual_id or self._calc_manual_id == view.game_id)
+        ):
+            self.calc_page.present(view)
 
     def _stop_process_for_mode(self, mode, status_text):
         if mode == "calc":
@@ -684,11 +694,16 @@ class MainWindow(QMainWindow):
             return
 
         if mode == "finishoff":
+            self.finish_off_page.targets_combo.hidePopup()
             if self.finish_off_worker is not None and self._finish_off_vote is not None:
                 self.finish_off_worker.stop_voting()
                 self.finish_off_page.set_status(status_text)
             self._finish_off_vote = None
             self.finish_off_page.set_running(False)
+            return
+
+        if mode == "findfreeze":
+            self.find_freeze_page.turn_picker.hidePopup()
             return
 
         if mode == "antiafk":
@@ -892,7 +907,6 @@ class MainWindow(QMainWindow):
         old_client, self.client = self.client, MafiaClient()
         if all(worker.client is not old_client for worker in self._retired_workers):
             self._close_client_async(old_client)
-        self.last_finished_freeze = None
         self._calc_manual_id = ""
         self._calc_generation += 1
         self.calc_page.reset()
@@ -1222,6 +1236,7 @@ class MainWindow(QMainWindow):
         changed_party = previous.get("party_id") != state.get("party_id")
         players = state.get("players", [])
         if changed_party:
+            self.finish_off_page.targets_combo.hidePopup()
             self.finish_off_page.clear_targets()
         if changed_party or players != previous.get("players", []):
             self.finish_off_page.set_available_players(players)
@@ -1239,10 +1254,7 @@ class MainWindow(QMainWindow):
         self.find_freeze_page.set_presence_state(state)
         if self.app_mode == "calc":
             self.calc_page.set_presence_state(state)
-        timeline = state.get("freeze_timeline")
-        if not state.get("party_id"):
-            timeline = self.last_finished_freeze or timeline
-        self.find_freeze_page.set_timeline(timeline, stale=state.get("stale", False))
+        self._sync_freeze_timeline(state)
 
         if self.fast_vote_active and was_in_party and changed_party:
             self._stop_active_process("Party changed. Prefire stopped.", preserve_targets=False)
@@ -1251,11 +1263,22 @@ class MainWindow(QMainWindow):
         if self.anti_freeze_active and was_in_game and (changed_party or not state.get("in_game", False)):
             self._stop_active_process("The game location changed. Messages stopped.", preserve_targets=True)
 
+    def _sync_freeze_timeline(self, state):
+        page = self.find_freeze_page
+        timeline = state.get("freeze_timeline")
+        active_id = state.get("party_id") or ""
+        party_id = active_id or (timeline.game_id if timeline and timeline.is_over else page.party_id)
+        if timeline and timeline.game_id != party_id:
+            timeline = None
+        previous = page.timeline if page.party_id == party_id else None
+        if previous and (timeline is None or previous.is_over and not timeline.is_over):
+            timeline = previous
+        stale = bool(timeline and not timeline.is_over and (state.get("stale") or not active_id))
+        page.set_timeline(timeline, party_id=party_id, stale=stale)
+
     def on_log_finalized(self, log, timeline):
-        if timeline is not None:
-            self.last_finished_freeze = timeline
-            if self.last_game_state.get("party_id") in ("", log.game_id):
-                self.find_freeze_page.set_timeline(timeline)
+        if timeline is not None and log.game_id == timeline.game_id == self.find_freeze_page.party_id:
+            self.find_freeze_page.set_timeline(timeline)
 
     def on_game_over(self):
         self._clear_transient_error(restore_status=False)
@@ -1502,15 +1525,17 @@ class MainWindow(QMainWindow):
         self.anti_freeze_page.set_status("Sending a message…")
 
     def _switch_page(self, page):
+        if self.stack.currentWidget() is page:
+            return
         self.stack.setCurrentWidget(page)
         self._animate_page(page)
 
-    def _animate_page(self, page, start_opacity=0.0):
+    def _animate_page(self, page, start_opacity=0.8):
         self._finish_page_animation()
         effect = QGraphicsOpacityEffect(page)
         page.setGraphicsEffect(effect)
         animation = QPropertyAnimation(effect, b"opacity", self)
-        animation.setDuration(165 if start_opacity else 220)
+        animation.setDuration(160)
         animation.setStartValue(start_opacity)
         animation.setEndValue(1.0)
         animation.setEasingCurve(QEasingCurve.OutCubic)

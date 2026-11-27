@@ -13,7 +13,8 @@ import requests
 from test_log_integration import game_state, response
 from test_log_parser import page, system
 
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import QPoint, Qt
+from PyQt5.QtGui import QWheelEvent
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication
 
@@ -317,7 +318,7 @@ class FinishOffUiTests(unittest.TestCase):
         live = replace(estimated, observed_live=True)
         widget.set_presence_state(with_timing(estimated))
         offset = widget.offset_spin
-        self.assertEqual((offset.minimum(), offset.maximum(), offset.singleStep()), (-5000, 5000, 1))
+        self.assertEqual((offset.minimum(), offset.maximum(), offset.singleStep()), (-5000, 5000, 20))
         self.assertEqual(offset.value(), -3000)
         self.assertFalse(widget.timing_warning.isHidden())
         widget.set_presence_state(with_timing(live))
@@ -330,13 +331,17 @@ class FinishOffUiTests(unittest.TestCase):
         QTest.keyClick(offset.lineEdit(), Qt.Key_Return)
         widget.set_presence_state(with_timing(estimated))
         self.assertEqual(offset.value(), -2000)
-        offset.stepUp()
+        wheel = QWheelEvent(
+            offset.rect().center(), offset.mapToGlobal(offset.rect().center()),
+            QPoint(), QPoint(0, 120), Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False,
+        )
+        QApplication.sendEvent(offset, wheel)
         widget.set_presence_state(with_timing(live))
-        self.assertEqual(offset.value(), -1999)
+        self.assertEqual(offset.value(), -1980)
         widget.set_available_players(["Анна"])
         widget.targets_combo.setCurrentIndex(0)
         widget.start_button.click()
-        self.assertEqual(requests[-1], {"target": "Анна", "offset_ms": -1999})
+        self.assertEqual(requests[-1], {"target": "Анна", "offset_ms": -1980})
         widget.reset_offset_button.click()
         self.assertEqual(offset.value(), -2000)
         widget.set_presence_state(with_timing(estimated))

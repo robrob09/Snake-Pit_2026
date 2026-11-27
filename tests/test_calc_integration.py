@@ -17,7 +17,7 @@ from test_calc import PLAYERS, catalogue, game, hit, jail, listed
 from core.calc import CalcView, calculate_day_lives
 from core.client import MafiaClient
 from core.workers import LogMonitorWorker
-from ui.calc_page import CalcPage
+from ui.calc_page import PLAYER_ROLE, CalcPage
 from ui.language import Language
 from ui.main_window import MainWindow
 
@@ -105,29 +105,54 @@ class CalcUiTests(unittest.TestCase):
         self.app.processEvents()
         self.parties = catalogue(listed(101, "Лера"), listed(102, "Даша", vip=True))
 
-    def present(self, log, *, manual_id="", nickname=""):
-        self.widget.present(CalcView(self.parties, log.game_id, calculate_day_lives(log, nickname), "ready"), manual_id)
+    def present(self, log, *, nickname=""):
+        self.widget.present(CalcView(self.parties, log.game_id, calculate_day_lives(log, nickname), "ready"))
         self.app.processEvents()
 
-    def test_zero_uses_italics_only_and_jail_shows_role(self):
+    def test_zero_and_departure_are_bold_italic_and_jail_shows_role_with_name(self):
         self.present(game(hit("Лера", 20)))
         hp = self.widget.model.index(0, 1)
         self.assertEqual(hp.data(), "0")
         for column in range(self.widget.model.columnCount()):
             index = self.widget.model.index(0, column)
             self.assertTrue(index.data(Qt.FontRole).italic())
-            self.assertFalse(index.data(Qt.FontRole).bold())
+            self.assertTrue(index.data(Qt.FontRole).bold())
             self.assertIsNone(index.data(Qt.BackgroundRole))
-        self.assertEqual(self.widget.model.index(0, 2).data(), "")
+        self.assertEqual(self.widget.model.index(0, 0).data(PLAYER_ROLE), "")
         self.assertIsNone(self.widget.model.index(1, 1).data(Qt.FontRole))
         self.assertTrue(self.widget.table.alternatingRowColors())
-        self.assertAlmostEqual(self.widget.table.font().pointSizeF(), self.app.font().pointSizeF() * 0.9)
+        self.assertAlmostEqual(self.widget.table.font().pointSizeF(), self.app.font().pointSizeF())
+        self.assertLess(hp.data(Qt.FontRole).pointSizeF(), self.widget.table.font().pointSizeF())
         self.present(game(hit("Лера", 20), jail("Лера", "Бандитка")))
         self.assertEqual(hp.data(), "#")
-        self.assertEqual(self.widget.model.index(0, 2).data(), "Мафия")
+        self.assertEqual(self.widget.model.index(0, 0).data(PLAYER_ROLE), "Мафия")
         self.assertIn("Мафия", hp.data(Qt.ToolTipRole))
         self.assertTrue(hp.data(Qt.FontRole).italic())
-        self.assertFalse(hp.data(Qt.FontRole).bold())
+        self.assertTrue(hp.data(Qt.FontRole).bold())
+
+    def test_departures_tint_both_cells_by_revealed_role(self):
+        self.present(game(
+            jail("Лера", "Бандитка"),
+            jail("Даша", "Честная"),
+            jail("Борис", "Маньяк"),
+            jail("Кармелита", "Ниндзя"),
+            "00:59 [ОМОНОВЕЦ] Врач Иван убит мафией.",
+        ))
+        model = self.widget.model
+        expected = (
+            ("Мафия", "#", 355), ("Честный житель", "#", 218), ("Маньяк", "#", 285),
+            ("Ниндзя", "#", 266), ("Врач", "⚰️", 218),
+        )
+        for row, (label, mark, expected_hue) in enumerate(expected):
+            with self.subTest(role=label):
+                player, lives = model.index(row, 0), model.index(row, 1)
+                self.assertEqual((player.data(PLAYER_ROLE), lives.data()), (label, mark))
+                color = player.data(Qt.BackgroundRole).color()
+                self.assertLess(abs(color.hue() - expected_hue), 8)
+                self.assertTrue(0 < color.alpha() < 128)
+                self.assertEqual(lives.data(Qt.BackgroundRole).color(), color)
+        self.assertIsNone(model.index(5, 0).data(Qt.BackgroundRole))
+        self.assertEqual(model.index(4, 0).data(Qt.BackgroundRole), model.index(1, 0).data(Qt.BackgroundRole))
 
     def test_death_and_timeout_show_icon_and_role(self):
         self.present(game(
@@ -139,7 +164,7 @@ class CalcUiTests(unittest.TestCase):
                 index = self.widget.model.index(row, 1)
                 self.assertEqual(index.data(), sign)
                 self.assertIn(hint, index.data(Qt.AccessibleTextRole))
-                self.assertEqual(self.widget.model.index(row, 2).data(), role)
+                self.assertEqual(self.widget.model.index(row, 0).data(PLAYER_ROLE), role)
                 self.assertTrue(self.widget.model.index(row, 0).data(Qt.FontRole).italic())
                 self.assertGreaterEqual(self.widget.table.rowHeight(row), QFontMetrics(index.data(Qt.FontRole)).height())
 
@@ -150,7 +175,7 @@ class CalcUiTests(unittest.TestCase):
         self.widget.resize(490, 250)
         self.app.processEvents()
         table, model = self.widget.table, self.widget.model
-        self.assertEqual(model.columnCount(), 3)
+        self.assertEqual(model.columnCount(), 2)
         self.assertLess(table.columnWidth(1), table.columnWidth(0) // 2)
         self.assertEqual(model.index(21, 0).data(), "Паспорт")
         self.assertIn(long_name, model.index(0, 0).data(Qt.ToolTipRole))
@@ -173,7 +198,7 @@ class CalcUiTests(unittest.TestCase):
         self.assertEqual(table.x(), 18)
 
         name = "Ш" * ((usual_width - 140) // table.fontMetrics().horizontalAdvance("Ш"))
-        self.present(game(jail(PLAYERS[1], "Внебрачная дочь босса"), players=(name, *PLAYERS[1:])))
+        self.present(game(jail(name, "Внебрачная дочь босса"), players=(name, *PLAYERS[1:])))
         self.assertGreater(table.width(), usual_width)
         self.assertLessEqual(table.width(), available)
         self.assertGreaterEqual(table.columnWidth(0), table.sizeHintForColumn(0))
@@ -184,22 +209,63 @@ class CalcUiTests(unittest.TestCase):
         self.present(game())
         self.assertEqual(table.width(), usual_width)
 
-    def test_party_picker_keyboard_selection_emits_id_and_auto(self):
+    def test_party_picker_keyboard_selection_always_emits_an_explicit_id(self):
         self.present(game())
         emitted = []
         self.widget.party_selected.connect(emitted.append)
         picker = self.widget.party_picker
         picker.setFocus()
-        QTest.keyClick(picker, Qt.Key_Down)
         QTest.keyClick(picker, Qt.Key_Up)
-        self.assertEqual(emitted, ["102", ""])
+        QTest.keyClick(picker, Qt.Key_Down)
+        self.assertEqual(emitted, ["102", "101"])
+
+    def test_picker_shows_unique_party_numbers_with_no_time_or_separator(self):
+        picker = self.widget.party_picker
+        emitted = []
+        self.widget.party_selected.connect(emitted.append)
+        self.present(game())
+        self.assertEqual([picker.itemText(row) for row in range(picker.count())], ["№102 ВИП", "№101"])
+        self.assertEqual(picker.currentText(), "№101")
+        self.assertEqual(emitted, [])
+        self.widget.set_presence_state({"in_game": True, "ping_ms": 28})
+        self.assertEqual(self.widget.in_game_label.text(), "В игре  Пинг 28 мс")
+        self.widget.set_presence_state({"in_game": True})
+        self.assertEqual(self.widget.in_game_label.text(), "В игре")
+
+    def test_manual_number_can_be_submitted_with_enter_or_check(self):
+        emitted = []
+        self.widget.party_selected.connect(emitted.append)
+        field, button = self.widget.party_input, self.widget.party_submit
+        for invalid in ("", "0", "000", "abc", "1" * 21):
+            field.setText(invalid)
+            self.assertFalse(button.isEnabled())
+            QTest.keyClick(field, Qt.Key_Return)
+        self.assertEqual(emitted, [])
+
+        field.setText("004718922")
+        self.present(game())
+        self.assertEqual(field.text(), "004718922")
+        self.assertEqual(emitted, [])
+        QTest.keyClick(field, Qt.Key_Return)
+        self.assertEqual((emitted, field.text()), (["4718922"], ""))
+        field.setText("4718923")
+        QTest.mouseClick(button, Qt.LeftButton)
+        self.assertEqual((emitted, field.text()), (["4718922", "4718923"], ""))
+
+    def test_empty_current_party_has_blank_picker_and_table_clears(self):
+        self.present(game())
+        self.widget.present(CalcView((), "", (), "empty"))
+        self.assertEqual(self.widget.party_picker.currentText(), "")
+        self.assertEqual(self.widget.status_label.text(), "")
+        self.assertFalse(self.widget.party_picker.isEnabled())
+        self.assertEqual(self.widget.model.rowCount(), 0)
 
     def test_popup_does_not_change_items_while_open_and_keeps_manual_result_in_list(self):
-        self.present(game(), manual_id="101")
+        self.present(game())
         picker = self.widget.party_picker
         picker.showPopup()
         view = CalcView(catalogue(listed(103)), "101", calculate_day_lives(game(finished=True)), "finished")
-        self.widget.present(view, "101")
+        self.widget.present(view)
         self.assertNotEqual(picker.findData("102"), -1)
         picker.hidePopup()
         self.app.processEvents()
@@ -223,6 +289,7 @@ class CalcUiTests(unittest.TestCase):
         self.assertEqual(manual_request[1], "102")
         view = CalcView(self.parties, "101", calculate_day_lives(game()), "ready")
         window.on_calc_state(old_generation, view)
+        window.on_calc_state(manual_request[0], view)
         self.assertEqual(window.calc_page.model.rowCount(), 0)
         window.language.select("ru")
         self.assertEqual(window.calc_page.party_picker.currentData(), "102")

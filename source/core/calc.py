@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from datetime import datetime
 
-from .log_parser import clean
+from .log_parser import STREETS, clean
 
 
 TWILIGHT = "ul3"
@@ -140,9 +140,9 @@ class CalcMonitor:
         self._nickname = ""
         self._identity_at = 0
         self._selected = ""
-        self._selection_request = None
         self._log = None
         self._log_at = 0
+        self._log_issue = ""
         self._stale = False
         self._last_final = None
         self._rendered_log = None
@@ -166,6 +166,9 @@ class CalcMonitor:
         self._identity_at = now + max(interval, result.get("retry_after", 0))
 
     def _accept_log(self, log):
+        if log.street_code and log.street_code != TWILIGHT and self._log is None:
+            self._log_issue = "wrong_street"
+            return
         if log.street_code != TWILIGHT or (self._log and self._log.complete and not log.complete):
             self._stale = True
             return
@@ -177,6 +180,7 @@ class CalcMonitor:
                 self._ended.add(log.game_id)
                 self._catalogue_at = 0
         self._log = log
+        self._log_issue = ""
         self._stale = False
 
     def _refresh_log(self, now):
@@ -184,9 +188,13 @@ class CalcMonitor:
         result = self.client.fetch_log_state(self._selected)
         if result["ok"] and result["log"].game_id == self._selected:
             self._accept_log(result["log"])
+        elif self._log is None and result.get("http_status") in (404, 410):
+            self._log_issue = "not_found"
         else:
             self._stale = True
-        if self._stale:
+        if self._log_issue:
+            self._log_at = float("inf")
+        elif self._stale:
             self._log_at = now + max(0.5, result.get("retry_after", 0))
         elif self._log.is_over:
             self._log_at = float("inf") if had_result else now + 1
@@ -197,6 +205,9 @@ class CalcMonitor:
         _, manual_id = request
         own_id = presence.get("party_id", "")
         own_log = presence.get("log")
+        if request != self._request and self._log_issue:
+            self._log_issue = ""
+            self._log_at = 0
         if request != self._request or own_id != self._own_party:
             self._request, self._own_party = request, own_id
             self._catalogue_at = self._identity_at = 0
@@ -213,18 +224,17 @@ class CalcMonitor:
             return None
         parties = tuple(party for party in self._catalogue if party.game_id not in self._ended)
         listed = any(party.game_id == own_id for party in parties)
-        own_twilight = own_id if listed or (
-            own_id and own_log is not None and own_log.game_id == own_id and
-            own_log.street_code == TWILIGHT and not own_log.is_over
-        ) else ""
+        if own_log is not None and own_log.game_id == own_id:
+            own_twilight = own_id if own_log.street_code == TWILIGHT and not own_log.is_over else ""
+        else:
+            location = clean(presence.get("location", "")).split(" (")[-1].removesuffix(")").casefold()
+            own_twilight = own_id if listed or STREETS.get(location) == TWILIGHT else ""
         selected = select_calc_party(parties, own_twilight, self._nickname, manual_id)
-        if not selected and request == self._selection_request:
-            selected = self._selected
-        self._selection_request = request
         if selected != self._selected:
             self._selected = selected
             self._log = self._last_final if self._last_final and self._last_final.game_id == selected else None
             self._log_at = 0
+            self._log_issue = ""
             self._stale = False
         if selected and selected == own_id:
             if own_log is not None and own_log.game_id == selected:
@@ -239,7 +249,9 @@ class CalcMonitor:
                 event.kind == "day_hit" and event.target in event.unresolved for event in self._log.events
             )
             self._rendered_log, self._rendered_nickname = self._log, self._nickname
-        if self._stale:
+        if self._log_issue:
+            status = self._log_issue
+        elif self._stale:
             status = "stale" if self._log else "unavailable"
         elif self._log and self._log.is_over:
             status = self._log.state

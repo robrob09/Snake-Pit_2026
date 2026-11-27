@@ -133,7 +133,7 @@ class LanguageAndSettingsTests(unittest.TestCase):
         self.assertIn("Не удалось найти сервер игры.", window.anti_afk_page.status_label.text())
         self.assertEqual(guide.mode_combo.currentData(), "calc")
         self.assertEqual(guide.mode_combo.currentText(), "Калькулятор")
-        self.assertIn("Ноль курсивом", guide.content.text())
+        self.assertIn("Ноль полужирным курсивом", guide.content.text())
         self.assertEqual(editor.close_button.text(), "Закрыть")
         self.assertEqual(editor.error_label.text(), "Введите список по примеру в помощи.")
         self.assertEqual(editor.editor.toPlainText(), "[1]")

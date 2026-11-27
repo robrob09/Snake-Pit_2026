@@ -792,9 +792,9 @@ class LogMonitorWorker(QThread):
         self._day_timing = None
         self._log_failures = 0
         self._next_log_at = 0
-        self._finished_id = ""
+        self._party_finished = False
         self._finished_log = None
-        self._pending_final = None
+        self._pending_finals = {}
         self._calc_request = None
         self._calc_monitor = CalcMonitor(client)
         self._last_calc = None
@@ -832,38 +832,38 @@ class LogMonitorWorker(QThread):
             self.log_finalized.emit(log, log_state.get("freeze_timeline"))
 
     def _refresh_final(self, now):
-        if self._pending_final is None:
+        party = next((party for party, (_, after) in self._pending_finals.items() if now >= after), None)
+        if party is None:
             return
-        party, tries, after = self._pending_final
-        if now < after:
-            return
+        tries, _ = self._pending_finals.pop(party)
         started = time.monotonic()
         log_state = self.client.fetch_log_state(party)
         if self._stopped.is_set():
             return
         if log_state["ok"] and log_state["is_over"]:
+            if party == self._party:
+                self._log = log_state
             self._remember_final(log_state)
-            self._pending_final = None
         elif tries < 5:
             delay = max(min(8, 2 ** tries), log_state.get("retry_after", 0))
             increment = log_state.get("error_kind") != "backoff"
-            self._pending_final = (party, tries + increment, now + (time.monotonic() - started) + delay)
-        else:
-            self._pending_final = None
+            self._pending_finals[party] = tries + increment, now + (time.monotonic() - started) + delay
 
     def _party_state(self, state, now):
         party = state["party_id"]
         if party != self._party:
-            if self._party and self._party != self._finished_id:
-                self._pending_final = (self._party, 0, now)
+            if self._party and not self._party_finished:
+                self._pending_finals.setdefault(self._party, (0, now))
             self._party = party
+            self._party_finished = False
+            self._pending_finals.pop(party, None)
             self._log = None
             self._day_timing = None
             self._day_tracker.mark_gap()
             self._log_failures = 0
             self._next_log_at = 0
         state = dict(state)
-        if party and party != self._finished_id and now >= self._next_log_at:
+        if party and not self._party_finished and now >= self._next_log_at:
             started = time.monotonic()
             log_state = self.client.fetch_log_state(party)
             if log_state["ok"]:
@@ -889,12 +889,12 @@ class LogMonitorWorker(QThread):
             state["players"] = [option["name"] for option in state.get("options", ())]
         if self._log_failures:
             state["stale"] = True
-        if self._log and self._log["is_over"] and party != self._finished_id:
-            self._finished_id = party
+        if self._log and self._log["is_over"] and not self._party_finished:
+            self._party_finished = True
             self._remember_final(self._log)
-            self._pending_final = (party, 0, now + 1)
+            self._pending_finals[party] = 0, now + 1
             self.game_over.emit()
-        if party and party == self._finished_id:
+        if self._party_finished:
             state.update(in_party=False, party_id="", game_id="", role="", options=[], can_vote=False, players=[])
         return state
 
@@ -941,8 +941,9 @@ class LogMonitorWorker(QThread):
                 if self._stopped.is_set():
                     break
                 self._publish(state)
-                self._refresh_final(time.monotonic())
             self._refresh_calc()
+            if state["ok"]:
+                self._refresh_final(time.monotonic())
             period = max(self._interval_ms / 1000, self._backoff(failures) if failures else 0)
             delay = max(0, period - (time.monotonic() - cycle_start), state.get("retry_after", 0))
             self._wake.wait(min(delay, threading.TIMEOUT_MAX))

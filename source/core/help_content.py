@@ -15,7 +15,7 @@ HELP_CONTENT = {
             "During the day, choose a target and press Start. The app schedules one vote "
             "near the end of the day and shows the time on your computer’s clock.\n\n"
             "Set a negative offset to vote earlier or a positive one to vote later. "
-            "Auto restores −2000 ms if the app saw the day start and −3000 ms "
+            "Scroll in 20 ms steps. Reset offset restores −2000 ms if the app saw the day start and −3000 ms "
             "if it had to estimate the start. A manual offset lasts until you leave this mode.\n\n"
             "The app cancels the vote if it can’t confirm that voting is still open. "
             "You can also cancel with Stop or the emergency key."
@@ -33,14 +33,15 @@ HELP_CONTENT = {
             "Reset clears the message."
         ),
         "findfreeze": (
-            "Choose a turn to see who the boss may have frozen. Auto-follow opens the latest turn automatically.\n\n"
+            "Choose a turn to see who the boss may have frozen. Select the latest turn or enable Auto-follow to follow new turns.\n\n"
             "Green marks a confirmed freeze, gray marks a candidate and red marks a candidate who left the party. "
             "Use the copy button to copy the summary for the selected turn."
         ),
         "calc": (
-            "The table shows daytime lives in Twilight Alley. Auto follows your party first. "
-            "Pick a party by number to follow it while this mode is open.\n\n"
-            "An italic zero means the player is awaiting jail. #, 🕒 and ⚰ mark jail, timeout and death. "
+            "The table shows daytime lives in Twilight Alley. Calc follows your party first. "
+            "Choose a party from the list or enter its number and press Enter or ✓ to open its log. "
+            "The chosen party stays open after it ends. Reopen Calc to resume automatic selection.\n\n"
+            "A bold italic zero means the player is awaiting jail. #, 🕒 and ⚰ mark jail, timeout and death. "
             "The role appears when the log reveals it."
         ),
     },
@@ -58,7 +59,7 @@ HELP_CONTENT = {
             "Днём выберите цель и нажмите «Старт». Приложение запланирует один голос ближе к концу дня "
             "и покажет время по часам компьютера.\n\n"
             "Отрицательное смещение сдвигает голос раньше, положительное — позже. "
-            "Кнопка «Авто» вернёт −2000 мс, если приложение увидело начало дня, "
+            "Прокрутка меняет смещение на 20 мс за шаг. Кнопка «Вернуть» установит −2000 мс, если приложение увидело начало дня, "
             "и −3000 мс, если время пришлось оценить по логу. Ручное смещение действует до выхода из режима.\n\n"
             "Если приложение не сможет проверить, что голосование ещё открыто, оно отменит голос. "
             "Отменить голос также можно кнопкой «Стоп» или клавишей остановки."
@@ -76,14 +77,16 @@ HELP_CONTENT = {
         ),
         "findfreeze": (
             "Выберите ход, чтобы посмотреть, кого мог заморозить босс. "
-            "«Автопереход» открывает новый ход сам.\n\n"
+            "Выберите последний ход или включите «Автопереход», чтобы снова следить за новыми ходами.\n\n"
             "Зелёным отмечен подтверждённый мороз, серым — возможный, красным — кандидат, выбывший из партии. "
             "Кнопка копирования сохраняет в буфер сводку по выбранному ходу."
         ),
         "calc": (
             "Таблица показывает дневные жизни игроков Сумеречного переулка. "
-            "«Авто» в первую очередь следит за вашей партией. Выберите номер, чтобы следить за другой партией до выхода из режима.\n\n"
-            "Ноль курсивом означает, что игрок ждёт посадки. # означает посадку, 🕒 — тайм-аут, ⚰ — смерть. "
+            "Калькулятор в первую очередь следит за вашей партией. Выберите партию из списка "
+            "или введите её номер и нажмите Enter или ✓. Выбранная партия остаётся открытой после завершения. "
+            "Чтобы возобновить автоподбор, откройте режим заново.\n\n"
+            "Ноль полужирным курсивом означает, что игрок ждёт посадки. # означает посадку, 🕒 — тайм-аут, ⚰ — смерть. "
             "Роль видна, если она раскрыта в логе."
         ),
     },

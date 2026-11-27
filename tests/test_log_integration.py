@@ -216,6 +216,24 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(completed, [archive])
         self.assertNotIn("log", lobby)
 
+    def test_corrected_final_remains_current_while_presence_still_reports_finished_party(self):
+        client = Mock()
+        rows = [system("59:15", "Игра окончена. Мафия победила.")]
+        previews = [
+            LogPageParser.parse(page(rows, finished=True)),
+            LogPageParser.parse(page(["59:14 [Анна] здесь", *rows], finished=True)),
+        ]
+        client.fetch_log_state.side_effect = [
+            {"ok": True, "is_over": True, "log": log, "freeze": None, "players": list(log.players)} for log in previews
+        ]
+        worker = LogMonitorWorker(client)
+        self.assertIs(worker._party_state(game_state(), 0)["log"], previews[0])
+        worker._refresh_final(1)
+        state = worker._party_state(game_state(), 2)
+        self.assertIs(state["log"], previews[1])
+        self.assertFalse(state["in_party"])
+        self.assertEqual(state["party_id"], "")
+
     def test_window_keeps_a_busy_worker_until_finished(self):
         class BusyWorker(QThread):
             def __init__(self, client):

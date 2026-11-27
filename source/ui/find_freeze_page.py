@@ -18,6 +18,8 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
+from core.messages import Message
+
 from .controls import PopupComboBox
 from .game_status import ROLE_NAMES, set_game_status
 from .language import Language, MessageLabel
@@ -58,6 +60,20 @@ def _turn_title(turn, tr):
     if turn.first != turn.last:
         return tr("Turns {first}–{last}", first=turn.first, last=turn.last)
     return tr("Turn {turn}", turn=turn.first)
+
+
+def _turn_row(turns, key):
+    if key is None:
+        return -1
+    kind, number = key
+    fallback = -1
+    for index, turn in enumerate(turns):
+        if turn.first <= number <= turn.last:
+            if turn.kind == kind:
+                return index
+            if fallback == -1:
+                fallback = index
+    return fallback
 
 
 def _summary(view, players, tr):
@@ -143,7 +159,9 @@ class FindFreezePage(QWidget):
     def __init__(self, copy_icon, language=None):
         super().__init__()
         self.language = language if language is not None else Language()
+        self.party_id = ""
         self.timeline = None
+        self._manual_turn = None
         self._stale = False
         self._cards = {}
         self._columns = 0
@@ -155,8 +173,16 @@ class FindFreezePage(QWidget):
     def _build_ui(self, copy_icon):
         root = QVBoxLayout(self)
         root.setContentsMargins(18, 18, 18, 18)
+        header = QHBoxLayout()
         self.in_game_label = MessageLabel(self.language)
-        root.addWidget(self.in_game_label)
+        self.party_label = MessageLabel(self.language)
+        self.in_game_label.setWordWrap(True)
+        self.party_label.setWordWrap(True)
+        self.party_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        header.addWidget(self.in_game_label)
+        header.addStretch(1)
+        header.addWidget(self.party_label)
+        root.addLayout(header)
         frame = QFrame()
         frame.setObjectName("sessionBlock")
         root.addWidget(frame)
@@ -175,9 +201,10 @@ class FindFreezePage(QWidget):
         controls.addWidget(self.turn_picker, 1)
         controls.addWidget(self.auto_advance)
         layout.addLayout(controls)
+        self.turn_picker.currentIndexChanged.connect(self._remember_manual_turn)
         self.turn_picker.activated[int].connect(self._turn_selected)
         self.turn_picker.popup_closed.connect(lambda: QTimer.singleShot(0, self._follow_latest))
-        self.auto_advance.toggled.connect(self._follow_latest)
+        self.auto_advance.toggled.connect(self._toggle_auto_advance)
 
         status_row = QHBoxLayout()
         self.boss_status = QLabel()
@@ -222,8 +249,8 @@ class FindFreezePage(QWidget):
         layout.addLayout(footer)
 
         self.setStyleSheet("""
-            QLabel#freezeBossStatus { font-size: 17px; color: #243447; }
-            QLabel#freezeStale { font-size: 14px; color: #825619; }
+            QLabel#freezeBossStatus { color: #243447; }
+            QLabel#freezeStale { color: #825619; }
             QLabel#freezeError { color: #9f2626; }
             QScrollArea, QWidget#freezeCards { background: transparent; }
             QLabel#freezePlayer {
@@ -263,14 +290,20 @@ class FindFreezePage(QWidget):
     def set_presence_state(self, state):
         set_game_status(self.in_game_label, state.get("in_game", False), state.get("ping_ms"))
 
-    def set_timeline(self, timeline, *, stale=False):
-        if timeline is self.timeline and stale == self._stale:
+    def set_timeline(self, timeline, *, party_id=None, stale=False):
+        if party_id is None:
+            party_id = timeline.game_id if timeline else ""
+        same_game = party_id == self.party_id
+        if same_game and timeline is self.timeline and stale == self._stale:
             return
-        previous = self.timeline
-        same_game = previous and timeline and previous.game_id == timeline.game_id
         if not same_game:
             self.turn_picker.hidePopup()
             self.scroll.verticalScrollBar().setValue(0)
+            with QSignalBlocker(self.auto_advance):
+                self.auto_advance.setChecked(True)
+            self._manual_turn = None
+            self.party_id = party_id
+            self.party_label.set_message(Message("Party №{party}", party=party_id) if party_id else "")
         self.timeline = timeline
         self._stale = stale
         self._update_turns(same_game)
@@ -286,7 +319,7 @@ class FindFreezePage(QWidget):
 
     def _update_turns(self, same_game):
         picker = self.turn_picker
-        selected = picker.currentData() if same_game else None
+        selected = (self._manual_turn or picker.currentData()) if same_game else None
         view = picker.view()
         focused = view.currentIndex().data(Qt.UserRole) if picker.popup_open else None
         scroll = view.verticalScrollBar()
@@ -307,29 +340,37 @@ class FindFreezePage(QWidget):
                     picker.setItemText(row, title)
             while picker.count() > len(turns):
                 picker.removeItem(picker.count() - 1)
-            row = picker.findData(selected) if selected is not None else -1
-            if row == -1 and selected is not None:
-                kind, number = selected
-                row = next((idx for idx, turn in enumerate(turns) if turn.kind == kind and turn.first <= number <= turn.last), -1)
+            row = _turn_row(turns, selected)
             if row == -1 or self.auto_advance.isChecked() and not picker.popup_open:
                 row = len(turns) - 1
             if picker.currentIndex() != row:
                 picker.setCurrentIndex(row)
             picker.setEnabled(bool(turns))
         if picker.popup_open:
-            focused_row = picker.findData(focused)
+            focused_row = _turn_row(turns, focused)
             if focused_row >= 0:
                 view.setCurrentIndex(picker.model().index(focused_row, 0))
             scroll.setValue(offset)
 
     def _turn_selected(self, row):
-        if row < self.turn_picker.count() - 1:
-            self.auto_advance.setChecked(False)
+        latest = row == self.turn_picker.count() - 1
+        with QSignalBlocker(self.auto_advance):
+            self.auto_advance.setChecked(latest)
+        self._manual_turn = None if latest else self.turn_picker.itemData(row)
         self._render()
 
+    def _remember_manual_turn(self):
+        if not self.auto_advance.isChecked():
+            self._manual_turn = self.turn_picker.currentData()
+
+    def _toggle_auto_advance(self, checked):
+        self._manual_turn = None if checked else self.turn_picker.currentData()
+        self._follow_latest()
+
     def _follow_latest(self):
-        if self.auto_advance.isChecked() and not self.turn_picker.popup_open:
-            self.turn_picker.setCurrentIndex(self.turn_picker.count() - 1)
+        if not self.turn_picker.popup_open:
+            if self.auto_advance.isChecked():
+                self.turn_picker.setCurrentIndex(self.turn_picker.count() - 1)
             self._render()
 
     def reset_selection_to_default(self):
@@ -337,24 +378,27 @@ class FindFreezePage(QWidget):
         self.scroll.verticalScrollBar().setValue(0)
         with QSignalBlocker(self.auto_advance):
             self.auto_advance.setChecked(True)
+        self._manual_turn = None
         self._follow_latest()
 
     def _render(self):
-        self.stale_label.setVisible(self._stale)
+        self.stale_label.setVisible(self._stale and self.timeline is not None)
         if self.timeline is None:
-            status, summary, results = "Waiting for game log", "", {}
+            status = "Waiting for game log" if self.party_id else ""
+            summary, results = "", {}
             bold = False
         else:
             row = self.turn_picker.currentIndex()
             turns = self.timeline.turns
             view = turns[row].view if 0 <= row < len(turns) else self.timeline.current
-            bold = bool(self.timeline.night_status and (not turns or row == len(turns) - 1))
+            bold = bool(self.timeline.night_status and self.auto_advance.isChecked() and row == len(turns) - 1)
             status = BOSS_LABELS[self.timeline.night_status if bold else view.status]
             summary, results = _summary(view, self.timeline.players, self.language.text)
         self.boss_status.setText(self.language.text(status))
-        font = self.boss_status.font()
-        font.setBold(bold)
-        self.boss_status.setFont(font)
+        if self.boss_status.font().bold() != bold:
+            font = self.boss_status.font()
+            font.setBold(bold)
+            self.boss_status.setFont(font)
         if self.copy_line.text() != summary:
             self.copy_line.setText(summary)
             self.copy_line.setCursorPosition(0)

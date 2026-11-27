@@ -306,19 +306,46 @@ class CalcMonitorTests(unittest.TestCase):
         self.poll(2, manual=(1, "102"))
         self.assertEqual(self.client.fetch_log_state.call_count, 2)
 
+    def test_manual_missing_log_stays_selected_and_can_be_submitted_again(self):
+        self.client.fetch_log_state.side_effect = [{"ok": False, "http_status": 404}, {"ok": True, "log": game(game_id="103", finished=True)}]
+        view = self.poll(0, manual=(1, "103"))
+        self.assertEqual((view.game_id, view.status, view.players), ("103", "not_found", ()))
+        self.assertEqual(self.poll(5, manual=(1, "103"), presence={"party_id": "102"}).status, "not_found")
+        self.client.fetch_log_state.assert_called_once_with("103")
+        retried = self.poll(5.2, manual=(2, "103"))
+        self.assertEqual((retried.game_id, retried.status), ("103", "finished"))
+
+    def test_wrong_street_reports_the_selected_party_without_loading_a_different_log(self):
+        log = game(game_id="103", street="Улица Правосудия", finished=True)
+        self.client.fetch_log_state.side_effect = None
+        self.client.fetch_log_state.return_value = {"ok": True, "log": log}
+        for seconds in (0, 1, 2):
+            view = self.poll(seconds, manual=(1, "103"))
+            self.assertEqual((view.game_id, view.status, view.players), ("103", "wrong_street", ()))
+        self.client.fetch_log_state.assert_called_once_with("103")
+
     def test_auto_moves_off_finished_game_and_keeps_manual_result(self):
         self.client.fetch_log_state.side_effect = lambda gid: {"ok": True, "log": game(game_id=gid, finished=(gid == "101"))}
         self.assertEqual(self.poll(0).status, "finished")
         self.assertEqual(self.poll(0.2).game_id, "102")
         self.assertEqual(self.poll(0.4, manual=(2, "101")).status, "finished")
 
-    def test_empty_catalogue_waits_on_entry_then_keeps_latest_result(self):
+    def test_empty_catalogue_after_finish_clears_current_party_but_preserves_manual_result(self):
         self.client.fetch_current_parties.return_value = {"ok": True, "parties": ()}
         self.assertEqual(self.poll(0).status, "empty")
         final = game(finished=True)
         self.poll(0.2, presence={"party_id": "101", "log": game()})
         view = self.poll(0.4, final=final)
-        self.assertEqual((view.game_id, view.status), ("101", "finished"))
+        self.assertEqual((view.game_id, view.status, view.players), ("", "empty", ()))
+        manual = self.poll(0.5, manual=(2, "101"))
+        self.assertEqual((manual.game_id, manual.status), ("101", "finished"))
+
+    def test_current_twilight_party_wins_even_before_log_and_catalogue_include_it(self):
+        presence = {"party_id": "103", "location": "Игровая площадь (Сумеречный переулок)"}
+        view = self.poll(0, presence=presence)
+        self.assertEqual((view.game_id, view.status, view.players), ("103", "loading", ()))
+        live = self.poll(0.2, presence=dict(presence, log=game(game_id="103")))
+        self.assertEqual((live.game_id, live.status), ("103", "ready"))
 
     def test_reentering_in_auto_cannot_restore_previous_manual_party(self):
         self.assertEqual(self.poll(0, manual=(1, "102")).game_id, "102")
