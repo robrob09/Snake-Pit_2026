@@ -1,6 +1,7 @@
 from collections import Counter
 from dataclasses import dataclass, field, replace
 
+from .calc import TWILIGHT, starting_day_hp
 from .log_parser import DEFAULT_TURN_SECONDS, LogEvent
 
 
@@ -8,6 +9,10 @@ YAKUZA_ROLES = {"ninja", "samurai"}
 NIGHT_ROLES = {"doctor", "maniac", "hooligan", "lawyer", "sheriff", "guard"}
 PRESENCE_ACTIONS = {"chat", "vote", "day_hit", "attack", "night_hit", "check", "heal", "guard", "lawyer", "hooligan"}
 REMOVALS = {"death", "jail", "automatic_jail", "timeout", "exit"}
+BOSS_TIMEOUT_START = 57
+BOSS_TIMEOUT_END = 60
+DAY_TIMEOUT_MARGIN = 2
+DAY_CLOSURE_GRACE = 5
 
 
 @dataclass(frozen=True)
@@ -40,6 +45,7 @@ class FreezeView:
     status: str
     assessment: FreezeAssessment = EMPTY_ASSESSMENT
     at_boss_death: bool = False
+    released_on_departure: bool = False
 
 
 @dataclass(frozen=True)
@@ -63,6 +69,7 @@ class FreezeTimeline:
     night_status: str
     assessment: FreezeAssessment
     is_over: bool
+    upcoming: FreezeTurn | None = None
 
 
 @dataclass
@@ -72,19 +79,29 @@ class _VoteDay:
     close_at: int | None = None
     close_seen: bool = False
     ambiguous: bool = False
-    votes: dict[str, str] = field(default_factory=dict)
+    actions: dict[str, LogEvent] = field(default_factory=dict)
 
-    def could_close(self, frozen):
-        if frozen in self.votes:
-            return False
-        remaining = self.players - self.votes.keys() - {frozen}
+    def closing_hypotheses(self, window, actions, *, twilight):
+        remaining = self.players - actions.keys()
+        if twilight and len(remaining) != 1:
+            return set()
+        counts = Counter(event.target for event in actions.values())
+        if self.could_close(counts, remaining, twilight=twilight):
+            return set()
+        return {
+            name for name in remaining & window.eligible
+            if self.could_close(counts, remaining - {name}, twilight=twilight)
+        }
+
+    def could_close(self, counts, remaining, *, twilight):
         if not remaining:
             return True
-        counts = Counter(self.votes.values())
         leaders = counts.most_common(2)
         if not leaders:
             return False
         leader, votes = leaders[0]
+        if twilight:
+            return 2 * votes > sum(counts.values()) + len(remaining)
         if len(leaders) > 1 and leaders[1][1] == votes:
             return False
         # Give each challenger every remaining vote they could legally receive.
@@ -100,7 +117,7 @@ class _FreezeWindow:
     no_child_target: bool
     ended: bool = False
     evidence_after: int | None = None
-    early: bool = False
+    elapsed: int | None = None
     interrupted: bool = False
     unreliable: bool = False
     failed: bool = False
@@ -111,9 +128,14 @@ class _FreezeWindow:
     eliminated: dict[str, LogEvent] = field(default_factory=dict)
     missing_roles: set[str] = field(default_factory=set)
     vote_targets: set[str] | None = None
+    vote_excluded: set[str] = field(default_factory=set)
     role_changes: set[str] = field(default_factory=set)
     yakuza_seen: bool = False
     main_seen: bool = False
+
+    @property
+    def early(self):
+        return self.elapsed is not None and 0 <= self.elapsed < BOSS_TIMEOUT_START
 
     def candidates(self, before=None):
         possible = self.eligible.copy()
@@ -141,9 +163,12 @@ class FreezeTracker:
         self.reliable = log.complete
         self.standard_boss = not log.constructor and log.street_code in {"ul1", "ul2", "ul3", "ul4", "ul5"}
         self.plurality = log.street_code in {"ul1", "ul2", "ul4", "ul5"}
+        self.twilight = log.street_code == TWILIGHT
+        hp = starting_day_hp(log) if self.twilight else None
+        self.day_hp = dict.fromkeys(log.players, hp) if hp is not None else None
         # A Twilight doctor can disappear from the night announcement while
         # still listed as alive and with a different player frozen.
-        self.announced_night_roles = NIGHT_ROLES - {"doctor"} if log.street_code == "ul3" else NIGHT_ROLES
+        self.announced_night_roles = NIGHT_ROLES - {"doctor"} if self.twilight else NIGHT_ROLES
         self.disordered = {index for index, reason in log.diagnostics if reason == "timestamp_out_of_order"}
         self.role_counts = _standard_roles(log)
         self.counts_reliable = self.role_counts is not None
@@ -210,9 +235,8 @@ class FreezeTracker:
         window.interrupted |= interrupted
         if not window.targets:
             window.evidence_after = event.at if event.clock else None
-        if window.opening.at is not None and event.at is not None and event.clock:
-            elapsed = event.at - window.opening.at
-            window.early = not (window.interrupted or window.unreliable) and 0 <= elapsed < 58
+        if window.opening.clock and event.clock and not (window.interrupted or window.unreliable):
+            window.elapsed = event.at - window.opening.at
 
     def _record_freeze(self, event):
         if self.window is None or self.window.ended:
@@ -230,33 +254,64 @@ class FreezeTracker:
     def _finish_day(self, event):
         day, self.day = self.day, None
         window = self.window
-        if not (day and window and window.ended and window.boss_count == 1 and self.reliable and self.plurality):
+        if not (
+            day and window and window.ended and not window.released and window.boss_count == 1
+            and self.reliable and (self.plurality or self.twilight)
+        ):
             return
-        if day.ambiguous or not day.votes or day.opened_at is None or day.close_at is None or window.interrupted:
+        if day.ambiguous or not day.actions or day.opened_at is None or day.close_at is None:
             return
-        if not event.clock or event.at is None or event.at <= day.close_at or not 0 <= day.close_at - day.opened_at < self.duration - 5:
+        if not event.clock or event.at <= day.close_at or event.index in self.disordered:
             return
-        if event.kind in {"day_omon", "auto_omon", "automatic_jail", "auto_night", "end", "acquittal"} or day.could_close(None):
+        if window.interrupted or event.kind in {"day_omon", "auto_omon", "automatic_jail", "auto_night", "end", "acquittal"}:
             return
-        remaining = {name for name in window.eligible & day.players if day.could_close(name)}
-        window.vote_targets = remaining if window.vote_targets is None else window.vote_targets & remaining
+        if self.twilight and (self.day_hp is None or any(self.day_hp[name] == 0 for name in day.players)):
+            return
+        timeout_at = day.opened_at + self.duration - DAY_TIMEOUT_MARGIN
+        if day.opened_at <= day.close_at < timeout_at:
+            last_action = max(action.at for action in day.actions.values())
+            if self.twilight and day.close_at - last_action > DAY_TIMEOUT_MARGIN:
+                return
+            targets = day.closing_hypotheses(window, day.actions, twilight=self.twilight)
+            if targets:
+                window.vote_targets = targets if window.vote_targets is None else window.vote_targets & targets
+        elif timeout_at <= day.close_at <= day.opened_at + self.duration + DAY_TIMEOUT_MARGIN:
+            cutoff = timeout_at - DAY_CLOSURE_GRACE
+            earlier = {name: action for name, action in day.actions.items() if action.at <= cutoff}
+            # A full timeout contradicts a freeze only when every other player
+            # had already acted. A projected majority can still run to time.
+            if earlier and len(day.players - earlier.keys()) == 1:
+                window.vote_excluded.update(day.closing_hypotheses(window, earlier, twilight=self.twilight))
 
     def _observe_votes(self, event):
+        if self.day_hp is not None and event.kind == "day_hit":
+            if event.unresolved or event.target not in self.day_hp or event.value is None:
+                self.day_hp = None
+            elif event.target in self.alive:
+                self.day_hp[event.target] = max(0, self.day_hp[event.target] - abs(event.value))
         day = self.day
         if day is None:
             return
+        if event.index in self.disordered:
+            day.ambiguous = True
         if event.kind == "close" and not day.close_seen:
             day.close_seen = True
             day.close_at = event.at
         elif event.kind in {"vote", "day_hit"}:
-            if event.unresolved or event.actor not in day.players or event.target not in day.players:
+            expected = "day_hit" if self.twilight else "vote"
+            if (
+                event.kind != expected or event.unresolved or event.actor == event.target or not event.clock
+                or event.actor not in day.players or event.target not in day.players
+            ):
                 day.ambiguous = True
-            elif event.kind == "vote":
-                previous = day.votes.setdefault(event.actor, event.target)
-                day.ambiguous |= previous != event.target or (
-                    day.close_at is not None and event.at is not None and event.at > day.close_at
+            else:
+                previous = day.actions.setdefault(event.actor, event)
+                day.ambiguous |= (previous.target, previous.at) != (event.target, event.at) or (
+                    day.close_at is not None and event.at > day.close_at
                 )
-        elif event.kind in {"timeout", "exit", "death", "unknown_system", "unknown_row"}:
+        elif event.kind in REMOVALS and event.effective and (event.unresolved or event.target in day.players):
+            day.ambiguous = True
+        elif event.kind in {"thaw", "unknown_system", "unknown_row"}:
             day.ambiguous = True
 
     def _infer_roles(self, event):
@@ -317,7 +372,8 @@ class FreezeTracker:
         if event.kind == "jail" and event.reason != "reputation" and event.at is not None and event.at == self.day_omon_at:
             return
         at_night_death = event.kind == "death" and self.entered_night
-        self.departure = FreezeView(self.departed, self.assessment(before=event.at), at_night_death)
+        assessment = self.assessment(before=event.at)
+        self.departure = FreezeView(self.departed, assessment, at_night_death, assessment.has_freeze)
         self.window = None
 
     def consume(self, event):
@@ -338,6 +394,8 @@ class FreezeTracker:
             self.duration = event.value
 
         if kind == "phase" and event.reason == "day":
+            if self.window is not None and not self.window.ended:
+                self._close_boss(event, interrupted=True)
             self.had_day = True
             self.day = _VoteDay(event.at, self.alive.copy())
         elif kind == "phase" and event.reason != "prepare" or kind == "auto_night":
@@ -371,10 +429,13 @@ class FreezeTracker:
             window.targets = {boss: name for boss, name in window.targets.items() if name != event.target}
             window.missing_roles.clear()
             window.vote_targets = None
+            window.vote_excluded.clear()
         elif kind in {"jail", "automatic_jail", "no_jail", "day_omon", "auto_omon", "end", "acquittal"}:
             self._finish_day(event)
             if kind == "day_omon":
                 self.day_omon_at = event.at
+            if kind == "end" and self.window is not None and not self.window.ended:
+                self._close_boss(event, interrupted=True)
         elif event.phase == "day":
             self.had_day = True
 
@@ -421,6 +482,7 @@ class FreezeTracker:
         role = ""
         conflict = len(window.missing_roles) > 1
         if trustworthy and not conflict and not confirmed and window.boss_count == 1:
+            remaining = candidates - window.vote_excluded
             if window.missing_roles:
                 role = next(iter(window.missing_roles))
                 known = {name for name, value in window.roles.items() if value == role} & window.eligible
@@ -432,7 +494,7 @@ class FreezeTracker:
                 proof = candidates
                 reason = "early boss closure"
             if proof is not None:
-                feasible = proof & candidates
+                feasible = proof & remaining
                 if feasible:
                     if len(feasible) == 1 and not window.unresolved_target:
                         name = next(iter(feasible))
@@ -440,6 +502,8 @@ class FreezeTracker:
                         return confirmed, set(), role or window.roles.get(name, ""), False, False
                     return confirmed, feasible, role, False, False
                 conflict = True
+            else:
+                candidates = remaining
         no_freeze = trustworthy and not (confirmed or candidates or conflict or window.unresolved_target or self.departed)
         return confirmed, candidates, "", not confirmed, no_freeze
 
@@ -468,14 +532,21 @@ class FreezeTracker:
         window = self.window
         if self.departed:
             status = self.departed
-        elif assessment.has_freeze:
-            status = "acted"
-        elif window and not window.ended:
-            status = "boss_turn"
         elif window and window.released:
             status = "released"
+        elif window and not window.ended:
+            status = "boss_turn"
+        elif window and window.failed and assessment.no_freeze:
+            status = "failed"
+        elif assessment.has_freeze:
+            status = "acted"
         elif window and not assessment.no_freeze:
-            status = "acted" if window.early else "uncertain"
+            if self.reliable and not (window.unreliable or window.interrupted or window.unresolved_target):
+                if window.early:
+                    return FreezeView("acted", assessment)
+                if window.elapsed is not None and BOSS_TIMEOUT_START <= window.elapsed <= BOSS_TIMEOUT_END:
+                    return FreezeView("uncertain", assessment)
+            status = "incomplete"
         elif not self.reliable:
             status = "incomplete"
         else:
@@ -501,12 +572,11 @@ class _FreezeHistory:
     def _entry(self, current):
         if self.continued and self.turns and self.turns[-1].kind == "day" and self.turns[-1].last + 1 == self.number:
             return replace(self.turns[-1], last=self.number, view=current), True
-        return FreezeTurn(self.number, self.number, self.kind, current), False
+        return FreezeTurn(self.number, self.number, self.kind or "day", current), False
 
     def consume(self, event, tracker):
         if event.kind == "turn":
             if self.number:
-                self.kind = self.kind or "day"
                 entry, merged = self._entry(self._current(tracker))
                 if merged:
                     self.turns[-1] = entry
@@ -533,8 +603,7 @@ class _FreezeHistory:
         if tracker.departure is not None:
             if tracker.entered_night:
                 self.night_release = True
-                if tracker.departure.at_boss_death:
-                    self.night_departure = tracker.departure
+                self.night_departure = tracker.departure
             else:
                 self.day_departure = tracker.departure
         if event.kind == "freeze" or event.kind == "phase" and "boss" in event.roles:
@@ -544,16 +613,22 @@ class _FreezeHistory:
         live = tracker.view()
         current = self._current(tracker) if self.number else live
         turns = tuple(self.turns)
-        if self.number and self.kind:
+        if self.number:
             entry, merged = self._entry(current)
             turns = (*(turns[:-1] if merged else turns), entry)
         night_status = ""
+        upcoming = None
         if self.night_boss or self.night_release:
-            night_status = "new_freeze" if live.status == "acted" and live.assessment.has_freeze else live.status
-        if log.is_over and self.night_departure is not None:
-            turns = (*turns, FreezeTurn(self.number, self.number, "night_result", self.night_departure))
-            night_status = ""
-        return FreezeTimeline(log.game_id, log.players, turns, current, night_status if not log.is_over else "", live.assessment, log.is_over)
+            next_view = self.night_departure or live
+            night_status = "new_freeze" if next_view.status == "acted" and next_view.assessment.has_freeze else next_view.status
+            if night_status != "boss_turn" and self.number:
+                if log.is_over:
+                    turns = (*turns, FreezeTurn(self.number, self.number, "night_result", next_view))
+                else:
+                    upcoming = FreezeTurn(self.number + 1, self.number + 1, "day", next_view)
+        return FreezeTimeline(
+            log.game_id, log.players, turns, current, night_status if not log.is_over else "", live.assessment, log.is_over, upcoming,
+        )
 
 
 def analyze_freeze(log, end=None, *, public_only=False):

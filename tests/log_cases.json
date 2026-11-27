@@ -1,8 +1,23 @@
 {
+  "4449129": {
+    "find_freeze": [
+      {"turn": 2, "public_only": true, "confirmed": ["Off Private"], "absence_possible": false}
+    ]
+  },
   "4449136": {
     "find_freeze": [
       {"turn": 2, "public_only": true, "role": "", "confirmed": [], "possible": ["Кешью", "Идеал"]},
       {"turn": 2, "confirmed": ["Идеал"]}
+    ]
+  },
+  "4450238": {
+    "find_freeze": [
+      {"turn": 2, "public_only": true, "status": "idle", "confirmed": []}
+    ]
+  },
+  "4450328": {
+    "find_freeze": [
+      {"turn": 11, "public_only": true, "possible": ["Palermo"], "eliminated": ["Ninjutsu"], "confirmed_eliminated": []}
     ]
   },
   "4451859": {
@@ -14,6 +29,12 @@
       {"turn": 4, "public_only": true, "role": ""},
       {"turn": 5, "public_only": true, "role": "ninja", "confirmed": ["Seychelles"]},
       {"turn": 6, "public_only": true, "role": "ninja", "confirmed": ["Seychelles"]}
+    ]
+  },
+  "4458195": {
+    "find_freeze": [
+      {"turn": 3, "public_only": true, "possible": [], "eliminated": ["без шансов"]},
+      {"turn": 3, "confirmed_eliminated": ["без шансов"]}
     ]
   },
   "4459423": {
@@ -45,6 +66,20 @@
     ],
     "find_freeze": [
       {"turn": 3, "confirmed": ["ЛораПалмер"]}
+    ]
+  },
+  "4564156": {
+    "freezes": [
+      {"after": {"kind": "timeout", "target": "Mercury", "clock": "23:02"}, "confirmed": [], "eliminated": []}
+    ],
+    "find_freeze": [
+      {"turn": 5, "status": "jailed", "confirmed": ["Mercury"], "confirmed_eliminated": []}
+    ]
+  },
+  "4583123": {
+    "find_freeze": [
+      {"turn": 7, "public_only": true, "confirmed": [], "possible": ["Endless"], "eliminated": ["Оближи"]},
+      {"turn": 7, "confirmed_eliminated": ["Оближи"]}
     ]
   },
   "4580343": {

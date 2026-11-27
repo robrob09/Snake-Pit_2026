@@ -575,7 +575,13 @@ class LogPageParser:
                 target = data["target"]
                 data["effective"] = target not in eliminated
                 eliminated.add(target)
-            night_detail = kind in {"check", "freeze", "freeze_failed", "attack", "night_hit", "heal", "guard", "hooligan", "lawyer"}
+            night_detail = kind in {"check", "freeze", "attack", "night_hit", "heal", "guard", "hooligan", "lawyer"}
+            if kind == "freeze_failed":
+                # The bot can also announce the refusal without a hidden move span.
+                night_detail = any(
+                    _class(node, "move") or node.css_first(".move") is not None
+                    for node in nodes if not node.tag.startswith("-")
+                )
             data.pop("kind")
             event = LogEvent(index, kind, text, at, clock if match else "", unresolved=tuple(unresolved), night_detail=night_detail, **data)
             events.append(phases.consume(event))

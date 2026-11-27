@@ -33,9 +33,10 @@ HELP_CONTENT = {
             "Reset clears the message."
         ),
         "findfreeze": (
-            "Choose a turn to see who the boss may have frozen. Select the latest turn or enable Auto-follow to follow new turns.\n\n"
-            "Green marks a confirmed freeze, gray marks a candidate and red marks a candidate who left the party. "
-            "Use the copy button to copy the summary for the selected turn."
+            "Choose a turn to see who the boss may have frozen. The upcoming turn appears as soon as the boss phase ends. "
+            "Auto-follow opens it when it starts. Choosing a different turn pauses Auto-follow until you reopen FindFreeze.\n\n"
+            "Players disappear from the list as their activity rules them out. Green marks a single confirmed freeze. "
+            "Hover over the summary to scroll through long text. The copy button copies the full summary."
         ),
         "calc": (
             "The table shows daytime lives in Twilight Alley. Calc follows your party first. "
@@ -76,10 +77,10 @@ HELP_CONTENT = {
             "Кнопка «Стоп» и клавиша остановки сохраняют введённый текст. «Сбросить» очищает поле."
         ),
         "findfreeze": (
-            "Выберите ход, чтобы посмотреть, кого мог заморозить босс. "
-            "Выберите последний ход или включите «Автопереход», чтобы снова следить за новыми ходами.\n\n"
-            "Зелёным отмечен подтверждённый мороз, серым — возможный, красным — кандидат, выбывший из партии. "
-            "Кнопка копирования сохраняет в буфер сводку по выбранному ходу."
+            "Выберите ход, чтобы посмотреть, кого мог заморозить босс. Предстоящий ход появится в списке сразу после хода босса. "
+            "Автопереход откроет его с началом хода. Ручной выбор отключает автопереход до повторного открытия режима.\n\n"
+            "После реплики или действия игрок исчезает из списка кандидатов. Зелёным отмечается единственный подтверждённый мороз. "
+            "Наведите курсор на сводку, чтобы прокрутить длинный текст. Кнопка копирования сохраняет всю строку."
         ),
         "calc": (
             "Таблица показывает дневные жизни игроков Сумеречного переулка. "

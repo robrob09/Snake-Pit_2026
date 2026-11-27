@@ -356,6 +356,7 @@ def main():
     check_args.add_argument("--report", type=Path)
     check_args.add_argument("--cases", type=Path, default=ROOT / "tests" / "log_cases.json")
     check_args.add_argument("--ids", nargs="+", type=int)
+    check_args.set_defaults(calc=False, turns=False, extra_calc_log=())
     args = parser.parse_args()
     try:
         if args.command == "fetch":

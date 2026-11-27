@@ -4,6 +4,7 @@ from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 from datetime import datetime
 from difflib import SequenceMatcher
+from functools import lru_cache
 import gzip
 from hashlib import sha256
 from html import unescape
@@ -19,13 +20,14 @@ from selectolax.lexbor import LexborHTMLParser
 
 sys.path.insert(0, str(ROOT / "source"))
 from core.calc import TWILIGHT, calculate_day_lives
-from core.freeze import FreezeTracker, analyze_freeze, build_freeze_timeline
+from core.freeze import BOSS_TIMEOUT_END, BOSS_TIMEOUT_START, FreezeTracker, _FreezeHistory, analyze_freeze, build_freeze_timeline
 from core.log_parser import SERVER_ZONE
 from core.parser import LogPageParser
 
 
 RESULTS = {0: "stopped", 1: "draw", 2: "law", 3: "mafia", 4: "maniac", 5: "yakuza"}
 RARE = {"auto_night", "auto_omon", "day_omon", "night_omon", "automatic_jail", "acquittal", "role_change", "freeze_failed", "immunity", "thaw", "timeout", "saved", "duration"}
+FREEZE_CHECKPOINTS = {"phase", "turn", "close", "death", "jail", "automatic_jail", "timeout", "exit", "thaw", "end"} | RARE
 SHORT_ROWS = re.compile(r"<br\b[^>]*>", re.I)
 HTML_TAG = re.compile(r"<[^>]+>")
 
@@ -85,9 +87,11 @@ def _cases(log, case):
             "at_boss_death": turn.view.at_boss_death,
             "role": assessment.role,
             "no_freeze": assessment.no_freeze,
+            "absence_possible": assessment.absence_possible,
             "confirmed": [p.name for p in assessment.confirmed if p.confirmed],
             "confirmed_eliminated": [p.name for p in assessment.eliminated if p.confirmed],
             "possible": [p.name for p in assessment.possible],
+            "eliminated": [p.name for p in assessment.eliminated],
         }
         for name, value in check.items():
             if name in actual and actual[name] != value:
@@ -95,15 +99,47 @@ def _cases(log, case):
     return failures
 
 
-def _freeze_replay(log):
+@lru_cache(maxsize=1)
+def _freeze_presenters():
+    from ui.find_freeze_page import _summary
+    from ui.language import Language
+
+    return _summary, (Language("en"), Language("ru"))
+
+
+def _check_freeze_text(view, players):
+    summary, languages = _freeze_presenters()
+    a = view.assessment
+    exact = {p.name for p in (*a.confirmed, *a.eliminated) if p.confirmed}
+    possible = {p.name for p in (*a.possible, *a.eliminated) if not p.confirmed}
+    green = exact if len(exact) == 1 and not possible and not a.absence_possible else set()
+    for language in languages:
+        tr = language.text
+        text, cards = summary(view, players, tr)
+        if set(cards) != exact | possible or any(f"[{name}]" not in text for name in cards):
+            yield f"{language.code}: summary or cards dropped a freeze candidate"
+        if {name for name, (state, _) in cards.items() if state == "confirmed"} != green:
+            yield f"{language.code}: incorrect highlighted freeze"
+        if view.status != "uncertain" and tr("nobody (the boss may not have acted)") in text:
+            yield f"{language.code}: boss timing contradicts the summary"
+        if view.status == "acted" and tr("Boss did not act. Nobody was frozen.") in text:
+            yield f"{language.code}: the summary denies an observed boss action"
+
+
+def _freeze_replay(log, *, check_turns=False):
     archived, public = FreezeTracker(log), FreezeTracker(log)
+    history = _FreezeHistory() if check_turns else None
+    active_log = replace(log, state="active") if check_turns else None
+    presentation = set()
+    replay_checks = Counter()
+    last_prediction = None
     pictured = {player.name: player.role for player in log.picture_players}
     comparisons = set()
     comparable = set()
     incomplete = set()
     disagreements = []
     freeze_examples = []
-    observed = {event.index for event in log.events if event.kind == "phase" and "boss" in event.roles}
+    observed = {event.index: event for event in log.events if event.kind == "phase" and "boss" in event.roles}
     for event in log.events:
         previous_archived, previous_public = archived.window, public.window
         if event.kind == "timeout" and previous_archived and event.target in previous_archived.targets.values():
@@ -111,7 +147,35 @@ def _freeze_replay(log):
         archived.consume(event)
         if event.night_detail:
             continue
-        public.consume(event)
+        if history is None:
+            public.consume(event)
+        else:
+            vote_targets = previous_public.vote_targets if previous_public else None
+            vote_excluded = len(previous_public.vote_excluded) if previous_public else 0
+            history.consume(event, public)
+            if previous_public is not None and event.kind in FREEZE_CHECKPOINTS:
+                street = "twilight" if log.street_code == TWILIGHT else "vote"
+                if previous_public.vote_targets is not None and previous_public.vote_targets != vote_targets:
+                    replay_checks[f"closure/{street}/early"] += 1
+                if len(previous_public.vote_excluded) > vote_excluded:
+                    replay_checks[f"closure/{street}/timeout"] += 1
+        assessment = public.assessment()
+        if history is not None and (event.kind in FREEZE_CHECKPOINTS or assessment != last_prediction):
+            timeline = history.timeline(active_log, public)
+            last_prediction = assessment
+            if event.kind == "turn" and (timeline.turns[-1].last != event.value or timeline.upcoming is not None):
+                disagreements.append(f"turn {event.turn}: turn marker did not promote the current day")
+            if upcoming := timeline.upcoming:
+                replay_checks[f"upcoming/{timeline.night_status}"] += event.kind in FREEZE_CHECKPOINTS
+                if upcoming.first != timeline.turns[-1].last + 1 or upcoming.view.status == "boss_turn":
+                    disagreements.append(f"turn {event.turn} at {event.clock}: premature or misnumbered upcoming turn")
+            views = (timeline.current, upcoming.view) if upcoming else (timeline.current,)
+            for view in views:
+                if view in presentation:
+                    continue
+                presentation.add(view)
+                replay_checks[f"summary/{view.status}"] += 1
+                disagreements.extend(f"turn {event.turn} at {event.clock}: {issue}" for issue in _check_freeze_text(view, log.players))
         # The departure view uses evidence strictly before the release second.
         if public.departure:
             truth, window = previous_archived, previous_public
@@ -120,17 +184,19 @@ def _freeze_replay(log):
             truth, window = archived.window, public.window
             if window is None or not window.ended:
                 continue
-            prediction = public.assessment()
+            prediction = assessment
         if not truth or not window or truth.opening.index != window.opening.index or not truth.ended:
             continue
         episode = truth.opening.index
         targets = set(truth.targets.values())
+        if truth.released:
+            continue
         if truth.unresolved_target or not log.complete:
             incomplete.add((episode, "unresolved target" if truth.unresolved_target else "incomplete log"))
             continue
         if not (targets or truth.failed):
             elapsed = truth.evidence_after - truth.opening.at if truth.evidence_after is not None and truth.opening.at is not None else None
-            if truth.interrupted or truth.unreliable or elapsed not in {58, 59, 60}:
+            if truth.interrupted or truth.unreliable or elapsed is None or not BOSS_TIMEOUT_START <= elapsed <= BOSS_TIMEOUT_END:
                 incomplete.add((episode, "unverified outcome"))
                 continue
         comparable.add(episode)
@@ -155,12 +221,22 @@ def _freeze_replay(log):
             if not match:
                 opening = truth.opening
                 disagreements.append(f"turn {opening.turn} boss {opening.clock}, at {event.clock}: {category} {predicted!r} versus {recorded!r}")
-    unverified = observed - comparable - {episode for episode, _ in incomplete}
+    unverified = observed.keys() - comparable - {episode for episode, _ in incomplete}
     incomplete.update((episode, "interrupted or missing transition") for episode in unverified)
+    if history is not None:
+        timeline = history.timeline(log, public)
+        if timeline.turns and timeline.turns[-1].kind == "night_result":
+            replay_checks["summary/night_result"] += 1
+            disagreements.extend(f"night result: {issue}" for issue in _check_freeze_text(timeline.turns[-1].view, log.players))
     counts = Counter(category for _, category, _, _ in comparisons)
+    counts.update(replay_checks)
     counts["observed_windows"] = len(observed)
     counts["comparable_windows"] = len(comparable)
-    return archived.assessment(), counts, Counter(reason for _, reason in incomplete), disagreements, freeze_examples
+    unknown_windows = [
+        {"turn": event.turn, "clock": event.clock, "reason": reason}
+        for index, reason in sorted(incomplete) if (event := observed.get(index)) is not None
+    ]
+    return archived.assessment(), counts, unknown_windows, disagreements, freeze_examples
 
 
 def _short_log_damage(data):
@@ -294,7 +370,9 @@ def _verify(task):
 
     if not log.is_over:
         return {"id": game_id, "error": "archive response has no game end"}
-    assessment, compared_freezes, incomparable_freezes, freeze_disagreements, freeze_examples = _freeze_replay(log)
+    assessment, compared_freezes, incomparable_freezes, freeze_disagreements, freeze_examples = _freeze_replay(
+        log, check_turns=check_turns,
+    )
     counts = Counter(event.kind for event in log.events)
     diagnostics = Counter(reason for _, reason in log.diagnostics)
     if not log.complete:
@@ -467,7 +545,8 @@ def check(args):
                 failures.extend((gid, error) for error in result["cases"])
             compared_freezes.update(result["compared_freezes"])
             if result["incomparable_freezes"]:
-                incomparable_freezes.append({"id": gid, "reasons": result["incomparable_freezes"]})
+                windows = result["incomparable_freezes"]
+                incomparable_freezes.append({"id": gid, "reasons": Counter(x["reason"] for x in windows), "windows": windows})
             freeze_disagreements.extend((gid, message) for message in result["freeze_disagreements"])
             calc_checks, problems = result["calc"]
             calc_counts.update(calc_checks)
@@ -489,6 +568,15 @@ def check(args):
             continue
         calc_counts.update(keep)
         calc_problems.extend((log.game_id, message) for message in problems)
+        _, checks, windows, problems, _ = _freeze_replay(log, check_turns=args.turns)
+        compared_freezes.update(checks)
+        if windows:
+            incomparable_freezes.append({"id": log.game_id, "reasons": Counter(x["reason"] for x in windows), "windows": windows})
+        freeze_disagreements.extend((log.game_id, message) for message in problems)
+        if args.turns:
+            turn_checks, problems = _verify_turns(log)
+            turn_counts.update(turn_checks)
+            turn_problems.extend((log.game_id, message) for message in problems)
         extra_logs.append(log.game_id)
     timings.sort()
     elapsed = perf_counter() - began
@@ -549,7 +637,7 @@ if __name__ == "__main__":
     parser.add_argument("--ids", nargs="+", type=int)
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--calc", action="store_true", help="verify Calc lives, roles and statuses against the archive")
-    parser.add_argument("--turns", action="store_true", help="verify FindFreeze's selectable turn history")
+    parser.add_argument("--turns", action="store_true", help="verify FindFreeze's turn history and summaries during public replay")
     parser.add_argument("--extra-calc-log", action="append", type=Path, default=[], help="also verify a standalone Twilight HTML or HTML.GZ log")
     arguments = parser.parse_args()
     if arguments.extra_calc_log:
