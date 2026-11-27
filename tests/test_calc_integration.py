@@ -8,8 +8,8 @@ import requests
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt5.QtCore import Qt
-from PyQt5.QtGui import QFontMetrics
+from PyQt5.QtCore import QEvent, QPointF, Qt
+from PyQt5.QtGui import QFontMetrics, QMouseEvent
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication
 
@@ -17,7 +17,7 @@ from test_calc import PLAYERS, catalogue, game, hit, jail, listed
 from core.calc import CalcView, calculate_day_lives
 from core.client import MafiaClient
 from core.workers import LogMonitorWorker
-from ui.calc_page import PLAYER_ROLE, CalcPage
+from ui.calc_page import MAX_NICKNAME_EXPANSION, PLAYER_ROLE, CalcPage
 from ui.language import Language
 from ui.main_window import MainWindow
 
@@ -140,7 +140,7 @@ class CalcUiTests(unittest.TestCase):
         ))
         model = self.widget.model
         expected = (
-            ("Мафия", "#", 355), ("Честный житель", "#", 218), ("Маньяк", "#", 285),
+            ("Мафия", "#", 355), ("Честный", "#", 218), ("Маньяк", "#", 285),
             ("Ниндзя", "#", 266), ("Врач", "⚰️", 218),
         )
         for row, (label, mark, expected_hue) in enumerate(expected):
@@ -197,17 +197,50 @@ class CalcUiTests(unittest.TestCase):
         self.assertEqual(table.width(), usual_width)
         self.assertEqual(table.x(), 18)
 
-        name = "Ш" * ((usual_width - 140) // table.fontMetrics().horizontalAdvance("Ш"))
-        self.present(game(jail(name, "Внебрачная дочь босса"), players=(name, *PLAYERS[1:])))
+        name = "Ш" * ((usual_width - 24) // table.fontMetrics().horizontalAdvance("Ш"))
+        self.present(game(jail(PLAYERS[1], "Внебрачная дочь босса"), players=(name, *PLAYERS[1:])))
+        child = self.widget.model.index(1, 0)
+        self.assertEqual(child.data(PLAYER_ROLE), "ВДБ")
+        self.assertIn("Внебрачное дитя босса", child.data(Qt.ToolTipRole))
         self.assertGreater(table.width(), usual_width)
-        self.assertLessEqual(table.width(), available)
+        self.assertLess(table.width(), usual_width + MAX_NICKNAME_EXPANSION)
         self.assertGreaterEqual(table.columnWidth(0), table.sizeHintForColumn(0))
         self.widget.language.select("en")
         self.app.processEvents()
+        self.assertEqual(child.data(PLAYER_ROLE), "Boss’s child")
         self.assertGreaterEqual(table.columnWidth(0), table.sizeHintForColumn(0))
+
+        self.present(game(players=(name * 4, *PLAYERS[1:])))
+        self.assertEqual(table.width(), usual_width + MAX_NICKNAME_EXPANSION)
 
         self.present(game())
         self.assertEqual(table.width(), usual_width)
+
+    def test_overflowing_nickname_scrolls_without_moving_aligned_roles(self):
+        name = "Широкий ник игрока " * 8 + "конец"
+        self.present(game(jail(name), jail(PLAYERS[1], "Комиссар"), players=(name, *PLAYERS[1:])))
+        table = self.widget.table
+        viewport = table.viewport()
+        delegate = table.itemDelegateForColumn(0)
+        first, second = (table.visualRect(self.widget.model.index(row, 0)) for row in range(2))
+        name_rect, role_rect = delegate._label_rects(first, True)
+        self.assertEqual(role_rect.left(), delegate._label_rects(second, True)[1].left())
+        self.assertLess(role_rect.width(), name_rect.width())
+        move = QMouseEvent(QEvent.MouseMove, QPointF(name_rect.center()), Qt.NoButton, Qt.NoButton, Qt.NoModifier)
+        with patch.object(delegate, "_draw_label", wraps=delegate._draw_label) as draw_label:
+            QApplication.sendEvent(viewport, move)
+            QTest.qWait(delegate.SCROLL_PAUSE_MS + 150)
+            viewport.grab()
+            name_draws = [call for call in draw_label.call_args_list if call.args[3] == name]
+            self.assertTrue(any(call.args[2].left() < name_rect.left() and not call.kwargs["elide"] for call in name_draws))
+            role_draws = [call for call in draw_label.call_args_list if call.args[3] == "Честный"]
+            self.assertTrue(role_draws)
+            self.assertTrue(all(call.args[2] == role_rect for call in role_draws))
+
+            draw_label.reset_mock()
+            QApplication.sendEvent(viewport, QEvent(QEvent.Leave))
+            viewport.grab()
+            self.assertTrue(any(call.args[2:4] == (name_rect, name) and not call.kwargs for call in draw_label.call_args_list))
 
     def test_party_picker_keyboard_selection_always_emits_an_explicit_id(self):
         self.present(game())

@@ -1,10 +1,13 @@
 from html import escape
 
-from PyQt5.QtCore import QAbstractTableModel, QModelIndex, QRegularExpression, QSignalBlocker, QTimer, Qt, pyqtSignal
+from PyQt5.QtCore import (
+    QAbstractTableModel, QElapsedTimer, QEvent, QModelIndex, QPersistentModelIndex,
+    QRegularExpression, QSignalBlocker, QTimer, Qt, pyqtSignal,
+)
 from PyQt5.QtGui import QBrush, QColor, QFont, QFontMetrics, QPalette, QRegularExpressionValidator
 from PyQt5.QtWidgets import (
     QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QLineEdit, QPushButton, QStyle,
-    QStyledItemDelegate, QStyleOptionViewItem, QTableView, QVBoxLayout, QWidget,
+    QStyledItemDelegate, QStyleOptionViewItem, QTableView, QToolTip, QVBoxLayout, QWidget,
 )
 
 from core.calc import CalcView
@@ -17,6 +20,8 @@ from .language import Language, MessageLabel
 
 COLUMNS = ("Player", "Lives")
 PLAYER_ROLE = Qt.UserRole + 1
+MAX_NICKNAME_EXPANSION = 96  # Logical pixels beyond the usual two-thirds table width.
+SHORT_RUSSIAN_ROLES = {"citizen": "Честный", "child": "ВДБ"}
 EMOJI_FONT = "Segoe UI Emoji"
 STATUS_MARKS = {"jailed": "#", "dead": "⚰️", "timeout": "🕒", "left": "—"}
 STATUS_LABELS = {
@@ -98,6 +103,8 @@ class _PlayerTableModel(QAbstractTableModel):
                 return player.name
             return STATUS_MARKS.get(player.status, "—" if player.hp is None else str(player.hp))
         if role == PLAYER_ROLE and column == 0:
+            if self.language.code == "ru" and player.role in SHORT_RUSSIAN_ROLES:
+                return SHORT_RUSSIAN_ROLES[player.role]
             if revealed_role:
                 return tr(revealed_role)
             return tr("Unrevealed") if player.status in STATUS_MARKS else ""
@@ -132,18 +139,105 @@ class _PlayerTableModel(QAbstractTableModel):
 
 
 class _PlayerDelegate(QStyledItemDelegate):
-    GAP = 12
+    GAP = 9
     PADDING = 7
+    SCROLL_PAUSE_MS = 550
+    SCROLL_SPEED = 48  # Logical pixels per second.
+
+    def __init__(self, table):
+        super().__init__(table)
+        self.table = table
+        self.viewport = table.viewport()
+        self.role_width = 0
+        self._hover_pos = None
+        self._hover_index = QPersistentModelIndex()
+        self._hover_time = QElapsedTimer()
+        self._timer = QTimer(self, interval=25)
+        self._timer.timeout.connect(self._update_hover_cell)
+        self.viewport.setMouseTracking(True)
+        self.viewport.installEventFilter(self)
+        table.verticalScrollBar().valueChanged.connect(self.update_hover)
+        table.horizontalHeader().sectionResized.connect(self.update_hover)
+
+    def _metrics(self, index):
+        return QFontMetrics(index.data(Qt.FontRole) or self.table.font(), self.table)
+
+    @staticmethod
+    def _text_width(metrics, text):
+        return metrics.size(Qt.TextSingleLine, text).width()
+
+    def measure_roles(self):
+        model = self.table.model()
+        widths = []
+        for row in range(model.rowCount()):
+            index = model.index(row, 0)
+            if role := index.data(PLAYER_ROLE):
+                widths.append(self._text_width(self._metrics(index), role))
+        self.role_width = max(widths, default=0)
 
     def sizeHint(self, option, index):
         size = super().sizeHint(option, index)
-        font = index.data(Qt.FontRole) or option.font
-        metrics = QFontMetrics(font)
-        width = metrics.horizontalAdvance(index.data()) + 2 * self.PADDING
-        if role := index.data(PLAYER_ROLE):
-            width += self.GAP + metrics.horizontalAdvance(role)
+        width = self._text_width(self._metrics(index), index.data()) + 2 * self.PADDING
+        if index.data(PLAYER_ROLE):
+            width += self.GAP + self.role_width
         size.setWidth(width)
         return size
+
+    def _label_rects(self, cell, has_role):
+        rect = cell.adjusted(self.PADDING, 0, -self.PADDING, 0)
+        if not has_role:
+            return rect, None
+        role_width = min(self.role_width, max(0, rect.width() * 2 // 3 - self.GAP))
+        name_rect = rect.adjusted(0, 0, -role_width - self.GAP, 0)
+        role_rect = rect.adjusted(rect.width() - role_width, 0, 0, 0)
+        return name_rect, role_rect
+
+    def eventFilter(self, watched, event):
+        if watched is self.viewport:
+            if event.type() == QEvent.MouseMove:
+                self._hover_pos = event.pos()
+                self.update_hover()
+            elif event.type() in (QEvent.Leave, QEvent.Hide):
+                self._hover_pos = None
+                self.update_hover()
+        return super().eventFilter(watched, event)
+
+    def update_hover(self):
+        index = QModelIndex()
+        if self._hover_pos is not None:
+            candidate = self.table.indexAt(self._hover_pos)
+            if candidate.column() == 0:
+                name_rect, _ = self._label_rects(self.table.visualRect(candidate), bool(candidate.data(PLAYER_ROLE)))
+                if name_rect.contains(self._hover_pos) and (
+                    self._text_width(self._metrics(candidate), candidate.data()) > name_rect.width()
+                ):
+                    index = candidate
+        previous = QModelIndex(self._hover_index)
+        if previous == index and self._timer.isActive() == index.isValid():
+            return
+        self._hover_index = QPersistentModelIndex(index)
+        self._timer.stop()
+        if previous.isValid():
+            self.table.update(previous)
+        if index.isValid():
+            QToolTip.hideText()
+            self._hover_time.start()
+            self._timer.start()
+            self.table.update(index)
+
+    def _update_hover_cell(self):
+        self.table.update(QModelIndex(self._hover_index))
+
+    def helpEvent(self, event, view, option, index):
+        if index == self._hover_index:
+            return True
+        return super().helpEvent(event, view, option, index)
+
+    def _scroll_offset(self, overflow):
+        travel_ms = overflow * 1000 / self.SCROLL_SPEED
+        elapsed = self._hover_time.elapsed() % (travel_ms + 2 * self.SCROLL_PAUSE_MS)
+        distance = max(0, elapsed - self.SCROLL_PAUSE_MS) * self.SCROLL_SPEED / 1000
+        return min(overflow, round(distance))
 
     def paint(self, painter, option, index):
         item = QStyleOptionViewItem(option)
@@ -152,25 +246,32 @@ class _PlayerDelegate(QStyledItemDelegate):
         style = item.widget.style()
         style.drawControl(QStyle.CE_ItemViewItem, item, painter, item.widget)
 
-        rect = item.rect.adjusted(self.PADDING, 0, -self.PADDING, 0)
         metrics = item.fontMetrics
-        labels = ((rect, nickname),)
-        if role := index.data(PLAYER_ROLE):
-            middle = rect.width() // 2
-            role_start = min(
-                max(middle, metrics.horizontalAdvance(nickname) + self.GAP),
-                max(rect.width() // 3, rect.width() - metrics.horizontalAdvance(role)),
-            )
-            role_rect = rect.adjusted(role_start, 0, 0, 0)
-            name_rect = rect.adjusted(0, 0, role_start - rect.width() - self.GAP, 0)
-            labels = ((name_rect, nickname), (role_rect, role))
+        role = index.data(PLAYER_ROLE)
+        name_rect, role_rect = self._label_rects(item.rect, bool(role))
         painter.save()
         painter.setFont(item.font)
-        for area, text in labels:
-            if area.width() > 0:
-                label = metrics.elidedText(text, Qt.ElideRight, area.width())
-                style.drawItemText(painter, area, Qt.AlignLeft | Qt.AlignVCenter, item.palette, True, label, QPalette.Text)
+        if role_rect is not None:
+            self._draw_label(painter, item, role_rect, role)
+        if name_rect.width() > 0:
+            width = self._text_width(metrics, nickname)
+            if index == self._hover_index and width > name_rect.width():
+                offset = self._scroll_offset(width - name_rect.width())
+                painter.setClipRect(name_rect, Qt.IntersectClip)
+                text_rect = name_rect.translated(-offset, 0)
+                text_rect.setWidth(width)
+                self._draw_label(painter, item, text_rect, nickname, elide=False)
+            else:
+                self._draw_label(painter, item, name_rect, nickname)
         painter.restore()
+
+    @staticmethod
+    def _draw_label(painter, item, rect, text, *, elide=True):
+        if rect.width() > 0:
+            if elide:
+                text = item.fontMetrics.elidedText(text, Qt.ElideRight, rect.width())
+            flags = Qt.AlignLeft | Qt.AlignAbsolute | Qt.AlignVCenter | Qt.TextSingleLine
+            item.widget.style().drawItemText(painter, rect, flags, item.palette, True, text, QPalette.Text)
 
 
 class CalcPage(QWidget):
@@ -222,7 +323,8 @@ class CalcPage(QWidget):
         self.table.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.model = _PlayerTableModel(self.table, self.language)
         self.table.setModel(self.model)
-        self.table.setItemDelegateForColumn(0, _PlayerDelegate(self.table))
+        self._player_delegate = _PlayerDelegate(self.table)
+        self.table.setItemDelegateForColumn(0, self._player_delegate)
         rows = self.table.verticalHeader()
         rows.hide()
         rows.setSectionResizeMode(QHeaderView.Fixed)
@@ -252,6 +354,7 @@ class CalcPage(QWidget):
         self._measure_table()
 
     def _measure_table(self):
+        self._player_delegate.measure_roles()
         header = self.table.horizontalHeader()
         self._table_content_width = sum(
             max(header.sectionSizeHint(column), self.table.sizeHintForColumn(column))
@@ -261,11 +364,14 @@ class CalcPage(QWidget):
         height = header.sizeHint().height() + max(rows.length(), rows.defaultSectionSize()) + 2 * self.table.frameWidth()
         self.table.setMaximumHeight(height)
         self._fit_table_width()
+        self._player_delegate.update_hover()
 
     def _fit_table_width(self):
         margins = self.layout().contentsMargins()
         available = max(0, self.width() - margins.left() - margins.right())
-        self.table.setMaximumWidth(min(available, max(round(available * 2 / 3), self._table_content_width)))
+        usual_width = round(available * 2 / 3)
+        needed_width = max(usual_width, self._table_content_width)
+        self.table.setMaximumWidth(min(available, usual_width + MAX_NICKNAME_EXPANSION, needed_width))
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
