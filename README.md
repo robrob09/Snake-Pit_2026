@@ -68,7 +68,7 @@ Click the current language flag at the top right to switch the interface and hel
 
 ### Multiple windows
 
-Choose a mode on the start screen after signing in. The **Modes** menu offers direct navigation, a way back to the start screen, and **New window**, which opens a fresh mode picker. Selecting Prefire, FinishOff, AntiAFK or AntiFreeze in another window stops the previous game mode and returns that window to the picker. Each FindFreeze and Calc window keeps its own turn or party selection. All windows share the login, language and refresh interval. The emergency key stops the running action, and signing out closes the extra windows.
+Choose a mode on the start screen after signing in. The **Modes** menu switches directly between modes. The **Modes** button and **Window → Choose mode** return to the start screen. **Window → New window** opens a separate mode picker. Selecting Prefire, FinishOff, AntiAFK or AntiFreeze in another window stops the previous game mode and returns that window to the picker. Each FindFreeze and Calc window keeps its own turn or party selection. All windows share the login, language and refresh interval. The emergency key stops the running action, and signing out closes the extra windows.
 
 ### FinishOff
 

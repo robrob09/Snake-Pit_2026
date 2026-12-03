@@ -78,6 +78,8 @@ class LanguageAndSettingsTests(unittest.TestCase):
         window.on_login_requested("", "", False)
 
         self.assertTrue(window.logout_button.isHidden())
+        self.assertTrue(window.modes_button.isHidden())
+        self.assertFalse(window.window_menu.menuAction().isVisible())
         self.assertEqual(window.findChildren(QToolButton, "languageButton"), [window.language_button])
         self.assertTrue(window.language_button.isVisible())
         self.assertEqual(window.language_button.accessibleName(), "Switch interface to Russian")
@@ -124,11 +126,15 @@ class LanguageAndSettingsTests(unittest.TestCase):
         self.switch_language("ru")
         self.assertTrue(window.anti_afk_action.isChecked())
         self.assertEqual(window.modes_menu.title(), "Режимы")
+        self.assertEqual(window.window_menu.title(), "Окно")
+        self.assertEqual([action.text() for action in window.window_menu.actions()], ["Новое окно", "Выбрать режим"])
         self.assertEqual([action.text() for action in window.modes_group.actions()], [
             "Автоголосование", "Добив", "Анти-АФК", "Антимороз", "Поиск мороза", "Калькулятор",
         ])
         self.assertEqual(window.logout_button.text(), "Выйти")
-        self.assertLess(window.language_button.geometry().right(), window.logout_button.geometry().left())
+        self.assertEqual(window.modes_button.text(), "Режимы")
+        self.assertLess(window.language_button.geometry().right(), window.modes_button.geometry().left())
+        self.assertLess(window.modes_button.geometry().right(), window.logout_button.geometry().left())
         self.assertEqual(window.anti_afk_page.in_game_label.text(), "В игре · Пинг 28 мс")
         self.assertIn("Не удалось найти сервер игры.", window.anti_afk_page.status_label.text())
         self.assertEqual(guide.mode_combo.currentData(), "calc")

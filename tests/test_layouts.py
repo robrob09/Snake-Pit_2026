@@ -6,7 +6,7 @@ from unittest.mock import patch
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PyQt5.QtCore import QPoint, Qt
-from PyQt5.QtWidgets import QApplication, QPushButton, QScrollArea
+from PyQt5.QtWidgets import QApplication, QPushButton, QScrollArea, QToolButton
 
 from test_calc import catalogue, game, listed
 from app import configure_app_font
@@ -117,6 +117,40 @@ class WindowLayoutTests(unittest.TestCase):
                     self.assertLessEqual(card.height(), max(60, required + 3))
                     for label in (card.title, card.description):
                         self.assertGreaterEqual(label.height(), label.heightForWidth(label.width()))
+
+    def test_tall_windows_keep_analysis_cards_compact_after_resizes(self):
+        picker = self.window.mode_picker_page
+        self.window._switch_app_mode(None)
+        widths = (372, 410, 539, 609, 610, 615, 640, 755, 980, 1120, 1440, 1920)
+        heights = (720, 840, 480, 1050, 610)
+        for lang, notice, width, height in product(("en", "ru"), (None, "antifreeze"), widths, heights):
+            with self.subTest(lang=lang, notice=notice, width=width, height=height):
+                self.window.language.select(lang)
+                picker.set_transferred_mode(notice)
+                self.window.resize(width, height)
+                self.verify_bounds(self.window, width, height)
+                for names in (("prefire", "finishoff"), ("antiafk", "antifreeze"), ("findfreeze", "calc")):
+                    first, second = (picker.buttons[name] for name in names)
+                    for card in (first, second):
+                        row = (first, second) if first.y() == second.y() else (card,)
+                        required = max(other.layout().totalHeightForWidth(other.width()) for other in row)
+                        self.assertLessEqual(card.height(), max(60, required + 3), card.accessibleName())
+                        self.assertEqual(card.title.mapTo(card, QPoint()).y(), 8)
+                        for label in (card.title, card.description):
+                            self.assertGreaterEqual(label.height(), label.heightForWidth(label.width()))
+                bar = self.window.menuBar()
+                corner = self.window.modes_button.parentWidget()
+                buttons = (self.window.language_button, self.window.modes_button, self.window.logout_button)
+                self.assertLess(buttons[0].geometry().right(), buttons[1].x())
+                self.assertLess(buttons[1].geometry().right(), buttons[2].x())
+                self.assertLess(corner.geometry().right(), bar.width())
+                overflow = bar.findChild(QToolButton, "qt_menubar_ext_button")
+                extra_actions = overflow.menu().actions() if overflow is not None and overflow.isVisible() else ()
+                for action in bar.actions():
+                    if action not in extra_actions:
+                        item = bar.actionGeometry(action)
+                        self.assertFalse(item.isEmpty())
+                        self.assertLess(item.right(), corner.x())
 
     def test_tables_scroll_only_when_rows_do_not_fit(self):
         window = self.window

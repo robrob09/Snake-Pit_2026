@@ -136,10 +136,10 @@ class ModePickerPage(QWidget):
         contents.setMaximumWidth(752)
         centre = QHBoxLayout()
         centre.addStretch()
-        centre.addWidget(contents, 100)
+        # Let the row fill the viewport, with the cards using their natural height.
+        centre.addWidget(contents, 100, Qt.AlignTop)
         centre.addStretch()
-        outer.addLayout(centre)
-        outer.addStretch()
+        outer.addLayout(centre, 1)
 
         layout = QVBoxLayout(contents)
         layout.setContentsMargins(0, 0, 0, 0)

@@ -251,6 +251,14 @@ class MainWindow(QMainWindow):
 
     def _build_menu_shell(self):
         menu = self.menuBar()
+        self.window_menu = menu.addMenu("")
+        self.new_window_action = self.window_menu.addAction("")
+        self.new_window_action.setShortcut(QKeySequence.New)
+        self.new_window_action.setAutoRepeat(False)
+        self.new_window_action.triggered.connect(self._open_mode_window)
+        self.choose_mode_action = self.window_menu.addAction("")
+        self.choose_mode_action.triggered.connect(self._show_mode_picker)
+
         self.modes_menu = menu.addMenu("")
 
         self.modes_group = QActionGroup(self)
@@ -273,14 +281,6 @@ class MainWindow(QMainWindow):
             action.triggered.connect(lambda _checked, mode=mode: self._switch_app_mode(mode))
             self.modes_group.addAction(action)
             self.modes_menu.addAction(action)
-        self.modes_menu.addSeparator()
-        self.choose_mode_action = self.modes_menu.addAction("")
-        self.choose_mode_action.triggered.connect(lambda: self._switch_app_mode(None))
-        self.new_window_action = self.modes_menu.addAction("")
-        self.new_window_action.setShortcut(QKeySequence.New)
-        self.new_window_action.setAutoRepeat(False)
-        self.new_window_action.triggered.connect(self._open_mode_window)
-
         self.help_menu = menu.addMenu("")
         self.help_user_guide_action = QAction(self)
         self.help_user_guide_action.triggered.connect(self.on_open_user_guide)
@@ -289,7 +289,7 @@ class MainWindow(QMainWindow):
         corner_widget = QWidget()
         corner_layout = QHBoxLayout(corner_widget)
         corner_layout.setContentsMargins(0, 0, 8, 0)
-        corner_layout.setSpacing(0)
+        corner_layout.setSpacing(8)
         self.language_button = QToolButton()
         self.language_button.setObjectName("languageButton")
         self.language_button.setIconSize(QSize(24, 16))
@@ -297,7 +297,11 @@ class MainWindow(QMainWindow):
         self.language_button.setFocusPolicy(Qt.TabFocus)
         self.language_button.clicked.connect(self._toggle_language)
         corner_layout.addWidget(self.language_button, alignment=Qt.AlignVCenter)
-        corner_layout.addSpacing(8)
+
+        self.modes_button = QPushButton()
+        self.modes_button.setObjectName("modesButton")
+        self.modes_button.clicked.connect(self._show_mode_picker)
+        corner_layout.addWidget(self.modes_button, alignment=Qt.AlignVCenter)
 
         self.logout_button = QPushButton()
         self.logout_button.setObjectName("logoutButton")
@@ -312,7 +316,10 @@ class MainWindow(QMainWindow):
 
     def _retranslate_shell(self):
         tr = self.language.text
+        self.window_menu.setTitle(tr("Window"))
         self.modes_menu.setTitle(tr("Modes"))
+        self.modes_button.setText(tr("Modes"))
+        self.modes_button.setToolTip(tr("Choose mode"))
         self.choose_mode_action.setText(tr("Choose mode"))
         self.new_window_action.setText(tr("New window"))
         for mode, action in self.mode_actions.items():
@@ -522,6 +529,24 @@ class MainWindow(QMainWindow):
             QPushButton#logoutButton:pressed {
                 background: #9d1717;
             }
+            QPushButton#modesButton {
+                min-height: 28px;
+                padding: 0 10px;
+                color: #60420d;
+                background: #fff0c8;
+                border: 1px solid #d5ab60;
+                font-weight: 600;
+            }
+            QPushButton#modesButton:hover {
+                background: #ffe6a4;
+            }
+            QPushButton#modesButton:pressed {
+                background: #f7d689;
+            }
+            QPushButton#modesButton:focus {
+                border: 2px solid #805711;
+                padding: 0 9px;
+            }
             QToolButton#languageButton {
                 background: #e4edf9;
                 border: 1px solid #a2b9d7;
@@ -567,8 +592,8 @@ class MainWindow(QMainWindow):
             }
             QMenuBar::item {
                 height: 40px;
-                padding: 0 11px;
-                margin: 0 2px;
+                padding: 0 8px;
+                margin: 0 1px;
                 color: #243447;
             }
             QMenuBar::item:selected {
@@ -630,6 +655,8 @@ class MainWindow(QMainWindow):
         self._session_active = active
         self.logout_button.setVisible(active)
         self.logout_button.setEnabled(active)
+        self.modes_button.setVisible(active)
+        self.window_menu.menuAction().setVisible(active)
         self.modes_menu.menuAction().setVisible(active)
         self.help_menu.menuAction().setVisible(True)
         self._update_window_title()
@@ -644,6 +671,14 @@ class MainWindow(QMainWindow):
             action.setChecked(self._session_active and mode == self.app_mode)
         self.choose_mode_action.setEnabled(self._session_active and self.app_mode is not None)
         self.new_window_action.setEnabled(self._session_active)
+
+    def _show_mode_picker(self):
+        if self._session_active and not self._closing:
+            if self.stack.currentWidget() is self.mode_picker_page:
+                self._dismiss_help()
+                self.mode_picker_page.focus_first()
+            else:
+                self._switch_app_mode(None)
 
     def _open_mode_window(self):
         if not self._session_active or self._closing or self._owner._closing:

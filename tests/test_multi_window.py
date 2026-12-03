@@ -99,7 +99,7 @@ class ModeWindowsTests(unittest.TestCase):
                 self.app.sendPostedEvents(None, QEvent.DeferredDelete)
 
     def test_clicking_new_window_in_menu_opens_the_picker_directly(self):
-        visible_menu = self.window.modes_menu
+        visible_menu = self.window.window_menu
         action = self.window.new_window_action
         for lang in ("en", "ru"):
             self.window.language.select(lang)
@@ -112,6 +112,29 @@ class ModeWindowsTests(unittest.TestCase):
             self.assertEqual(list(child.mode_picker_page.buttons), list(MODES))
             self.assertEqual(self.window.app_mode, "prefire")
             child.close()
+
+    def test_window_menu_and_modes_button_return_to_picker_in_both_languages(self):
+        root = self.window
+        bar = root.menuBar()
+        self.assertEqual(bar.actions(), [root.window_menu.menuAction(), root.modes_menu.menuAction(), root.help_menu.menuAction()])
+        self.assertEqual(root.window_menu.actions(), [root.new_window_action, root.choose_mode_action])
+        self.assertEqual(root.modes_menu.actions(), list(root.mode_actions.values()))
+        for language, size, mode in product(("en", "ru"), ((390, 400), (620, 720), (980, 600), (1280, 900)), MODES):
+            with self.subTest(language=language, size=size, mode=mode):
+                root.language.select(language)
+                root.resize(*size)
+                root.mode_actions[mode].trigger()
+                root.window_menu.popup(root.mapToGlobal(QPoint(10, 30)))
+                self.app.processEvents()
+                item = root.window_menu.actionGeometry(root.choose_mode_action)
+                QTest.mouseClick(root.window_menu, Qt.LeftButton, pos=item.center())
+                self.assertIs(root.stack.currentWidget(), root.mode_picker_page)
+                self.assertFalse(root.choose_mode_action.isEnabled())
+                root.mode_actions[mode].trigger()
+                QTest.mouseClick(root.modes_button, Qt.LeftButton)
+                self.assertIs(root.stack.currentWidget(), root.mode_picker_page)
+                self.assertTrue(root.modes_button.isEnabled())
+                self.assertEqual(len(root._windows), 1)
 
     def test_top_menu_and_picker_transfer_game_modes_in_200_window_contexts(self):
         root = self.window

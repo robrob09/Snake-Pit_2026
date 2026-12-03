@@ -1,6 +1,7 @@
 RUSSIAN = {
     # Menus, sign-in and common controls
     "Modes": "Режимы",
+    "Window": "Окно",
     "New window": "Новое окно",
     "Choose mode": "Выбрать режим",
     "Choose a mode": "Выберите режим",
