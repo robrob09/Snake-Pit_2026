@@ -330,7 +330,7 @@ class FindFreezePageTests(unittest.TestCase):
         self.assertEqual(picker.currentText(), "Ход 1")
         self.assertEqual(picker.itemText(1), "Ход 2 (предстоящий)")
         self.assertIn("Босс сделал новый мороз. Смотрите ход 2.", widget.turn_notice.text())
-        self.assertIn("Показанный мороз уже неактуален", widget.turn_notice.text())
+        self.assertEqual(widget.turn_notice.text(), "Босс сделал новый мороз. Смотрите ход 2.")
         widget.set_timeline(twilight_prefix(log, kind="turn", turn=2, public_only=False))
         self.assertEqual(picker.currentText(), "Ход 2")
         self.assertEqual(widget.copy_line.text(), "Точный мороз: [musordrop]")

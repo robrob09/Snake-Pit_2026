@@ -416,9 +416,14 @@ class _Phases:
     def consume(self, event):
         kind = event.kind
         if kind == "turn":
-            self._finish(event)
+            if event.value <= self.turn:
+                return replace(event, turn=self.turn, phase=self.active.name if self.active else "", effective=False)
             self.turn = event.value
-            self.pending = event
+            if self.active and self.active.name == "day" and self.active.open_index + 1 == event.index:
+                self.active = replace(self.active, turn=self.turn)
+            else:
+                self._finish(event)
+                self.pending = event
             self.omon_seen = False
             self.automatic_jail.clear()
         elif kind == "phase":

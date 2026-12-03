@@ -66,11 +66,15 @@ snakepit
 
 Click the current language flag at the top right to switch the interface and help between Russian and English. The flag also appears on the sign-in screen. The app remembers the selected language.
 
+### Multiple windows
+
+Use **Modes → Open in new window** to keep your current mode open while using another one. Prefire, FinishOff, AntiAFK and AntiFreeze each have one window per session. A disabled entry shows which mode is already open. Each FindFreeze and Calc window has its own turn or party selection. All windows share the login, language and refresh interval. The emergency key stops actions in all windows, and signing out closes the extra windows.
+
 ### FinishOff
 
 Open **Modes → FinishOff** during a game day, choose a target, and press **Start** to schedule a vote. The time offset ranges from −5000 to +5000 ms and scrolls in 20 ms steps. The default is −2000 ms for a day observed from the start and −3000 ms when the start is estimated from the log. A manual offset stays in effect while the mode is open. **Reset offset** or reopening the mode restores automatic selection.
 
-The game status shows the HTTP round-trip time in every mode. FinishOff uses the latest opening event and accounts for both the log's arrival and the outgoing vote. The scheduled time is shown in the local time zone. A fresh log and vote form must confirm the same open day before the vote is sent.
+The game status shows the HTTP round-trip time in every mode. FinishOff uses the latest opening event and accounts for both the log's arrival and the outgoing vote. The scheduled time is shown in the local time zone. A fresh log and vote form must confirm the same open day before the vote is sent. The result belongs to that party and day and clears when the next day starts.
 
 ### Calc
 
@@ -93,11 +97,16 @@ AppData/
   auth.json
   settings.json
   anti_afk_messages.json
+  turn_timeouts.csv
 ```
 
 These files are created automatically and are intentionally ignored by git.
 
 When running the portable exe, the same `AppData/` folder is created next to `SnakePit.exe`.
+
+`turn_timeouts.csv` records day and night phases that reach their timer in parties you play. Each row has the party number, the turn and phase, the opening and closing clocks, the expected duration, and the difference in milliseconds. The `evidence` column shows whether the closing time came from a server warning or a timed transition into the next phase. The clocks use the server log's `MM:SS` format and one-second precision. In the archive, timer warnings commonly arrive one or two seconds before the listed duration.
+
+Early endings, automatic nights, and closures that coincide with a potentially decisive action are skipped. The app records daytime rows after the closure is confirmed. Nighttime rows use the full final log, which exposes night actions that may be hidden during play.
 
 ### AntiAFK messages
 

@@ -449,8 +449,10 @@ class CalcPage(QWidget):
         self._update_picker()
         self.model.set_players(view.players)
         self.table.setVisible(bool(view.players))
+        status = view.status.removesuffix("_incomplete")
         messages = (
-            MESSAGES.get(view.status),
+            MESSAGES.get(status),
+            MESSAGES["incomplete"] if status != view.status else None,
             "Some hits in the log could not be matched to the roster." if view.unmatched_damage else None,
             "The party list is out of date." if view.catalogue_stale else None,
         )

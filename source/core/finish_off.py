@@ -10,7 +10,7 @@ MAX_OFFSET_MS = 5000
 
 _EXPLICIT_NIGHT_RESULTS = {"night_result", "no_kill", "saved", "immunity", "night_omon"}
 _NIGHT_RESULTS = _EXPLICIT_NIGHT_RESULTS | {"death", "role_change", "role_change_failed"}
-_DAY_ENDS = {"close", "no_jail", "day_omon", "auto_omon", "automatic_jail"}
+_DAY_ENDS = {"close", "no_jail", "day_omon", "auto_omon", "automatic_jail", "acquittal"}
 
 
 @dataclass(frozen=True)
@@ -43,6 +43,20 @@ class DayTiming:
 
     def click_at(self, offset_ms, vote_rtt_ms):
         return self.started_at + self.duration_seconds + (offset_ms - vote_rtt_ms / 2) / 1000
+
+
+def is_day_end(event):
+    return event.kind in _DAY_ENDS or (event.kind == "jail" and event.reason != "reputation")
+
+
+def day_voters(log, number):
+    opening = next((phase for phase in reversed(log.phases) if phase.name == "day"), None)
+    if opening is None or opening.turn != number:
+        return set()
+    return {
+        event.actor.casefold() for event in log.events[opening.open_index:]
+        if event.kind in ("vote", "day_hit") and event.phase == "day" and not event.unresolved
+    }
 
 
 def read_day_phase(log: LogSnapshot) -> DayPhase:
@@ -82,7 +96,7 @@ def read_day_phase(log: LogSnapshot) -> DayPhase:
             elif phase == "day" and (kind in _EXPLICIT_NIGHT_RESULTS or opening_from_night):
                 opening.append(event)
         elif phase == "day":
-            if kind in _DAY_ENDS or (kind == "jail" and event.reason != "reputation"):
+            if is_day_end(event):
                 phase = "closed"
             elif kind in ("vote", "day_hit"):
                 opening_from_night = False

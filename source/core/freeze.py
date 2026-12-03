@@ -2,6 +2,7 @@ from collections import Counter
 from dataclasses import dataclass, field, replace
 
 from .calc import TWILIGHT, starting_day_hp
+from .finish_off import is_day_end
 from .log_parser import DEFAULT_TURN_SECONDS, LogEvent
 
 
@@ -379,6 +380,8 @@ class FreezeTracker:
     def consume(self, event):
         kind = event.kind
         self.boundary = self.departure = None
+        if kind == "turn" and not event.effective:
+            return
         if self.window is not None and event.index in self.disordered:
             self.window.unreliable = True
         if kind == "turn":
@@ -430,7 +433,7 @@ class FreezeTracker:
             window.missing_roles.clear()
             window.vote_targets = None
             window.vote_excluded.clear()
-        elif kind in {"jail", "automatic_jail", "no_jail", "day_omon", "auto_omon", "end", "acquittal"}:
+        elif kind == "end" or (kind != "close" and is_day_end(event)):
             self._finish_day(event)
             if kind == "day_omon":
                 self.day_omon_at = event.at
@@ -575,6 +578,8 @@ class _FreezeHistory:
         return FreezeTurn(self.number, self.number, self.kind or "day", current), False
 
     def consume(self, event, tracker):
+        if event.kind == "turn" and not event.effective:
+            return
         if event.kind == "turn":
             if self.number:
                 entry, merged = self._entry(self._current(tracker))

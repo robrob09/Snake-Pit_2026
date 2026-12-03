@@ -23,7 +23,7 @@ _PASSWORD_FIELD = re.compile(rb"""\bname\s*=\s*["']?pass\b""", re.I)
 
 
 class MafiaClient:
-    def __init__(self):
+    def __init__(self, *, log_cache_size=2):
         self.site_url = "https://www.mafiaonline.ru"
         self.login_page = "https://www.mafiaonline.ru/"
         self.auth_url = "https://www.mafiaonline.ru/auth.php"
@@ -42,6 +42,7 @@ class MafiaClient:
         self.session = self._new_session()
         self.log_session = self._new_session()
         self._log_cache = {}
+        self._log_cache_size = log_cache_size
         self._log_sequence = 0
         self._presence_party_id = None
         self._vote_revision = 0
@@ -155,6 +156,24 @@ class MafiaClient:
         with self.log_lock:
             self.log_session.close()
 
+    def calc_reader(self):
+        client = MafiaClient(log_cache_size=12)
+        client.site_url, client.api_url, client.timeout = self.site_url, self.api_url, self.timeout
+        client.chat_page_url = self.chat_page_url
+        client.session.trust_env = self.session.trust_env
+        client.session.headers.update(self.session.headers)
+        client.log_session.trust_env = self.log_session.trust_env
+        client.log_session.headers.update(self.log_session.headers)
+        client._backoff = self._backoff
+        return client
+
+    def fetch_display_name_for(self, account):
+        # Copy the authenticated cookies before the read so a slow chat page
+        # cannot hold the session lock used by votes and messages.
+        with account.lock:
+            self.session.cookies = account.session.cookies.copy()
+        return self.fetch_display_name()
+
     def signin(self, login, password):
         with self.lock:
             _, error = self._request(self.session, "get", "landing", self.login_page, authenticated=False)
@@ -223,7 +242,7 @@ class MafiaClient:
                 self._vote_sample = None
                 return error
             state = GamePageParser.parse(response.text)
-            state.update(ok=True, session_lost=False, ping_ms=response.elapsed.total_seconds() * 1000)
+            state.update(ok=True, session_lost=False, ping_ms=response.elapsed.total_seconds() * 1000, revision=revision)
             self._vote_sample = taken, revision, state, {reader}
             return state
 
@@ -303,12 +322,14 @@ class MafiaClient:
             "session_lost": False,
         }
 
-    def send_vote(self, game_id, vote_value, can_send=None):
+    def send_vote(self, game_id, vote_value, can_send=None, *, form_revision=None):
         with self.lock:
             if can_send is not None and not can_send():
                 return self._error("vote cancelled")
             if self._presence_party_id != game_id:
                 return self._error("party changed before vote")
+            if form_revision is not None and form_revision != self._vote_revision:
+                return self._error("vote form changed")
             self._vote_revision += 1
             reply, error = self._request(
                 self.session, "post", "send_vote", self.vote_url, action=True,
@@ -376,8 +397,10 @@ class MafiaClient:
         digest = sha256(content).digest()
         with self._log_parse_lock:
             cached = self._log_cache.get(game_id)
-            if cached and cached[0] == digest:
-                _, log, timeline, _ = cached
+            if cached and cached[3] > sequence:
+                _, log, timeline, _, receipt = cached
+            elif cached and cached[0] == digest:
+                _, log, timeline, _, _ = cached
             else:
                 try:
                     log = LogPageParser.parse(content)
@@ -393,8 +416,8 @@ class MafiaClient:
                         return self._error("log reverted to an active party")
                 timeline = build_freeze_timeline(log)
             if cached is None or cached[3] < sequence:
-                self._log_cache[game_id] = digest, log, timeline, sequence
-                if len(self._log_cache) > 2:
+                self._log_cache[game_id] = digest, log, timeline, sequence, receipt
+                if len(self._log_cache) > self._log_cache_size:
                     oldest = min(self._log_cache, key=lambda key: self._log_cache[key][3])
                     del self._log_cache[oldest]
         return {

@@ -1,6 +1,8 @@
 RUSSIAN = {
     # Menus, sign-in and common controls
     "Modes": "Режимы",
+    "Open in new window": "Открыть в новом окне",
+    "{mode} is already open.": "Режим «{mode}» уже открыт.",
     "Help": "Помощь",
     "User guide": "Справка по режимам",
     "Log out": "Выйти",
@@ -75,6 +77,7 @@ RUSSIAN = {
     "Game is over. Prefire stopped.": "Партия закончилась. Автоголосование остановлено.",
     "Prefire is unavailable.": "Автоголосование недоступно.",
     "Prefire error. {reason}": "Ошибка автоголосования. {reason}",
+    "Vote outcome unknown. Verify it in the game before restarting.": "Результат голосования неизвестен. Проверьте голос в игре перед новым запуском.",
     "Could not vote. {reason}": "Не удалось проголосовать. {reason}",
     "FinishOff is unavailable.": "Добив недоступен.",
     "Offset": "Смещение",
@@ -97,6 +100,9 @@ RUSSIAN = {
     "Click outcome is unknown. Check the vote in the game.": "Результат неизвестен. Проверьте голос в игре.",
     "Voting is unavailable. Click was not performed.": "Голосование недоступно. Голос отменён.",
     "The selected target is unavailable. Click was not performed.": "Выбранная цель недоступна. Голос отменён.",
+    "You have already voted today.": "Вы уже сходили в этом ходу.",
+    "Could not check the voting form. {reason}": "Не удалось проверить форму голосования. {reason}",
+    "The voting form changed. Click was not performed.": "Форма голосования изменилась. Голос отменён.",
 
     # Chat and message editor
     "Send interval": "Интервал отправки",
@@ -110,6 +116,7 @@ RUSSIAN = {
     "Select at least one message.": "Отметьте хотя бы одно сообщение.",
     "Enter a message.": "Введите сообщение.",
     "Use at most 255 characters per message.": "В одном сообщении может быть до 255 символов.",
+    "Message outcome unknown. Check the game chat before restarting.": "Результат отправки неизвестен. Проверьте игровой чат перед новым запуском.",
     "AntiAFK is unavailable.": "Анти-АФК недоступен.",
     "AntiFreeze is unavailable.": "Антимороз недоступен.",
     "Sending a message…": "Отправка сообщения…",
@@ -218,6 +225,7 @@ RUSSIAN = {
     "Turn {turn} is upcoming": "Предстоящий ход {turn}",
     "Current turn: {turn}": "Актуален ход {turn}",
     "{event}. See turn {turn}. The displayed freeze is no longer active.": "{event}. Смотрите ход {turn}. Показанный мороз уже неактуален.",
+    "{event}. See turn {turn}.": "{event}. Смотрите ход {turn}.",
     "Boss’s turn for the next freeze. The displayed freeze is no longer active.": "Ход босса. Показанный мороз уже неактуален.",
     "Turns {first}–{last}": "Ходы {first}–{last}",
     "Turn {turn}": "Ход {turn}",

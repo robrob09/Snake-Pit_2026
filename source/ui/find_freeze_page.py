@@ -511,17 +511,22 @@ class FindFreezePage(QWidget):
             bold = night == "boss_turn" and row == latest
             status = BOSS_LABELS[night if bold else view.status]
             summary, results = _summary(view, self.timeline.players, tr)
+            shows_freeze = bool(results) or view.assessment.has_freeze
             if upcoming := self.timeline.upcoming:
                 if row > latest:
                     notice = tr("Turn {turn} is upcoming", turn=upcoming.first)
                 else:
                     event = "Boss acted. A new freeze is possible" if night == "acted" else BOSS_LABELS[night]
+                    caption = "{event}. See turn {turn}."
+                    if shows_freeze:
+                        caption = "{event}. See turn {turn}. The displayed freeze is no longer active."
                     notice = tr(
-                        "{event}. See turn {turn}. The displayed freeze is no longer active.",
+                        caption,
                         event=tr(event), turn=upcoming.first,
                     )
             elif night == "boss_turn" and latest >= 0:
-                notice = tr("Boss’s turn for the next freeze. The displayed freeze is no longer active.")
+                if shows_freeze:
+                    notice = tr("Boss’s turn for the next freeze. The displayed freeze is no longer active.")
             elif 0 <= row < latest and not self.timeline.is_over:
                 notice = tr("Current turn: {turn}", turn=str(choices[latest].last))
         self.boss_status.setText(tr(status))

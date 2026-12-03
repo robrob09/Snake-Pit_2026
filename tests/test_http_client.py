@@ -156,7 +156,7 @@ class SharedPollTests(unittest.TestCase):
                 self.assertTrue(final["is_over"])
             finally:
                 release.set()
-            self.assertFalse(first.result()["is_over"])
+            self.assertIs(first.result()["log"], final["log"])
         self.assertIs(self.client.fetch_log_state("101")["log"], final["log"])
 
 
@@ -279,6 +279,64 @@ class LoopbackTests(unittest.TestCase):
                 app.processEvents()
                 time.sleep(0.01)
             self.assertFalse(window.isVisible())
+
+    def test_slow_calculator_identity_read_does_not_hold_the_game_session(self):
+        app = QApplication.instance() or QApplication([])
+        app.setQuitOnLastWindowClosed(False)
+        self.client.chat_page_url = f"{self.client.site_url}/chat"
+        self.client.api_url = f"{self.client.site_url}/current"
+        blocked, release = threading.Event(), threading.Event()
+
+        def get(path):
+            if path == "/chat":
+                blocked.set()
+                release.wait(3)
+                body = "<script>const myName = 'Лера';</script>"
+            else:
+                body = {
+                    "/presence": '{"n":0,"u":[]}',
+                    "/current": json.dumps({"r": "ok", "games": [listed(101, "Лера")]}),
+                    "/log/101": game_html(),
+                }[path]
+            return 200, body.encode("utf-8"), {"Content-Type": "text/html; charset=utf-8"}
+
+        self.get_result = get
+        with patch.object(MainWindow, "_ensure_user_json_defaults"), patch.object(MainWindow, "_load_auth"):
+            window = MainWindow()
+        window.client.close()
+        window.client = self.client
+        window._set_session_shell(True)
+        window.show()
+        window.start_workers()
+        calc = window._open_mode_window("calc")
+        try:
+            self.assertTrue(blocked.wait(1.5))
+            checks = self.requests.count(("GET", "/presence"))
+            limit = time.monotonic() + 1.5
+            while self.requests.count(("GET", "/presence")) < checks + 3 and time.monotonic() < limit:
+                app.processEvents()
+                time.sleep(0.01)
+            self.assertGreaterEqual(self.requests.count(("GET", "/presence")), checks + 3)
+            self.assertNotIn(("GET", "/chat"), self.requests)
+            calc.close()
+            self.assertFalse(calc.isVisible())
+        finally:
+            release.set()
+            window.close()
+            limit = time.monotonic() + 2
+            while window.isVisible() and time.monotonic() < limit:
+                app.processEvents()
+                time.sleep(0.01)
+            self.assertFalse(window.isVisible())
+
+    def test_two_modes_cannot_send_from_the_same_voting_form_revision(self):
+        self.assertTrue(self.client.fetch_presence_state()["ok"])
+        self.get_result = (200, vote_form("101").encode("utf-8"), {})
+        form = self.client.fetch_vote_state()
+        self.assertTrue(self.client.send_vote("101", "7", form_revision=form["revision"])["ok"])
+        second = self.client.send_vote("101", "8", form_revision=form["revision"])
+        self.assertEqual(second["error"], "vote form changed")
+        self.assertEqual(self.requests.count(("POST", "/vote")), 1)
 
     def test_failed_socket_recovers_via_next_scheduled_get(self):
         self.assertTrue(self.client.fetch_presence_state()["ok"])

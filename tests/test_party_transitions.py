@@ -14,7 +14,7 @@ from core.calc import CalcParty, calculate_day_lives
 from core.finish_off import LogReceipt
 from core.freeze import build_freeze_timeline
 from core.log_parser import LogPageParser
-from core.workers import LogMonitorWorker
+from core.workers import CalcWorker, LogMonitorWorker
 from ui.main_window import MainWindow
 
 
@@ -28,6 +28,9 @@ class ArchivedTransitionTests(unittest.TestCase):
         cls.app.setQuitOnLastWindowClosed(False)
 
     def setUp(self):
+        closure_log = patch("core.workers.TurnClosureLog")
+        closure_log.start()
+        self.addCleanup(closure_log.stop)
         with patch.object(MainWindow, "_ensure_user_json_defaults"), patch.object(MainWindow, "_load_auth"):
             self.window = MainWindow()
         self.addCleanup(self.window.client.close)
@@ -39,9 +42,10 @@ class ArchivedTransitionTests(unittest.TestCase):
         self.window.show()
         self.client = Mock()
         self.worker = LogMonitorWorker(self.client)
-        self.worker.game_state.connect(self.window.on_game_state)
-        self.worker.log_finalized.connect(self.window.on_log_finalized)
-        self.worker.calc_changed.connect(self.window.on_calc_state)
+        self.worker.game_state.connect(self.window._publish_game_state)
+        self.worker.log_finalized.connect(self.window._publish_final)
+        self.calc = self.window.calc_worker = CalcWorker(self.client, self.client)
+        self.calc.view_changed.connect(self.window._publish_calc_state)
         self.logs = {}
         self.client.fetch_log_state.side_effect = self.read_log
 
@@ -164,14 +168,13 @@ class ArchivedTransitionTests(unittest.TestCase):
         parties = tuple(CalcParty(log.game_id, log.started_at, frozenset()) for log in (live_b, live_a))
         self.client.fetch_current_parties.return_value = {"ok": True, "parties": parties}
         self.client.fetch_display_name.return_value = {"ok": True, "nickname": ""}
-        self.window.log_worker = self.worker
         self.poll(a.game_id, 0, live_a)
         self.window.calc_action.trigger()
         page = self.window.calc_page
         picker = page.party_picker
-        self.worker._refresh_calc()
+        self.calc._poll(0)
         self.assertEqual(picker.currentText(), f"№{a.game_id}")
-        first_id, first_view = self.worker._last_calc
+        first_id, first_view = self.calc._published[0]
         self.assertEqual(page.model.players, calculate_day_lives(live_a))
 
         picker.setFocus()
@@ -179,25 +182,25 @@ class ArchivedTransitionTests(unittest.TestCase):
         self.assertEqual(picker.currentData(), b.game_id)
         self.window.on_calc_state(first_id, first_view)
         self.assertEqual(page.model.players, ())
-        self.worker._refresh_calc()
+        self.calc._poll(0.2)
         self.assertEqual(page.model.players, calculate_day_lives(live_b))
 
         page.party_input.setText(archived.game_id)
         QTest.keyClick(page.party_input, Qt.Key_Return)
-        self.worker._refresh_calc()
+        self.calc._poll(0.4)
         self.assertEqual((picker.currentData(), page.model.players), (archived.game_id, calculate_day_lives(archived)))
         self.poll(b.game_id, 1, live_b)
-        self.worker._refresh_calc()
+        self.calc._poll(1)
         self.assertEqual(picker.currentData(), archived.game_id)
 
         self.window.find_freeze_action.trigger()
         self.window.calc_action.trigger()
-        self.worker._refresh_calc()
+        self.calc._poll(1.2)
         self.assertEqual((picker.currentData(), page.model.players), (b.game_id, calculate_day_lives(live_b)))
 
         self.client.fetch_current_parties.return_value = {"ok": True, "parties": ()}
         self.poll("", 2)
-        self.worker._refresh_calc()
+        self.calc._poll(2)
         self.assertEqual((picker.currentText(), page.status_label.text(), page.model.players), ("", "", ()))
 
     def test_calc_choosing_the_current_party_keeps_its_final_while_untouched_auto_moves_on(self):
@@ -205,7 +208,6 @@ class ArchivedTransitionTests(unittest.TestCase):
         live_a, live_b = self.prefix(a, 3), self.prefix(b, 4)
         parties = tuple(CalcParty(log.game_id, log.started_at, frozenset()) for log in (live_b, live_a))
         self.client.fetch_display_name.return_value = {"ok": True, "nickname": ""}
-        self.window.log_worker = self.worker
 
         for selection in ("auto", "picker", "input"):
             with self.subTest(selection=selection):
@@ -214,30 +216,31 @@ class ArchivedTransitionTests(unittest.TestCase):
                 self.window.calc_action.trigger()
                 page = self.window.calc_page
                 picker = page.party_picker
-                self.worker._refresh_calc()
+                self.calc._poll(0)
                 self.assertEqual(picker.currentData(), a.game_id)
                 if selection == "picker":
                     self.pick_item(picker, picker.currentIndex())
                 elif selection == "input":
                     page.party_input.setText(a.game_id)
                     QTest.mouseClick(page.party_submit, Qt.LeftButton)
-                self.assertEqual(self.worker._calc_request[1], "" if selection == "auto" else a.game_id)
-                self.worker._refresh_calc()
+                self.assertEqual(self.calc._requests[0][1], "" if selection == "auto" else a.game_id)
+                self.calc._poll(0.2)
 
                 self.poll(b.game_id, 1, live_b)
                 self.logs[a.game_id] = a
                 self.worker._refresh_final(1)
                 self.client.fetch_current_parties.return_value = {"ok": True, "parties": parties[:1]}
-                self.worker._refresh_calc()
-                self.worker._refresh_calc()
+                self.calc._poll(1)
+                self.calc._poll(1.2)
                 expected = live_b if selection == "auto" else a
                 self.assertEqual((picker.currentData(), page.model.players), (expected.game_id, calculate_day_lives(expected)))
                 self.window.find_freeze_action.trigger()
                 # Replay the same match from the start in the next Calc session.
                 self.worker = LogMonitorWorker(self.client)
-                self.worker.game_state.connect(self.window.on_game_state)
-                self.worker.calc_changed.connect(self.window.on_calc_state)
-                self.window.log_worker = self.worker
+                self.worker.game_state.connect(self.window._publish_game_state)
+                self.worker.log_finalized.connect(self.window._publish_final)
+                self.calc = self.window.calc_worker = CalcWorker(self.client, self.client)
+                self.calc.view_changed.connect(self.window._publish_calc_state)
 
     def test_finish_off_drops_previous_day_and_target_when_party_changes(self):
         a, b = self.archive(4449136), self.archive(4698887)

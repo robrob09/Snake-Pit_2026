@@ -95,10 +95,19 @@ class FinishOffPage(SessionPage):
         self.target_mode_row_widget.hide()
         self.actions_block.setVisible(available)
 
+    @property
+    def day_key(self):
+        day = self.day_timing
+        return (day.party_id, day.phase.number) if day and day.phase.number else None
+
     def set_presence_state(self, state):
+        previous_day = self.day_key
         party_id = state.get("party_id") if state.get("in_party") else ""
         day = state.get("day_timing")
         self.day_timing = day if day and day.party_id == party_id else None
+        if self.day_key != previous_day:
+            self.set_status("")
+            self.set_schedule(None)
         self._stale = state.get("stale", False)
         day = self.day_timing
         phase = day.phase.name if day else "waiting"
@@ -117,7 +126,7 @@ class FinishOffPage(SessionPage):
         else:
             text = "The first game day has not started yet."
         self.phase_label.set_message(text)
-        self.timing_warning.setVisible(phase == "day" and not day.observed_live)
+        self.timing_warning.setVisible(phase == "day" and not self._stale and not day.observed_live)
         self._apply_default_offset()
         super().set_presence_state(state)
         if not party_id:

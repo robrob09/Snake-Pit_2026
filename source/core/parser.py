@@ -31,7 +31,7 @@ class GamePageParser:
 
         if in_game:
             role = GamePageParser.extract_role(soup)
-            options = GamePageParser.extract_vote_options(soup)
+            options = GamePageParser.extract_vote_options(game_id_field.find_parent("form"))
 
         return {
             "in_game": in_game,
@@ -92,6 +92,8 @@ class GamePageParser:
         options = []
         inputs = soup.select('td.game_ramkab input[type="radio"][name="vote"][value]')
         for radio in inputs:
+            if radio.has_attr("disabled") or radio.find_parent("fieldset", disabled=True):
+                continue
             value = radio.get("value", "").strip()
             vote_row = radio.find_parent("tr")
             if vote_row is None:

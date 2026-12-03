@@ -16,7 +16,7 @@ from PyQt5.QtWidgets import QApplication
 from test_calc import PLAYERS, catalogue, game, hit, jail, listed
 from core.calc import CalcView, calculate_day_lives
 from core.client import MafiaClient
-from core.workers import LogMonitorWorker
+from core.workers import CalcWorker
 from ui.calc_page import MAX_NICKNAME_EXPANSION, PLAYER_ROLE, CalcPage
 from ui.language import Language
 from ui.main_window import MainWindow
@@ -72,23 +72,23 @@ class CalcWorkerTests(unittest.TestCase):
         client = Mock()
         client.fetch_display_name.return_value = {"ok": True, "nickname": ""}
         client.fetch_current_parties.return_value = {"ok": True, "parties": catalogue(listed(101), listed(102))}
-        worker = LogMonitorWorker(client)
+        worker = CalcWorker(client, client)
         emissions = []
-        worker.calc_changed.connect(lambda generation, view: emissions.append((generation, view.game_id)))
-        worker.set_calc_request((1, "101"))
+        worker.view_changed.connect(lambda window, generation, view: emissions.append((window, generation, view.game_id)))
+        worker.set_request(0, (1, "101"))
 
         def get_log(gid):
             if gid == "101":
-                worker.set_calc_request((2, "102"))
+                worker.set_request(0, (2, "102"))
             return {"ok": True, "log": game(game_id=gid)}
 
         client.fetch_log_state.side_effect = get_log
-        worker._refresh_calc()
+        worker._poll(0)
         self.assertEqual(emissions, [])
-        worker._refresh_calc()
-        self.assertEqual(emissions, [(2, "102")])
-        worker.set_calc_request(None)
-        worker._refresh_calc()
+        worker._poll(1)
+        self.assertEqual(emissions, [(0, 2, "102")])
+        worker.set_request(0, None)
+        worker._poll(2)
         self.assertEqual(client.fetch_log_state.call_count, 2)
 
 
@@ -313,12 +313,12 @@ class CalcUiTests(unittest.TestCase):
         self.addCleanup(window.deleteLater)
         window._set_session_shell(True)
         monitor = Mock()
-        window.log_worker = monitor
+        window.calc_worker = monitor
         window.calc_action.trigger()
         self.assertIs(window.stack.currentWidget(), window.calc_page)
-        old_generation = monitor.set_calc_request.call_args.args[0][0]
+        old_generation = monitor.set_request.call_args.args[1][0]
         window.calc_page.party_selected.emit("102")
-        manual_request = monitor.set_calc_request.call_args.args[0]
+        manual_request = monitor.set_request.call_args.args[1]
         self.assertEqual(manual_request[1], "102")
         view = CalcView(self.parties, "101", calculate_day_lives(game()), "ready")
         window.on_calc_state(old_generation, view)
@@ -326,13 +326,13 @@ class CalcUiTests(unittest.TestCase):
         self.assertEqual(window.calc_page.model.rowCount(), 0)
         window.language.select("ru")
         self.assertEqual(window.calc_page.party_picker.currentData(), "102")
-        self.assertEqual(monitor.set_calc_request.call_args.args[0], manual_request)
+        self.assertEqual(monitor.set_request.call_args.args, (0, manual_request))
         window.find_freeze_action.trigger()
-        monitor.set_calc_request.assert_called_with(None)
+        monitor.set_request.assert_called_with(0, None)
         window.calc_action.trigger()
-        reopened = monitor.set_calc_request.call_args.args[0]
+        reopened = monitor.set_request.call_args.args[1]
         self.assertEqual(reopened[1], "")
         self.assertNotEqual(reopened[0], manual_request[0])
         window.on_calc_state(manual_request[0], view)
         self.assertEqual(window.calc_page.model.rowCount(), 0)
-        window.log_worker = None
+        window.calc_worker = None

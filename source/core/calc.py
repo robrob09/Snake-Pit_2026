@@ -136,7 +136,7 @@ class CalcMonitor:
         self._catalogue = ()
         self._catalogue_at = 0
         self._catalogue_stale = False
-        self._ended = set()
+        self._ended = {}
         self._nickname = ""
         self._identity_at = 0
         self._selected = ""
@@ -150,13 +150,16 @@ class CalcMonitor:
         self._players = ()
         self._unmatched_damage = False
 
+    @property
+    def selected(self):
+        return self._selected
+
     def _refresh_catalogue(self, now):
         result = self.client.fetch_current_parties()
         self._catalogue_at = now + max(CATALOGUE_INTERVAL, result.get("retry_after", 0))
         self._catalogue_stale = not result["ok"]
         if result["ok"]:
             self._catalogue = result["parties"]
-            self._ended.intersection_update(party.game_id for party in self._catalogue)
 
     def _refresh_identity(self, now, own_party):
         result = self.client.fetch_display_name()
@@ -166,38 +169,42 @@ class CalcMonitor:
         self._identity_at = now + max(interval, result.get("retry_after", 0))
 
     def _accept_log(self, log):
+        if self._log and self._log.is_over and (not log.is_over or self._log.complete and not log.complete):
+            return
         if log.street_code and log.street_code != TWILIGHT and self._log is None:
             self._log_issue = "wrong_street"
             return
         if log.street_code != TWILIGHT or (self._log and self._log.complete and not log.complete):
             self._stale = True
             return
-        if self._log and self._log.is_over and not log.is_over:
-            return
         if log.is_over:
             self._last_final = log
             if self._log is None or not self._log.is_over:
-                self._ended.add(log.game_id)
+                self._ended[log.game_id] = None
+                if len(self._ended) > 128:
+                    del self._ended[next(iter(self._ended))]
                 self._catalogue_at = 0
         self._log = log
         self._log_issue = ""
         self._stale = False
 
-    def _refresh_log(self, now):
-        had_result = self._log is not None and self._log.is_over
+    def _refresh_log(self, now, *, manual):
+        had_result = self._log is not None and self._log.is_over and self._log.complete
         result = self.client.fetch_log_state(self._selected)
         if result["ok"] and result["log"].game_id == self._selected:
             self._accept_log(result["log"])
         elif self._log is None and result.get("http_status") in (404, 410):
             self._log_issue = "not_found"
-        else:
+        elif not had_result:
             self._stale = True
         if self._log_issue:
-            self._log_at = float("inf")
+            self._log_at = float("inf") if manual else now + CATALOGUE_INTERVAL
         elif self._stale:
             self._log_at = now + max(0.5, result.get("retry_after", 0))
-        elif self._log.is_over:
+        elif self._log.is_over and self._log.complete:
             self._log_at = float("inf") if had_result else now + 1
+        elif self._log.is_over:
+            self._log_at = now + 1
         else:
             self._log_at = 0
 
@@ -211,9 +218,10 @@ class CalcMonitor:
         if request != self._request or own_id != self._own_party:
             self._request, self._own_party = request, own_id
             self._catalogue_at = self._identity_at = 0
-        if finished_log is not None and finished_log.game_id == self._selected:
+        if finished_log is not None and finished_log.game_id == self._selected and finished_log is not self._log:
             self._accept_log(finished_log)
-            self._log_at = float("inf")
+            if finished_log.complete:
+                self._log_at = float("inf")
         if now >= self._catalogue_at:
             self._refresh_catalogue(now)
         if not still_open():
@@ -229,6 +237,8 @@ class CalcMonitor:
         else:
             location = clean(presence.get("location", "")).split(" (")[-1].removesuffix(")").casefold()
             own_twilight = own_id if listed or STREETS.get(location) == TWILIGHT else ""
+        if own_twilight in self._ended:
+            own_twilight = ""
         selected = select_calc_party(parties, own_twilight, self._nickname, manual_id)
         if selected != self._selected:
             self._selected = selected
@@ -236,12 +246,17 @@ class CalcMonitor:
             self._log_at = 0
             self._log_issue = ""
             self._stale = False
+        if finished_log is not None and selected and finished_log.game_id == selected and finished_log is not self._log:
+            self._accept_log(finished_log)
+            if finished_log.complete:
+                self._log_at = float("inf")
         if selected and selected == own_id:
             if own_log is not None and own_log.game_id == selected:
                 self._accept_log(own_log)
-            self._stale |= presence.get("stale", False)
+            if self._log is None or not self._log.is_over or not self._log.complete:
+                self._stale |= presence.get("stale", False)
         elif selected and now >= self._log_at:
-            self._refresh_log(now)
+            self._refresh_log(now, manual=bool(manual_id))
 
         if self._rendered_log is not self._log or self._rendered_nickname != self._nickname:
             self._players = calculate_day_lives(self._log, self._nickname) if self._log else ()
@@ -253,10 +268,10 @@ class CalcMonitor:
             status = self._log_issue
         elif self._stale:
             status = "stale" if self._log else "unavailable"
+        elif self._log and not self._log.complete:
+            status = f"{self._log.state}_incomplete" if self._log.is_over else "incomplete"
         elif self._log and self._log.is_over:
             status = self._log.state
-        elif self._log and not self._log.complete:
-            status = "incomplete"
         elif self._log:
             status = "ready" if starting_day_hp(self._log) is not None else "unsupported"
         else:

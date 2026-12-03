@@ -241,9 +241,9 @@ class FinishOffWorkerTests(unittest.TestCase):
         blocked = threading.Event()
         real_send = self.client.send_vote
 
-        def send(*args):
+        def send(*args, **kwargs):
             blocked.set()
-            return real_send(*args)
+            return real_send(*args, **kwargs)
 
         with patch.object(self.client, "send_vote", side_effect=send):
             self.arm()
@@ -349,7 +349,8 @@ class FinishOffUiTests(unittest.TestCase):
         widget.start_button.click()
         self.assertEqual(requests[-1], {"target": "Анна", "offset_ms": None})
 
-    def test_monitor_tracks_day_while_another_mode_is_open_and_cancels_from_the_ui(self):
+    @patch("core.workers.TurnClosureLog")
+    def test_monitor_tracks_day_while_another_mode_is_open_and_cancels_from_the_ui(self, _closure_log):
         with tempfile.TemporaryDirectory() as workspace:
             with patch("ui.main_window.get_user_data_path", side_effect=lambda name: Path(workspace) / name):
                 window = MainWindow()

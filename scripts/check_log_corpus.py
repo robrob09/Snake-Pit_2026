@@ -20,9 +20,11 @@ from selectolax.lexbor import LexborHTMLParser
 
 sys.path.insert(0, str(ROOT / "source"))
 from core.calc import TWILIGHT, calculate_day_lives
+from core.finish_off import read_day_phase
 from core.freeze import BOSS_TIMEOUT_END, BOSS_TIMEOUT_START, FreezeTracker, _FreezeHistory, analyze_freeze, build_freeze_timeline
 from core.log_parser import SERVER_ZONE
 from core.parser import LogPageParser
+from core.turn_closures import timeout_rows
 
 
 RESULTS = {0: "stopped", 1: "draw", 2: "law", 3: "mafia", 4: "maniac", 5: "yakuza"}
@@ -354,8 +356,71 @@ def _verify_turns(log):
     return counts, problems
 
 
+def _verify_runtime(log):
+    counts = Counter()
+    problems = []
+    if not log.complete:
+        return counts, problems
+    counts["logs"] += 1
+    replay = replace(log, state="active")
+    entries = list(timeout_rows(log))
+    rows = {entry[1:4]: entry for entry in entries}
+    if len(rows) != len(entries):
+        problems.append("duplicate journal entry")
+    occurrences = Counter()
+    for phase in log.phases:
+        if phase.name == "prepare" or not phase.turn or not phase.observed:
+            continue
+        opening = log.events[phase.open_index]
+        key = phase.turn, phase.name
+        occurrences[key] += 1
+        row = rows.pop((str(phase.turn), phase.name, str(occurrences[key])), None)
+        active = read_day_phase(replace(replay, events=log.events[:phase.open_index + 1]))
+        expected = "day" if phase.name == "day" else "night"
+        counts[f"finishoff/{expected}_opens"] += 1
+        if active.name != expected:
+            problems.append(f"FinishOff shows {active.name} at the opening of {phase.name} in turn {phase.turn}, row {opening.index}")
+        if phase.close_index is not None and phase.name == "day":
+            counts["finishoff/day_closes"] += 1
+            ended = read_day_phase(replace(replay, events=log.events[:phase.close_index + 1]))
+            if ended.name == "day":
+                problems.append(f"FinishOff kept voting open after the warning in turn {phase.turn}, row {phase.close_index}")
+        duration = 60 if phase.name == "boss" else log.duration_seconds
+        if phase.close_index is not None and opening.clock:
+            warning = log.events[phase.close_index]
+            if warning.clock:
+                elapsed = warning.at - opening.at
+                if elapsed < duration - 2:
+                    counts[f"journal/early/{phase.name}"] += 1
+                    if row is not None:
+                        problems.append(f"recorded early warning at {warning.index}")
+                elif phase.name in {"day", "night", "yakuza"}:
+                    between = log.events[phase.open_index + 1:phase.close_index]
+                    no_play = all(event.kind in {"chat", "private_chat", "whisper", "notice"} for event in between)
+                    following = log.events[phase.close_index + 1:phase.close_index + 5]
+                    clean_boundary = any(event.kind == "phase" or event.kind == "turn" for event in following) and not any(
+                        event.kind in {"end", "exit", "timeout", "day_hit", "vote", "attack", "night_hit", "check", "heal", "guard", "freeze", "freeze_failed", "lawyer", "hooligan"}
+                        and event.at is not None and event.at <= warning.at
+                        for event in following
+                    )
+                    if no_play and clean_boundary:
+                        counts[f"journal/no_actions/{phase.name}"] += 1
+                        if row is None:
+                            problems.append(f"omitted timed-out {phase.name} without actions in turn {phase.turn}, row {warning.index}")
+        if row is not None:
+            counts[f"journal/recorded/{phase.name}"] += 1
+            _, _, _, _, opened, closed, timer, offset, evidence = row
+            holder = next((event for event in log.events[opening.index + 1:]
+                           if event.clock == closed and (event.kind == "close" if evidence == "warning" else event.kind == "phase")), None)
+            if phase.name == "auto_night" or not opened or not closed or timer != duration or offset < -2000 or holder is None:
+                problems.append(f"inconsistent journal entry {row}")
+    if rows:
+        problems.append(f"journal entries without matching phases: {list(rows)}")
+    return counts, problems
+
+
 def _verify(task):
-    root, row, case, check_calc, check_turns = task
+    root, row, case, check_calc, check_turns, check_runtime = task
     game_id, day, street, constructor, total_players, result, digest = row
     began = perf_counter()
     try:
@@ -443,6 +508,7 @@ def _verify(task):
         "timing": timing,
         "calc": calc,
         "turns": _verify_turns(log) if check_turns else (Counter(), []),
+        "runtime": _verify_runtime(log) if check_runtime else (Counter(), []),
         "ms": 1000 * (perf_counter() - began),
     }
 
@@ -469,7 +535,7 @@ def _saved_results(args):
     else:
         wanted = set(map(int, case_map))
     missing = sorted(wanted - {row[0] for row in rows})
-    tasks = ((args.corpus, row, case_map.get(str(row[0]), {}), args.calc, args.turns) for row in rows)
+    tasks = ((args.corpus, row, case_map.get(str(row[0]), {}), args.calc, args.turns, getattr(args, "runtime", False)) for row in rows)
     return (status, day_status, missing, tasks, download_errors, index_errors)
 
 
@@ -515,6 +581,8 @@ def check(args):
     calc_problems = []
     turn_counts = Counter()
     turn_problems = []
+    runtime_counts = Counter()
+    runtime_problems = []
     extra_logs = []
     with ProcessPoolExecutor(max_workers=args.jobs) as pool:
         for result in pool.map(_verify, tasks, chunksize=8):
@@ -554,6 +622,9 @@ def check(args):
             turn_checks, problems = result["turns"]
             turn_counts.update(turn_checks)
             turn_problems.extend((gid, message) for message in problems)
+            runtime_checks, problems = result["runtime"]
+            runtime_counts.update(runtime_checks)
+            runtime_problems.extend((gid, message) for message in problems)
     for path in args.extra_calc_log:
         try:
             data = path.read_bytes()
@@ -577,6 +648,10 @@ def check(args):
             turn_checks, problems = _verify_turns(log)
             turn_counts.update(turn_checks)
             turn_problems.extend((log.game_id, message) for message in problems)
+        if getattr(args, "runtime", False):
+            runtime_checks, problems = _verify_runtime(log)
+            runtime_counts.update(runtime_checks)
+            runtime_problems.extend((log.game_id, message) for message in problems)
         extra_logs.append(log.game_id)
     timings.sort()
     elapsed = perf_counter() - began
@@ -613,6 +688,8 @@ def check(args):
         report["calc"] = {"checks": calc_counts, "extra_logs": extra_logs, "disagreements": calc_problems}
     if args.turns:
         report["turn_history"] = {"choices": turn_counts, "disagreements": turn_problems}
+    if getattr(args, "runtime", False):
+        report["runtime"] = {"checks": runtime_counts, "disagreements": runtime_problems}
     dest = args.report or args.corpus / ("calc-verification.json" if args.calc else "verification.json")
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(".tmp")
@@ -625,7 +702,9 @@ def check(args):
     if args.turns:
         choices = sum(count for key, count in turn_counts.items() if not key.endswith("/merged"))
         print(f"FindFreeze checked {choices} turn choices across archive and public views, {len(turn_problems)} disagreements.")
-    return int(not timings or bool(failures or missing or freeze_disagreements or calc_problems or turn_problems))
+    if getattr(args, "runtime", False):
+        print(f"FinishOff and turn journal checked {runtime_counts['logs']} logs, {len(runtime_problems)} disagreements.")
+    return int(not timings or bool(failures or missing or freeze_disagreements or calc_problems or turn_problems or runtime_problems))
 
 
 if __name__ == "__main__":
@@ -638,6 +717,7 @@ if __name__ == "__main__":
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--calc", action="store_true", help="verify Calc lives, roles and statuses against the archive")
     parser.add_argument("--turns", action="store_true", help="verify FindFreeze's turn history and summaries during public replay")
+    parser.add_argument("--runtime", action="store_true", help="verify FinishOff day boundaries and the turn timer journal")
     parser.add_argument("--extra-calc-log", action="append", type=Path, default=[], help="also verify a standalone Twilight HTML or HTML.GZ log")
     arguments = parser.parse_args()
     if arguments.extra_calc_log:

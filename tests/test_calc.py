@@ -357,3 +357,20 @@ class CalcMonitorTests(unittest.TestCase):
         self.assertIsNone(self.monitor.poll(self.request, {}, None, 0, still_open=lambda: False))
         self.client.fetch_display_name.assert_not_called()
         self.client.fetch_log_state.assert_not_called()
+
+    def test_incomplete_finish_can_be_replaced_and_later_errors_keep_the_confirmed_result(self):
+        final = game(hit("Лера", 7), finished=True)
+        partial = replace(final, complete=False, events=())
+        self.client.fetch_log_state.side_effect = [
+            {"ok": True, "log": partial}, {"ok": True, "log": final}, {"ok": False, "error_kind": "read_timeout"},
+        ]
+        self.assertEqual(self.poll(0, manual=(1, "101")).status, "finished_incomplete")
+        full = self.poll(1, manual=(1, "101"))
+        self.assertEqual((full.status, full.players[0].hp), ("finished", 13))
+        stale = self.poll(2, manual=(1, "101"), presence={"stale": True})
+        self.assertEqual((stale.status, stale.players[0].hp), ("finished", 13))
+
+    def test_automatic_selection_can_retry_a_bad_catalogue_id_response(self):
+        self.client.fetch_log_state.side_effect = [{"ok": False, "http_status": 404}, {"ok": True, "log": game()}]
+        self.assertEqual(self.poll(0).status, "not_found")
+        self.assertEqual(self.poll(1).status, "ready")
