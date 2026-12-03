@@ -48,7 +48,7 @@ class FinishOffPage(SessionPage):
         offset_row.addStretch(1)
         self.targets_block.layout().addLayout(offset_row)
 
-        self.timing_warning = QLabel()
+        self.timing_warning = MessageLabel(self.language)
         self.timing_warning.setStyleSheet("color: #8a6d00;")
         self.timing_warning.setWordWrap(True)
         self.timing_warning.hide()
@@ -72,7 +72,6 @@ class FinishOffPage(SessionPage):
         self.reset_offset_button.setText(tr("Reset offset"))
         self.reset_offset_button.setAccessibleName(tr("Use the automatic offset"))
         self.reset_offset_button.setToolTip(tr("Use the automatic offset"))
-        self.timing_warning.setText(tr("The exact end time of this day cannot be calculated."))
         self.schedule_label.setToolTip(tr("Scheduled send time in your local time zone"))
 
     def _can_start(self):
@@ -126,7 +125,12 @@ class FinishOffPage(SessionPage):
         else:
             text = "The first game day has not started yet."
         self.phase_label.set_message(text)
-        self.timing_warning.setVisible(phase == "day" and not self._stale and not day.observed_live)
+        if phase == "day" and not self._stale and not day.observed_live:
+            warning = "The day start was estimated from the log." if day.estimated else "The log has no usable start time for this day."
+        else:
+            warning = ""
+        self.timing_warning.set_message(warning)
+        self.timing_warning.setVisible(bool(warning))
         self._apply_default_offset()
         super().set_presence_state(state)
         if not party_id:
@@ -136,18 +140,18 @@ class FinishOffPage(SessionPage):
         super().set_available_players(players)
         self._sync_start()
 
-    def _apply_default_offset(self):
-        if self._automatic_offset:
-            day = self.day_timing
-            with QSignalBlocker(self.offset_spin):
-                self.offset_spin.setValue(day.default_offset_ms if day else LIVE_OFFSET_MS)
-
     def _mark_manual_offset(self):
         self._automatic_offset = False
 
     def _reset_offset(self):
         self._automatic_offset = True
         self._apply_default_offset()
+
+    def _apply_default_offset(self):
+        if self._automatic_offset:
+            day = self.day_timing
+            with QSignalBlocker(self.offset_spin):
+                self.offset_spin.setValue(day.default_offset_ms if day else LIVE_OFFSET_MS)
 
     def reset_selection_to_default(self):
         super().reset_selection_to_default()
@@ -162,8 +166,11 @@ class FinishOffPage(SessionPage):
     def set_schedule(self, click_at):
         if click_at is not None:
             local_time = datetime.fromtimestamp(time.time() + click_at - time.monotonic())
-            clock = local_time.strftime("%H:%M:%S.%f")[:-3]
-            self.schedule_label.set_message(Message("Click will be performed at {time}", time=clock))
+            if self.day_timing and self.day_timing.estimated:
+                self.schedule_label.set_message(Message("Approximate send time {time}", time=local_time.strftime("%H:%M:%S")))
+            else:
+                clock = local_time.strftime("%H:%M:%S.%f")[:-3]
+                self.schedule_label.set_message(Message("Click will be performed at {time}", time=clock))
         else:
             self.schedule_label.set_message("")
         self.schedule_label.setVisible(click_at is not None)

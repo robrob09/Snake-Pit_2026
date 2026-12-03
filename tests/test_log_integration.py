@@ -19,6 +19,11 @@ from core.workers import AntiAfkWorker, AntiFreezeWorker, FastVoteWorker, LogMon
 from ui.main_window import MainWindow
 
 
+def finish_archive_refresh(worker, now):
+    party, tries = worker._take_final(now)
+    worker._finish_final(party, tries, worker.client.fetch_log_state(party), now)
+
+
 def response(status, text):
     reply = requests.Response()
     reply.status_code = status
@@ -212,7 +217,7 @@ class WorkerTests(unittest.TestCase):
         worker.log_finalized.connect(completed.append)
         worker._party_state(game_state(), 0)
         lobby = worker._party_state(game_state(""), 1)
-        worker._refresh_final(1)
+        finish_archive_refresh(worker, 1)
         self.assertEqual(completed, [archive])
         self.assertNotIn("log", lobby)
 
@@ -228,7 +233,7 @@ class WorkerTests(unittest.TestCase):
         ]
         worker = LogMonitorWorker(client)
         self.assertIs(worker._party_state(game_state(), 0)["log"], previews[0])
-        worker._refresh_final(1)
+        finish_archive_refresh(worker, 1)
         state = worker._party_state(game_state(), 2)
         self.assertIs(state["log"], previews[1])
         self.assertFalse(state["in_party"])
@@ -298,6 +303,7 @@ class WorkerTests(unittest.TestCase):
             system("59:30", "Наступил день."),
         ]))
         try:
+            window._set_session_shell(True)
             window.on_game_state(dict(game_state(), freeze_timeline=build_freeze_timeline(snapshot), stale=True))
             window.find_freeze_action.trigger()
             mode = window.find_freeze_page

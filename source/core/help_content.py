@@ -13,10 +13,11 @@ HELP_CONTENT = {
         ),
         "finishoff": (
             "During the day, choose a target and press Start. The app schedules one vote "
-            "near the end of the day and shows the time on your computer’s clock.\n\n"
+            "near the end of the day and shows the time on your computer’s clock. If the tracker missed the opening, "
+            "it estimates the start from the log and marks the send time as approximate.\n\n"
             "Set a negative offset to vote earlier or a positive one to vote later. "
-            "Scroll in 20 ms steps. Reset offset restores −2000 ms if the app saw the day start and −3000 ms "
-            "if it had to estimate the start. A manual offset lasts until you leave this mode.\n\n"
+            "Scroll in 20 ms steps. Reset offset restores −2000 ms for an observed start and −3000 ms for "
+            "an estimated start. A manual offset lasts until you leave this mode.\n\n"
             "The app cancels the vote if it can’t confirm that voting is still open. "
             "You can also cancel with Stop or the emergency key."
         ),
@@ -58,10 +59,12 @@ HELP_CONTENT = {
         ),
         "finishoff": (
             "Днём выберите цель и нажмите «Старт». Приложение запланирует один голос ближе к концу дня "
-            "и покажет время по часам компьютера.\n\n"
+            "и покажет время по часам компьютера. Если трекер пропустил начало дня, он оценит его по логу "
+            "и пометит время отправки как приблизительное.\n\n"
             "Отрицательное смещение сдвигает голос раньше, положительное — позже. "
-            "Прокрутка меняет смещение на 20 мс за шаг. Кнопка «Вернуть» установит −2000 мс, если приложение увидело начало дня, "
-            "и −3000 мс, если время пришлось оценить по логу. Ручное смещение действует до выхода из режима.\n\n"
+            "Прокрутка меняет смещение на 20 мс за шаг. Кнопка «Вернуть» установит −2000 мс при замере начала дня "
+            "и −3000 мс при расчёте по логу. "
+            "Ручное смещение действует до выхода из режима.\n\n"
             "Если приложение не сможет проверить, что голосование ещё открыто, оно отменит голос. "
             "Отменить голос также можно кнопкой «Стоп» или клавишей остановки."
         ),

@@ -1,13 +1,15 @@
 ﻿import threading
 import time
 import random
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from math import isfinite
 
 from PyQt5.QtCore import QThread, pyqtSignal
 
-from .calc import CalcMonitor
+from .calc import CATALOGUE_INTERVAL, CalcMonitor
 from .messages import Message, request_error
-from .finish_off import DayTracker, day_voters, read_day_phase
+from .finish_off import DayTiming, DayTracker, day_voters, read_day_phase
 from .refresh import DEFAULT_REFRESH_MS, REFRESH_STEP_MS
 from .turn_closures import TurnClosureLog
 
@@ -338,7 +340,17 @@ class _FinishOffVote:
     day: int
     target: str
     offset_ms: int | None
-    ping_ms: float
+
+
+@dataclass(frozen=True)
+class _PreparedVote:
+    vote: _FinishOffVote
+    day: DayTiming
+    click_at: float
+    checked_at: float
+    log_at: float
+    option: dict
+    revision: int | None
 
 
 class FinishOffWorker(QThread):
@@ -356,6 +368,8 @@ class FinishOffWorker(QThread):
     MAX_LATENESS = 0.05
     MAX_CHECK_AGE = 1.25
     MAX_LOG_AGE = 0.45
+    PRECISE_WAIT_SECONDS = 0.024
+    FINAL_SPIN_SECONDS = 0.001
 
     def __init__(self, client):
         super().__init__()
@@ -386,7 +400,7 @@ class FinishOffWorker(QThread):
         with self._lock:
             if self._stopped or self._vote is not None:
                 return None
-            vote = _FinishOffVote(day.party_id, day.phase.number, target, offset_ms, self._state.get("ping_ms") or 0)
+            vote = _FinishOffVote(day.party_id, day.phase.number, target, offset_ms)
             self._vote = vote
             self._blocked = self._block_reason(self._state, vote)
         self._wake.set()
@@ -431,6 +445,19 @@ class FinishOffWorker(QThread):
                 and now - log_at <= self.MAX_LOG_AGE
             )
 
+    def _wait_until(self, deadline):
+        while not self._wake.is_set():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            if remaining > self.PRECISE_WAIT_SECONDS:
+                # Windows event waits can round up to a clock tick. Reserve
+                # the last part for sleep's high-resolution waitable timer.
+                self._wake.wait(remaining - self.PRECISE_WAIT_SECONDS)
+            elif remaining > self.FINAL_SPIN_SECONDS:
+                time.sleep(remaining - self.FINAL_SPIN_SECONDS)
+        return True
+
     def run(self):
         shown_plan = prepared = unverified = None
         while True:
@@ -449,7 +476,11 @@ class FinishOffWorker(QThread):
 
             day = state["day_timing"]
             offset_ms = day.default_offset_ms if vote.offset_ms is None else vote.offset_ms
-            click_at = day.click_at(offset_ms, vote.ping_ms)
+            ready = prepared is not None and prepared.vote is vote and prepared.day == day
+            vote_rtt = self._rtt_ms(state.get("vote_ping_ms"))
+            if vote_rtt is None:
+                vote_rtt = self._rtt_ms(state.get("ping_ms"))
+            click_at = prepared.click_at if ready else day.click_at(offset_ms, vote_rtt or 0)
             plan = vote, click_at
             if shown_plan != plan:
                 self.plan_changed.emit(*plan)
@@ -459,19 +490,22 @@ class FinishOffWorker(QThread):
             if now > click_at + self.MAX_LATENESS:
                 self._complete(vote, self.UNVERIFIED if unverified == (vote, day) else self.TOO_LATE)
                 continue
-            if prepared is None or prepared[:2] != (vote, day):
+            if not ready:
                 if now >= click_at:
                     self._complete(vote, self.UNVERIFIED if unverified == (vote, day) else self.TOO_LATE)
                     continue
                 # Start the uncached form and log reads early enough to send at
                 # the scheduled time without adding their two round trips.
-                log_rtt = state.get("log_ping_ms", 0) / 1000
-                lead = min(1.0, max(0.18, 0.07 + 2 * (vote.ping_ms / 1000 + log_rtt)))
+                log_rtt = (self._rtt_ms(state.get("log_ping_ms")) or 0) / 1000
+                lead = min(1.0, max(0.18, 0.07 + 2 * ((vote_rtt or 0) / 1000 + log_rtt)))
                 if now < click_at - lead:
-                    self._wake.wait(click_at - lead - now)
+                    if click_at - lead - now > 0.5:
+                        self._wake.wait(0.5)
+                    else:
+                        self._wait_until(click_at - lead)
                     continue
                 log_lead = min(0.5, 0.035 + 1.5 * log_rtt)
-                prepared = self._prepare_vote(vote, day, now, click_at - log_lead)
+                prepared = self._prepare_vote(vote, day, offset_ms, log_lead)
                 if prepared is None:
                     # The next poll can confirm late opening evidence and update
                     # the plan. Never send using the superseded timing.
@@ -479,16 +513,17 @@ class FinishOffWorker(QThread):
                     self._wake.wait(max(0, click_at + self.MAX_LATENESS - time.monotonic()))
                 continue
             if now < click_at:
-                self._wake.wait(click_at - now)
+                self._wait_until(click_at)
                 continue
 
-            _, _, checked_at, log_at, option, revision = prepared
             result = self.client.send_vote(
-                vote.party_id, option["value"], lambda: self._can_send(vote, day, click_at, checked_at, log_at),
-                form_revision=revision,
+                vote.party_id, prepared.option["value"],
+                lambda: self._can_send(vote, day, click_at, prepared.checked_at, prepared.log_at),
+                form_revision=prepared.revision,
+                deadline=click_at + self.MAX_LATENESS,
             )
             if result["ok"]:
-                self._complete(vote, Message("Click performed. Voted for {target}.", target=option["name"]), is_error=False)
+                self._complete(vote, Message("Click performed. Voted for {target}.", target=prepared.option["name"]), is_error=False)
             elif result.get("uncertain"):
                 self._complete(vote, "Click outcome is unknown. Check the vote in the game.")
             elif result["error"] == "vote cancelled":
@@ -508,11 +543,9 @@ class FinishOffWorker(QThread):
             else:
                 self._complete(vote, Message("Could not vote. {reason}", reason=request_error(result)))
 
-    def _prepare_vote(self, vote, day, checked_at, check_log_at):
+    def _prepare_vote(self, vote, day, offset_ms, log_lead):
+        checked_at = time.monotonic()
         form = self.client.fetch_vote_state()
-        delay = check_log_at - time.monotonic()
-        if delay > 0:
-            self._wake.wait(delay)
         with self._lock:
             if self._vote is not vote or self._blocked or self._state.get("day_timing") != day:
                 return None
@@ -521,6 +554,15 @@ class FinishOffWorker(QThread):
             return self._reject_vote(vote, reason)
         if form["game_id"] and form["game_id"] != vote.party_id:
             return self._reject_vote(vote, self.PARTY_CHANGED)
+        rtt = self._rtt_ms(form.get("ping_ms"))
+        if rtt is None:
+            return self._reject_vote(vote, self.UNVERIFIED)
+        checked_at = form.get("request_at", checked_at)
+        click_at = day.click_at(offset_ms, rtt)
+        if self._wait_until(click_at - log_lead):
+            with self._lock:
+                if self._vote is not vote or self._blocked or self._state.get("day_timing") != day:
+                    return None
         live = self.client.fetch_log_state(vote.party_id)
         with self._lock:
             if self._vote is not vote or (not self._blocked and self._state.get("day_timing") != day):
@@ -528,7 +570,7 @@ class FinishOffWorker(QThread):
             blocked = self._blocked
         if blocked:
             return self._reject_vote(vote, blocked)
-        if not live["ok"]:
+        if not live["ok"] or live["receipt"].cached:
             reason = self.UNVERIFIED
         else:
             log = live["log"]
@@ -548,7 +590,7 @@ class FinishOffWorker(QThread):
             elif (option := find_vote_option(form["options"], vote.target)) is None:
                 reason = self.TARGET_UNAVAILABLE
             elif phase == day.phase and log.duration_seconds == day.duration_seconds:
-                return vote, day, checked_at, live["receipt"].sampled_at, option, form.get("revision")
+                return _PreparedVote(vote, day, click_at, checked_at, live["receipt"].sampled_at, option, form.get("revision"))
             else:
                 return None
         return self._reject_vote(vote, reason)
@@ -558,6 +600,11 @@ class FinishOffWorker(QThread):
             reason = self._blocked or reason
         self._complete(vote, reason)
         self._wake.set()
+
+    @staticmethod
+    def _rtt_ms(value):
+        valid = isinstance(value, (int, float)) and not isinstance(value, bool) and isfinite(value) and value >= 0
+        return value if valid else None
 
 
 class AntiAfkWorker(QThread):
@@ -832,6 +879,8 @@ class CalcWorker(QThread):
         self._monitors = {}
         self._published = {}
         self._reads = {}
+        self._shared_reads = {}
+        self._poll_at = 0
 
     def stop_thread(self):
         self._stopped.set()
@@ -868,13 +917,21 @@ class CalcWorker(QThread):
             self._reads[key] = fetch(*args)
         return self._reads[key]
 
+    def _read_metadata(self, key, fetch, *args):
+        taken, interval, result = self._shared_reads.get(key, (0, 0, None))
+        if not 0 <= self._poll_at - taken < interval:
+            result = fetch(*args)
+            interval = max(CATALOGUE_INTERVAL, result.get("retry_after", 0))
+            self._shared_reads[key] = self._poll_at, interval, result
+        return result
+
     def fetch_current_parties(self):
-        return self._read_once("catalogue", self._public_client.fetch_current_parties)
+        return self._read_metadata("catalogue", self._public_client.fetch_current_parties)
 
     def fetch_display_name(self):
         if self._public_client is self.client:
-            return self._read_once("identity", self.client.fetch_display_name)
-        return self._read_once("identity", self._public_client.fetch_display_name_for, self.client)
+            return self._read_metadata("identity", self.client.fetch_display_name)
+        return self._read_metadata("identity", self._public_client.fetch_display_name_for, self.client)
 
     def fetch_log_state(self, game_id):
         return self._read_once(game_id, self._public_client.fetch_log_state, game_id)
@@ -883,6 +940,7 @@ class CalcWorker(QThread):
         with self._lock:
             requests, presence, finals = self._requests.copy(), self._presence, self._finals.copy()
         self._reads.clear()
+        self._poll_at = now
         for window_id in self._monitors.keys() - requests.keys():
             del self._monitors[window_id]
             self._published.pop(window_id, None)
@@ -921,6 +979,7 @@ class CalcWorker(QThread):
 
 class LogMonitorWorker(QThread):
     SESSION_EXPIRED_TEXT = "Connection lost. Please sign in again."
+    FORM_REFRESH_SECONDS = 1.0
 
     game_state = pyqtSignal(object)
     players_changed = pyqtSignal(object)
@@ -933,6 +992,8 @@ class LogMonitorWorker(QThread):
         self.client = client
         self._stopped = threading.Event()
         self._wake = threading.Event()
+        self._presence_wake = threading.Event()
+        self._presence = None
         self._interval_ms = interval_ms
         self._last_players = []
         self._last_state = None
@@ -940,8 +1001,9 @@ class LogMonitorWorker(QThread):
         self._log = None
         self._day_tracker = DayTracker()
         self._day_timing = None
-        self._turn_closures = TurnClosureLog()
+        self._turn_closures = TurnClosureLog(self._day_tracker.turns)
         self._log_failures = 0
+        self._log_stale = False
         self._next_log_at = 0
         self._party_finished = False
         self._finished_log = None
@@ -950,10 +1012,12 @@ class LogMonitorWorker(QThread):
     def stop_thread(self):
         self._stopped.set()
         self._wake.set()
+        self._presence_wake.set()
 
     def set_interval_ms(self, value):
         self._interval_ms = max(REFRESH_STEP_MS, value)
         self._wake.set()
+        self._presence_wake.set()
 
     @staticmethod
     def _backoff(failures):
@@ -974,32 +1038,36 @@ class LogMonitorWorker(QThread):
             self._finished_log = log
             self.log_finalized.emit(log, log_state.get("freeze_timeline"))
 
-    def _refresh_final(self, now):
+    def _take_final(self, now):
         party = next((party for party, (_, after) in self._pending_finals.items() if now >= after), None)
-        if party is None:
-            return
-        tries, _ = self._pending_finals.pop(party)
-        started = time.monotonic()
-        log_state = self.client.fetch_log_state(party)
-        if self._stopped.is_set():
+        if party is not None:
+            tries, _ = self._pending_finals.pop(party)
+            return party, tries
+        return None
+
+    def _finish_final(self, party, tries, log_state, now):
+        if self._stopped.is_set() or (party == self._party and not self._party_finished):
             return
         if log_state["ok"]:
             log = log_state["log"]
             saved = self._turn_closures.record(log)
             if not log_state["is_over"]:
-                self._pending_finals[party] = 0, time.monotonic() + 8
+                self._pending_finals[party] = 0, now + 8
                 return
             if party == self._party:
                 self._log = log_state
             self._remember_final(log_state)
             if saved and log.complete:
+                self._day_tracker.turns.discard(party)
                 return
         if tries < 5:
             delay = max(min(8, 2 ** tries), log_state.get("retry_after", 0))
             increment = log_state.get("error_kind") != "backoff"
-            self._pending_finals[party] = tries + increment, now + (time.monotonic() - started) + delay
+            self._pending_finals[party] = tries + increment, now + delay
+        else:
+            self._day_tracker.turns.discard(party)
 
-    def _party_state(self, state, now):
+    def _party_state(self, state, now, *, use_latest_presence=False):
         party = state["party_id"]
         if party != self._party:
             if self._party and not self._party_finished:
@@ -1011,25 +1079,35 @@ class LogMonitorWorker(QThread):
             self._day_timing = None
             self._day_tracker.mark_gap()
             self._log_failures = 0
+            self._log_stale = False
             self._next_log_at = 0
-        state = dict(state)
         if party and not self._party_finished and now >= self._next_log_at:
+            interval = self._interval_ms / 1000
+            due = self._next_log_at
+            base = due if now - due < interval / 2 else now
+            self._next_log_at = base + interval
             started = time.monotonic()
             log_state = self.client.fetch_log_state(party)
+            receipt = log_state.get("receipt")
             if log_state["ok"]:
-                self._log = log_state
                 self._log_failures = 0
-                if not self._stopped.is_set():
-                    self._turn_closures.record(log_state["log"])
-                if receipt := log_state.get("receipt"):
+                self._log_stale = bool(receipt is not None and receipt.cached or not log_state["log"].complete)
+                if receipt is not None and receipt.cached:
+                    self._day_tracker.mark_gap()
+                else:
+                    self._log = log_state
+                if receipt is not None and not receipt.cached:
                     self._day_timing = self._day_tracker.observe(log_state["log"], receipt, self._interval_ms)
             else:
                 self._day_tracker.mark_gap()
+                self._log_stale = True
                 self._log_failures += 1
                 self._next_log_at = now + (time.monotonic() - started) + max(self._backoff(self._log_failures), log_state.get("retry_after", 0))
                 if log_state.get("error_kind") != "backoff":
                     self.monitor_error.emit(Message("Could not read the log. {reason}", reason=request_error(log_state)))
 
+        latest = self._presence if use_latest_presence else None
+        state = dict(latest if latest is not None and latest["party_id"] == party else state)
         if self._log:
             state.update(players=self._log["players"], log=self._log["log"], freeze=self._log["freeze"])
             if self._day_timing is not None:
@@ -1039,7 +1117,7 @@ class LogMonitorWorker(QThread):
                 state["freeze_timeline"] = timeline
         elif party:
             state["players"] = [option["name"] for option in state.get("options", ())]
-        if self._log_failures:
+        if self._log_stale:
             state["stale"] = True
         if self._log and self._log["is_over"] and not self._party_finished:
             self._party_finished = True
@@ -1049,34 +1127,103 @@ class LogMonitorWorker(QThread):
             state.update(in_party=False, party_id="", game_id="", role="", options=[], can_vote=False, players=[])
         return state
 
-    def run(self):
+    def _record_current(self, state):
+        if not state.get("stale") and (log := state.get("log")) is not None:
+            self._turn_closures.record(log)
+
+    def _publish_presence(self, state):
+        self._presence = state
+        self._wake.set()
+
+    def _update_presence_error(self, state):
+        if state.get("session_lost"):
+            self.session_expired.emit(self.SESSION_EXPIRED_TEXT)
+            self.stop_thread()
+        elif state.get("error_kind") != "backoff":
+            self.monitor_error.emit(Message("Could not update game status. {reason}", reason=request_error(state)))
+
+    def _poll_presence(self):
         failures = 0
-        while True:
-            self._wake.clear()
-            if self._stopped.is_set():
-                break
+        form, form_party, next_form = {}, "", 0
+        while not self._stopped.is_set():
+            self._presence_wake.clear()
             cycle_start = time.monotonic()
-            state = self.client.fetch_game_state(max_age_ms=self._interval_ms)
+            presence = self.client.fetch_presence_state()
             if self._stopped.is_set():
                 break
-            if not state["ok"]:
-                self._day_tracker.mark_gap()
-                if state.get("session_lost"):
-                    self.session_expired.emit(self.SESSION_EXPIRED_TEXT)
-                    break
+            if not presence["ok"]:
                 failures += 1
-                if state.get("error_kind") != "backoff":
-                    self.monitor_error.emit(Message("Could not update game status. {reason}", reason=request_error(state)))
-                if self._last_state:
-                    self._publish(dict(self._last_state, stale=True, ping_ms=None))
+                if self._presence:
+                    self._publish_presence(dict(self._presence, stale=True, ping_ms=None, vote_ping_ms=None))
+                self._update_presence_error(presence)
             else:
                 failures = 0
-                state = self._party_state(state, time.monotonic())
-                if self._stopped.is_set():
-                    break
-                self._publish(state)
-            if state["ok"]:
-                self._refresh_final(time.monotonic())
+                party = presence["party_id"]
+                if party != form_party:
+                    form, form_party, next_form = {}, party, 0
+                self._publish_presence(self.client.game_state_from_presence(presence, form))
+                if party and time.monotonic() >= next_form:
+                    sample = self.client.fetch_vote_state(
+                        reader="monitor", party_id=party, max_age_ms=self.FORM_REFRESH_SECONDS * 1000, reuse=True,
+                    )
+                    next_form = time.monotonic() + max(self.FORM_REFRESH_SECONDS, sample.get("retry_after", 0))
+                    if sample["ok"]:
+                        state = self.client.game_state_from_presence(presence, sample)
+                        if state["ok"]:
+                            form = sample
+                            self._publish_presence(state)
+                        else:
+                            form = {}
+                            self._publish_presence(dict(self._presence, stale=True, ping_ms=None, vote_ping_ms=None))
+                            self._update_presence_error(state)
+                    elif sample.get("session_lost"):
+                        self._update_presence_error(sample)
+                    elif form.get("ping_ms") is not None:
+                        form = dict(form, ping_ms=None)
+                        self._publish_presence(self.client.game_state_from_presence(presence, form))
             period = max(self._interval_ms / 1000, self._backoff(failures) if failures else 0)
-            delay = max(0, period - (time.monotonic() - cycle_start), state.get("retry_after", 0))
-            self._wake.wait(min(delay, threading.TIMEOUT_MAX))
+            delay = max(0, period - (time.monotonic() - cycle_start), presence.get("retry_after", 0))
+            self._presence_wake.wait(min(delay, threading.TIMEOUT_MAX))
+
+    def run(self):
+        presence_thread = threading.Thread(target=self._poll_presence, name="game-presence")
+        presence_thread.start()
+        archive_client = None
+        try:
+            with ThreadPoolExecutor(max_workers=1, thread_name_prefix="game-archive") as archive_pool:
+                pending = None
+                while not self._stopped.is_set():
+                    self._wake.clear()
+                    state = self._presence
+                    if state is not None:
+                        current = self._party_state(state, time.monotonic(), use_latest_presence=True)
+                        if self._stopped.is_set():
+                            break
+                        if state["party_id"] == self._presence["party_id"]:
+                            self._publish(current)
+                        self._record_current(current)
+
+                    now = time.monotonic()
+                    if pending is not None and pending[2].done():
+                        party, tries, download = pending
+                        self._finish_final(party, tries, download.result(), now)
+                        pending = None
+                    if pending is None and (job := self._take_final(now)) is not None:
+                        if archive_client is None:
+                            archive_client = self.client.calc_reader()
+                        party, tries = job
+                        download = archive_pool.submit(archive_client.fetch_log_state, party)
+                        pending = party, tries, download
+                        download.add_done_callback(lambda _future: self._wake.set())
+
+                    next_log = self._next_log_at if self._party and not self._party_finished else float("inf")
+                    next_archive = min(
+                        (after for _, after in self._pending_finals.values()), default=float("inf"),
+                    ) if pending is None else float("inf")
+                    delay = max(0, min(next_log, next_archive) - time.monotonic())
+                    self._wake.wait(None if delay == float("inf") else min(delay, threading.TIMEOUT_MAX))
+        finally:
+            self.stop_thread()
+            presence_thread.join()
+            if archive_client is not None:
+                archive_client.close()

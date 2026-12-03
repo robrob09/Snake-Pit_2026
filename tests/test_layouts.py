@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import QPoint, Qt
 from PyQt5.QtWidgets import QApplication, QPushButton, QScrollArea
 
 from test_calc import catalogue, game, listed
@@ -59,7 +59,7 @@ class WindowLayoutTests(unittest.TestCase):
         long_name = "Очень длинный игровой ник " * 6 + "Паспорт"
         names = (long_name, *(f"Игрок {i}" for i in range(21)))
         log = game(players=names)
-        receipt = LogReceipt(1020, log.started_at.timestamp() + 20, 38)
+        receipt = LogReceipt(1020, 38)
         state = {
             "in_game": True, "in_party": True, "party_id": log.game_id, "role": "Внебрачное дитя босса",
             "ping_ms": 245.6, "location": "Игровая площадь (Сумеречный переулок)", "players": list(names),
@@ -70,7 +70,7 @@ class WindowLayoutTests(unittest.TestCase):
         sizes = ((640, 360), (683, 512), (980, 720), (1092, 614), (1280, 720), (1920, 1080), (2752, 1152))
         for language, (width, height) in product(("en", "ru"), sizes):
             self.window.language.select(language)
-            for mode in ("auth", "prefire", "finishoff", "antiafk", "antifreeze", "findfreeze", "calc"):
+            for mode in ("auth", None, "prefire", "finishoff", "antiafk", "antifreeze", "findfreeze", "calc"):
                 with self.subTest(language=language, mode=mode, width=width, height=height):
                     self.window.resize(width, height)
                     if mode == "auth":
@@ -89,6 +89,34 @@ class WindowLayoutTests(unittest.TestCase):
                     if mode == "antiafk":
                         self.window.anti_afk_page.message_table.set_messages(["Длинное сообщение " * 12 for _ in range(15)])
                     self.verify_bounds(self.window, width, height)
+
+    def test_mode_picker_cards_reflow_and_keep_their_labels_visible(self):
+        picker = self.window.mode_picker_page
+        self.window._switch_app_mode(None)
+        sizes = tuple((width, 360 + (width % 5) * 60) for width in range(390, 1480, 52))
+        for language, size in product(("en", "ru"), sizes):
+            with self.subTest(language=language, size=size):
+                self.window.language.select(language)
+                self.window.resize(*size)
+                self.verify_bounds(self.window, *size)
+                first, second = list(picker.buttons.values())[:2]
+                if size[0] < 610:
+                    self.assertEqual(first.x(), second.x())
+                    self.assertLess(first.y(), second.y())
+                else:
+                    self.assertEqual(first.y(), second.y())
+                    self.assertLess(first.x(), second.x())
+                for card in picker.buttons.values():
+                    inset = card.title.mapTo(card, QPoint()).y()
+                    self.assertIn(inset, range(7, 17))
+                    self.assertGreaterEqual(card.height(), 54)
+                    row = [other for other in picker.buttons.values()
+                           if card.parentWidget() is other.parentWidget() and card.y() == other.y()]
+                    required = max(other.title.heightForWidth(other.title.width())
+                                   + other.description.heightForWidth(other.description.width()) + 18 for other in row)
+                    self.assertLessEqual(card.height(), max(60, required + 3))
+                    for label in (card.title, card.description):
+                        self.assertGreaterEqual(label.height(), label.heightForWidth(label.width()))
 
     def test_tables_scroll_only_when_rows_do_not_fit(self):
         window = self.window

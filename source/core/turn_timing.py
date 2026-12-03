@@ -1,0 +1,132 @@
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class LogReceipt:
+    # Estimated time at which the server took the snapshot. All monotonic
+    # values use the same clock as the vote scheduler.
+    sampled_at: float
+    rtt_ms: float
+    received_at: float | None = None
+    cached: bool = False
+    wall_time: float | None = None
+
+    @property
+    def request_at(self):
+        return self.sampled_at - self.rtt_ms / 2000
+
+    @property
+    def payload_at(self):
+        headers_at = self.sampled_at + self.rtt_ms / 2000
+        return max(headers_at, self.received_at) if self.received_at is not None else headers_at
+
+
+@dataclass(frozen=True)
+class Appearance:
+    """The last poll without a line and the first poll that returned it."""
+
+    before: LogReceipt
+    first: LogReceipt
+
+    @property
+    def at(self):
+        return (self.before.sampled_at + self.first.sampled_at) / 2
+
+    @property
+    def first_possible(self):
+        return self.before.request_at
+
+    @property
+    def last_possible(self):
+        return self.first.payload_at
+
+    @property
+    def poll_gap_ms(self):
+        return (self.first.sampled_at - self.before.sampled_at) * 1000
+
+
+def event_key(event):
+    # The full log can insert private actions and renumber event indices.
+    return event.at, event.text
+
+
+def _opening(log, phase):
+    event = log.events[phase.open_index]
+    if phase.observed and event.kind == "phase" and phase.name != "prepare" and event.clock:
+        return event_key(event)
+    return None
+
+
+def _boundaries(log):
+    for phase in log.phases:
+        if (key := _opening(log, phase)) is not None:
+            close = log.events[phase.close_index] if phase.close_index is not None else None
+            yield key, event_key(close) if close is not None and close.clock else None
+
+
+class LiveTurnTracker:
+    def __init__(self):
+        self._log = None
+        self._receipt = None
+        self._boundaries = {}
+        self._openings = {}
+        self._warnings = {}
+
+    def mark_gap(self):
+        self._receipt = None
+
+    def opening(self, party_id, key):
+        return self._openings.get(party_id, {}).get(key)
+
+    def warning(self, party_id, opening, warning):
+        return self._warnings.get(party_id, {}).get((opening, warning))
+
+    def has_warnings(self, party_id):
+        return bool(self._warnings.get(party_id))
+
+    def discard(self, party_id):
+        self._openings.pop(party_id, None)
+        self._warnings.pop(party_id, None)
+
+    def observe(self, log, receipt, interval_ms):
+        if not log.complete or receipt.cached:
+            self.mark_gap()
+            return False
+        previous = self._log
+        same_party = previous is not None and previous.game_id == log.game_id
+        prior = self._receipt if same_party else None
+        if prior is not None and receipt.sampled_at <= prior.sampled_at:
+            return False
+        window = None
+        if prior is not None:
+            max_gap = max(0.5, 2 * interval_ms / 1000 + (prior.rtt_ms + receipt.rtt_ms) / 2000 + 0.25)
+            if receipt.sampled_at - prior.sampled_at <= max_gap:
+                window = Appearance(prior, receipt)
+        if log is previous:
+            self._receipt = receipt
+            return True
+
+        boundaries = dict(_boundaries(log))
+        prior_last = next(reversed(self._boundaries), None) if same_party else None
+        if prior_last is not None and (
+            prior_last not in boundaries or self._boundaries[prior_last] and not boundaries[prior_last]
+        ):
+            # A temporarily older page cannot establish an absent boundary.
+            self.mark_gap()
+            return False
+
+        openings = self._openings.setdefault(log.game_id, {})
+        warnings = self._warnings.setdefault(log.game_id, {})
+        if window is not None:
+            active_before = _opening(previous, previous.phases[-1]) if previous.phases else None
+            if active_before is not None and openings.get(active_before) is not None:
+                warning = boundaries[active_before]
+                if warning is not None and warning != self._boundaries[active_before]:
+                    warnings.setdefault((active_before, warning), window)
+            active = _opening(log, log.phases[-1]) if log.phases else None
+            if not log.is_over and active is not None and active not in openings and boundaries[active] is None:
+                openings[active] = window
+        for key in boundaries:
+            openings.setdefault(key, None)
+        self._log, self._receipt, self._boundaries = log, receipt, boundaries
+        return True

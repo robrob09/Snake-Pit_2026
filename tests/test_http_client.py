@@ -9,15 +9,17 @@ import unittest
 from unittest.mock import Mock, patch
 
 import requests
+from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import QApplication
 from urllib3.exceptions import MaxRetryError
 
 from test_log_integration import response
-from test_log_parser import page
+from test_log_parser import page, system
 from test_calc import game_html, hit, jail, listed
 from core.client import MafiaClient
 from core.http_policy import RequestBackoff, retry_after_seconds, transport_error
 from core.parser import LogPageParser
+from core.workers import LogMonitorWorker
 from ui.main_window import MainWindow
 
 
@@ -103,6 +105,25 @@ class SharedPollTests(unittest.TestCase):
             self.client.fetch_vote_state(reader="prefire", party_id="101")
         self.assertEqual(self.client.session.get.call_count, 2)
 
+    def test_vote_form_cache_checks_expiry_after_waiting_for_the_session(self):
+        clock = [50.0]
+        entering = threading.Event()
+        self.client.session.get.return_value = response(200, vote_form("101"))
+
+        def wait_for_vote():
+            entering.set()
+            return self.client.fetch_vote_state(reader="monitor", party_id="101", reuse=True)
+
+        with patch("core.client.time.monotonic", side_effect=lambda: clock[0]), ThreadPoolExecutor(1) as pool:
+            first = self.client.fetch_vote_state(reader="monitor", party_id="101", reuse=True)
+            self.assertIs(self.client.fetch_vote_state(reader="monitor", party_id="101", reuse=True), first)
+            with self.client.lock:
+                pending = pool.submit(wait_for_vote)
+                self.assertTrue(entering.wait(1))
+                clock[0] += 0.3
+            self.assertIsNot(pending.result(timeout=1), first)
+        self.assertEqual(self.client.session.get.call_count, 2)
+
     def test_slow_log_parse_keeps_network_lane_available(self):
         parsing = threading.Event()
         requested = threading.Event()
@@ -168,6 +189,7 @@ class LoopbackTests(unittest.TestCase):
         self.requests = []
         self.connections = []
         self.stalled = False
+        self.log_body_delay = 0
         self.release_stall = threading.Event()
         self.get_result = (200, b'{"n":101,"u":[]}', {})
         self.post_result = (200, b"", {})
@@ -205,6 +227,8 @@ class LoopbackTests(unittest.TestCase):
                 for name, value in headers.items():
                     self.send_header(name, value)
                 self.end_headers()
+                if self.path.startswith("/log/") and test.log_body_delay:
+                    time.sleep(test.log_body_delay)
                 self.wfile.write(data)
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -216,6 +240,127 @@ class LoopbackTests(unittest.TestCase):
         self.client.site_url = f"http://127.0.0.1:{self.server.server_port}"
         self.client.ajax_url = f"{self.client.site_url}/presence"
         self.client.vote_url = f"{self.client.site_url}/vote"
+
+    def test_log_receipt_separates_header_rtt_from_a_delayed_body(self):
+        self.log_body_delay = 0.18
+        self.get_result = (200, page([]).encode("utf-8"), {"Age": "2"})
+        result = self.client.fetch_log_state("101")
+        self.assertTrue(result["ok"])
+        receipt = result["receipt"]
+        self.assertTrue(receipt.cached)
+        body_time = receipt.payload_at - receipt.sampled_at - receipt.rtt_ms / 2000
+        self.assertGreater(body_time, 0.14)
+
+    def test_presence_and_vote_rtt_use_their_own_header_exchange(self):
+        def get(path):
+            if path == "/vote":
+                time.sleep(0.11)
+                return 200, vote_form("101").encode(), {}
+            return 200, b'{"n":101,"u":[]}', {}
+
+        self.get_result = get
+        state = self.client.fetch_game_state()
+        self.assertTrue(state["ok"])
+        self.assertGreater(state["vote_ping_ms"], 100)
+        self.assertGreater(state["vote_ping_ms"] - state["ping_ms"], 65)
+        self.assertEqual(self.requests, [("GET", "/presence"), ("GET", "/vote")])
+
+    def start_log_monitor(self, interval_ms):
+        monitor = LogMonitorWorker(self.client, interval_ms)
+        states = []
+        monitor.game_state.connect(states.append, Qt.DirectConnection)
+        monitor.start()
+
+        def cleanup():
+            monitor.stop_thread()
+            self.assertTrue(monitor.wait(4000))
+
+        self.addCleanup(cleanup)
+        return monitor, states
+
+    def await_sample(self, condition, timeout=1.5):
+        limit = time.monotonic() + timeout
+        while time.monotonic() < limit:
+            if condition():
+                return
+            time.sleep(0.004)
+        self.assertTrue(condition())
+
+    @patch("core.workers.TurnClosureLog")
+    def test_blocked_first_vote_form_leaves_live_opening_and_log_cadence_available(self, _closure_log):
+        blocked, release = threading.Event(), threading.Event()
+        opening = []
+
+        def get(path):
+            if path == "/vote":
+                blocked.set()
+                release.wait(3)
+                return 200, vote_form("101").encode(), {}
+            if path == "/log/101":
+                return 200, page(opening).encode("utf-8"), {"Date": "Wed, 01 Jan 2003 00:00:00 GMT"}
+            return 200, b'{"n":101,"u":[]}', {}
+
+        self.get_result = get
+        _, states = self.start_log_monitor(65)
+        try:
+            self.assertTrue(blocked.wait(1))
+            self.await_sample(lambda: any(state.get("day_timing") for state in states))
+            opening.extend(["Ход № 1.", system("59:00", "День начался.")])
+            self.await_sample(lambda: any(state.get("day_timing") and state["day_timing"].observed_live for state in states))
+            timing = next(state["day_timing"] for state in states if state.get("day_timing") and state["day_timing"].observed_live)
+            self.assertLess(abs(time.monotonic() - timing.started_at), 0.25)
+            self.assertEqual(self.requests.count(("GET", "/vote")), 0)
+            self.await_sample(lambda: self.requests.count(("GET", "/log/101")) >= 5)
+        finally:
+            release.set()
+        self.await_sample(lambda: self.requests.count(("GET", "/presence")) >= 5)
+        self.assertEqual(self.requests.count(("GET", "/vote")), 1)
+
+    @patch("core.workers.TurnClosureLog")
+    def test_previous_archive_and_presence_timeout_leave_current_public_log_available(self, _closure_log):
+        archive_blocked, auth_blocked, release = threading.Event(), threading.Event(), threading.Event()
+        reading_current = threading.Event()
+        current_party = "101"
+        hold_presence = False
+        opening = []
+
+        def get(path):
+            if path == "/presence":
+                if hold_presence:
+                    auth_blocked.set()
+                    release.wait(3)
+                return 200, f'{{"n":{current_party},"u":[]}}'.encode(), {}
+            if path == "/vote":
+                return 200, vote_form(current_party).encode(), {}
+            if path == "/log/202":
+                reading_current.set()
+            if path == "/log/101" and reading_current.is_set():
+                archive_blocked.set()
+                release.wait(3)
+            party = int(path.rsplit("/", 1)[-1])
+            rows = opening if party == 202 else []
+            return 200, page(rows, game_id=party).encode("utf-8"), {}
+
+        self.get_result = get
+        _, states = self.start_log_monitor(70)
+        try:
+            self.await_sample(lambda: self.requests.count(("GET", "/log/101")) >= 2)
+            current_party = "202"
+            self.await_sample(lambda: any(
+                state.get("day_timing") and state["day_timing"].party_id == "202" for state in states
+            ))
+            self.assertTrue(archive_blocked.wait(1))
+            hold_presence = True
+            self.assertTrue(auth_blocked.wait(1))
+            before = self.requests.count(("GET", "/log/202"))
+            opening.extend(["Ход № 1.", system("59:00", "День начался.")])
+            self.await_sample(lambda: self.requests.count(("GET", "/log/202")) >= before + 4)
+            self.assertTrue(any(
+                state.get("day_timing") and state["day_timing"].party_id == "202" and state["day_timing"].observed_live
+                for state in states
+            ))
+        finally:
+            release.set()
 
     def test_calc_window_replays_changing_http_log_on_shared_monitor(self):
         app = QApplication.instance() or QApplication([])
@@ -308,7 +453,8 @@ class LoopbackTests(unittest.TestCase):
         window._set_session_shell(True)
         window.show()
         window.start_workers()
-        calc = window._open_mode_window("calc")
+        calc = window._open_mode_window()
+        calc.mode_picker_page.buttons["calc"].click()
         try:
             self.assertTrue(blocked.wait(1.5))
             checks = self.requests.count(("GET", "/presence"))

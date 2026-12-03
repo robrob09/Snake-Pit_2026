@@ -2,15 +2,16 @@ from itertools import product
 from pathlib import Path
 import os
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import Mock, patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt5.QtCore import QPoint, Qt
+from PyQt5.QtCore import QEvent, QPoint, Qt
 from PyQt5.QtTest import QTest
-from PyQt5.QtWidgets import QApplication
+from PyQt5.QtWidgets import QApplication, QScrollArea
 
 from test_calc import catalogue, game, hit, listed
 from test_log_integration import game_state
@@ -50,13 +51,24 @@ class ModeWindowsTests(unittest.TestCase):
 
     def close_window(self):
         self.window.close()
-        deadline = time.monotonic() + 2
+        deadline = time.monotonic() + 5
         while self.window.isVisible() and time.monotonic() < deadline:
             QTest.qWait(5)
-        self.assertFalse(self.window.isVisible())
+        self.assertFalse(self.window.isVisible(), (self.window._retired_workers, self.window._closing_clients))
         self.window.deleteLater()
 
-    def test_mode_menu_pairs_in_both_languages_and_three_window_sizes(self):
+    def open_picker(self, parent=None):
+        parent = self.window if parent is None else parent
+        owner = self.window
+        before = set(owner._windows)
+        parent.new_window_action.trigger()
+        serial, = owner._windows.keys() - before
+        child = owner._windows[serial]
+        self.assertIs(child.stack.currentWidget(), child.mode_picker_page)
+        self.assertIsNone(child.app_mode)
+        return child
+
+    def test_new_window_mode_pairs_in_both_languages_and_three_window_sizes(self):
         root = self.window
         sizes = ((640, 360), (980, 720), (1280, 800))
         for language, size, first, second in product(("en", "ru"), sizes, MODES, MODES):
@@ -64,79 +76,210 @@ class ModeWindowsTests(unittest.TestCase):
                 root.language.select(language)
                 root.resize(*size)
                 root._switch_app_mode(first)
-                action = root.new_window_actions[second]
-                blocked = first == second and first not in READ_ONLY
-                self.assertEqual(action.isEnabled(), not blocked)
-                if blocked:
-                    with patch("ui.main_window.QToolTip.showText") as tip:
-                        self.assertIsNone(root._open_mode_window(second))
-                    self.assertIn(action.text(), tip.call_args.args[1])
-                    action.trigger()
-                    self.assertEqual(len(root._windows), 1)
-                    continue
-
-                action.trigger()
-                child = next(iter(window for serial, window in root._windows.items() if serial != 0))
-                self.assertEqual((root.app_mode, child.app_mode), (first, second))
+                child = self.open_picker()
+                self.assertEqual(root.app_mode, first)
                 self.assertIs(child.client, self.initial_client)
                 self.assertIs(child.language, root.language)
                 self.assertIsNone(child.log_worker)
-                self.assertIn(action.text(), child.windowTitle())
-                self.assertEqual(root.mode_actions[second].isEnabled(), second in READ_ONLY)
-                if second not in READ_ONLY:
-                    with patch("ui.main_window.QToolTip.showText") as tip:
-                        root._switch_app_mode(second)
-                    self.assertTrue(tip.called)
+                button = child.mode_picker_page.buttons[second]
+                button.click()
+                self.assertEqual(child.app_mode, second)
+                self.assertTrue(child.mode_actions[second].isChecked())
+                self.assertIn(button.accessibleName(), child.windowTitle())
+                if first not in READ_ONLY and second not in READ_ONLY:
+                    self.assertIsNone(root.app_mode)
+                    self.assertIs(root.stack.currentWidget(), root.mode_picker_page)
+                    self.assertIn(root.mode_actions[first].text(), root.mode_picker_page.notice.text())
+                    self.assertFalse(any(action.isChecked() for action in root.mode_actions.values()))
+                else:
                     self.assertEqual(root.app_mode, first)
                 child.close()
-                self.assertTrue(root.new_window_actions[second].isEnabled())
                 self.assertEqual(len(root._windows), 1)
                 self.app.processEvents()
+                self.app.sendPostedEvents(None, QEvent.DeferredDelete)
 
-    def test_clicking_a_disabled_menu_row_shows_a_translated_notification(self):
-        visible_menu = self.window.new_window_menu
-        action = self.window.new_window_actions["prefire"]
+    def test_clicking_new_window_in_menu_opens_the_picker_directly(self):
+        visible_menu = self.window.modes_menu
+        action = self.window.new_window_action
         for lang in ("en", "ru"):
             self.window.language.select(lang)
             visible_menu.popup(self.window.mapToGlobal(QPoint(10, 30)))
             self.app.processEvents()
-            with patch("ui.main_window.QToolTip.showText") as tip:
-                QTest.mouseClick(visible_menu, Qt.LeftButton, pos=visible_menu.actionGeometry(action).center())
-            self.assertFalse(action.isEnabled())
-            tip.assert_called_once()
-            self.assertEqual(tip.call_args.args[1], self.window._mode_open_message("prefire"))
-            self.assertEqual(len(self.window._windows), 1)
-            visible_menu.hide()
+            self.assertIsNone(action.menu())
+            QTest.mouseClick(visible_menu, Qt.LeftButton, pos=visible_menu.actionGeometry(action).center())
+            child, = [window for key, window in self.window._windows.items() if key != 0]
+            self.assertIs(child.stack.currentWidget(), child.mode_picker_page)
+            self.assertEqual(list(child.mode_picker_page.buttons), list(MODES))
+            self.assertEqual(self.window.app_mode, "prefire")
+            child.close()
 
-    def test_occupied_action_modes_are_blocked_in_200_distinct_window_contexts(self):
+    def test_top_menu_and_picker_transfer_game_modes_in_200_window_contexts(self):
         root = self.window
         root._switch_app_mode("calc")
-        observer = root._open_mode_window("findfreeze")
+        observer = self.open_picker()
         positions = ((16, 16), (32, 24), (61, 40), (105, 68), (128, 88))
         sizes = ((640, 360), (683, 512), (980, 720), (1280, 800), (1440, 900))
         for mode in MODES[:4]:
-            opened = root._open_mode_window(mode)
+            opened = self.open_picker()
+            opened.mode_picker_page.buttons[mode].click()
             for locale, position, size in product(("en", "ru"), positions, sizes):
                 with self.subTest(mode=mode, locale=locale, position=position, size=size):
                     root.language.select(locale)
                     observer.move(*position)
                     observer.resize(*size)
-                    self.assertFalse(observer.mode_actions[mode].isEnabled())
-                    self.assertFalse(observer.new_window_actions[mode].isEnabled())
-                    self.assertIn(observer.new_window_actions[mode].text(), observer.new_window_actions[mode].toolTip())
-                    observer.new_window_actions[mode].trigger()
-                    self.assertIs(root._mode_window(mode), opened)
+                    observer.mode_actions[mode].trigger()
+                    self.assertEqual(observer.app_mode, mode)
+                    self.assertIs(opened.stack.currentWidget(), opened.mode_picker_page)
+                    self.assertTrue(opened.mode_picker_page.notice.text())
+                    self.assertEqual(root.app_mode, "calc")
+                    opened.mode_picker_page.buttons[mode].click()
+                    self.assertEqual(opened.app_mode, mode)
+                    self.assertIs(observer.stack.currentWidget(), observer.mode_picker_page)
                     self.assertEqual(len(root._windows), 3)
             opened.close()
-            self.assertTrue(observer.new_window_actions[mode].isEnabled())
+
+    def test_successful_sign_in_starts_on_the_picker_with_only_the_monitor(self):
+        root = self.window
+        root._switch_page(root.auth_page)
+        root._set_session_shell(False)
+        root.new_window_action.trigger()
+        self.assertEqual(list(root._windows), [0])
+        with patch.object(root, "_start_worker") as start_worker:
+            root._on_signin_result({"ok": True})
+        self.assertIsNone(root.app_mode)
+        self.assertIs(root.stack.currentWidget(), root.mode_picker_page)
+        self.assertEqual([call.args[0] for call in start_worker.call_args_list], ["log_worker"])
+
+    def test_cards_activate_with_keyboard_and_the_menu_returns_to_the_picker(self):
+        root = self.window
+        root.choose_mode_action.trigger()
+        button = root.mode_picker_page.buttons["findfreeze"]
+        self.assertTrue(button.accessibleName())
+        self.assertTrue(button.accessibleDescription())
+        QTest.keyClick(button, Qt.Key_Return)
+        self.assertIs(root.stack.currentWidget(), root.find_freeze_page)
+        root.choose_mode_action.trigger()
+        QTest.keyClick(root.mode_picker_page.buttons["calc"], Qt.Key_Space)
+        self.assertIs(root.stack.currentWidget(), root.calc_page)
+
+    def test_help_navigation_via_cards_and_top_menu_in_240_contexts_each(self):
+        root = self.window
+        sizes = ((372, 350), (540, 420), (640, 360), (740, 520), (1160, 720))
+        scroll = root.mode_picker_page.findChild(QScrollArea)
+        for language, size, requested, topic in product(("en", "ru"), sizes, MODES, MODES[1:5]):
+            with self.subTest(language=language, size=size, requested=requested, topic=topic):
+                root.language.select(language)
+                root.resize(*size)
+                for entry in ("menu", "card"):
+                    root.choose_mode_action.trigger()
+                    root.on_open_user_guide()
+                    help_dialog = root.help_dialog
+                    help_dialog.mode_combo.setCurrentIndex(help_dialog.mode_combo.findData(topic))
+                    self.assertTrue(help_dialog.isVisible())
+                    self.assertFalse(help_dialog.isModal())
+                    self.assertIs(root.stack.currentWidget(), root.mode_picker_page)
+                    QTest.mouseClick(root.mode_picker_page.heading, Qt.LeftButton)
+                    self.assertTrue(help_dialog.isVisible())
+                    self.assertIsNone(root.app_mode)
+                    if entry == "menu":
+                        root.mode_actions[requested].trigger()
+                    else:
+                        card = root.mode_picker_page.buttons[requested]
+                        self.app.processEvents()
+                        scroll.ensureWidgetVisible(card)
+                        QTest.mouseClick(card, Qt.LeftButton, pos=card.title.mapTo(card, card.title.rect().center()))
+                    self.assertFalse(help_dialog.isVisible())
+                    self.assertIs(root.stack.currentWidget(), root._page_for_app_mode())
+                    self.assertTrue(root.mode_actions[requested].isChecked())
+                root.on_open_user_guide()
+                self.assertEqual(root.help_dialog.mode_combo.currentData(), requested)
+                QTest.keyClick(root.help_dialog, Qt.Key_Escape)
+                self.assertFalse(root.help_dialog.isVisible())
+                self.assertEqual(root.app_mode, requested)
+
+    def test_open_help_stays_local_until_navigation_or_window_close(self):
+        root = self.window
+        for language, mode in product(("en", "ru"), MODES):
+            root.language.select(language)
+            root._switch_app_mode(mode)
+            root.on_open_user_guide()
+            guide = root.help_dialog
+            root.mode_actions[mode].trigger()
+            self.assertTrue(guide.isVisible())
+            child = self.open_picker()
+            self.assertFalse(guide.isVisible())
+            root.on_open_user_guide()
+            child.on_open_user_guide()
+            action = child.mode_actions["antifreeze"]
+            menu = child.modes_menu
+            menu.popup(child.mapToGlobal(QPoint(10, 30)))
+            self.app.processEvents()
+            QTest.mouseClick(menu, Qt.LeftButton, pos=menu.actionGeometry(action).center())
+            self.assertEqual(child.app_mode, "antifreeze")
+            self.assertFalse(child.help_dialog.isVisible())
+            self.assertEqual(guide.isVisible(), mode in READ_ONLY)
+            if mode not in READ_ONLY:
+                self.assertIs(root.stack.currentWidget(), root.mode_picker_page)
+                self.assertTrue(root.mode_picker_page.notice.isVisible())
+            child.on_open_user_guide()
+            child.close()
+            self.assertFalse(child.help_dialog.isVisible())
+        root.on_open_user_guide()
+        root.on_logout()
+        self.assertFalse(root.help_dialog.isVisible())
+        self.assertIs(root.stack.currentWidget(), root.auth_page)
+
+    def test_expensive_freeze_view_updates_only_when_visible_and_opens_at_latest_turn(self):
+        root = self.window
+        observer = self.open_picker()
+        root.find_freeze_action.trigger()
+        observer.calc_action.trigger()
+        player_view = root.find_freeze_page
+        closed_view = observer.find_freeze_page
+        rows = ["Ход 1", system("58:15", "День начался.")]
+        with patch.object(closed_view, "set_timeline", wraps=closed_view.set_timeline) as render:
+            for index in range(220):
+                source = [*rows, system("58:16", f"Анна — сообщение {index}")]
+                log = LogPageParser.parse(page(source))
+                timeline = build_freeze_timeline(log)
+                root._publish_game_state(dict(game_state(), log=log, freeze_timeline=timeline))
+                self.assertIs(player_view.timeline, timeline)
+            render.assert_not_called()
+            observer.find_freeze_action.trigger()
+            self.assertIs(closed_view.timeline, timeline)
+            render.assert_called_once()
+            self.assertEqual(closed_view.turn_picker.currentData(), player_view.turn_picker.currentData())
+        observer.close()
+
+    def test_staggered_calculators_share_metadata_across_240_refreshes(self):
+        client = Mock()
+        published = []
+        worker = CalcWorker(client, client)
+        worker.view_changed.connect(lambda window, generation, view: published.append((window, generation, view)))
+        client.fetch_current_parties.return_value = {"ok": True, "parties": catalogue(listed(101, "Лера"))}
+        client.fetch_display_name.return_value = {"ok": True, "nickname": "Лера"}
+        client.fetch_log_state.return_value = {"ok": True, "log": game(hit("Лера", 2))}
+        for batch in range(40):
+            for opened in range(6):
+                generation = batch * 6 + opened + 1
+                worker.set_request(opened, (generation, "101"))
+                worker._poll(batch + opened / 8)
+                window_id, request_id, view = published[-1]
+                self.assertEqual((window_id, request_id, view.game_id), (opened, generation, "101"))
+                worker.set_request(opened, None)
+            self.assertEqual(client.fetch_current_parties.call_count, batch + 1)
+            self.assertEqual(client.fetch_display_name.call_count, batch + 1)
+        self.assertEqual(client.fetch_log_state.call_count, 240)
 
     def test_two_freeze_views_keep_independent_turn_selection(self):
         rows = ["Ход 1", system("58:15", "День начался."), system("58:31", "Договориться не смогли."),
                 "Ход 2", system("58:40", "День начался.")]
         timeline = build_freeze_timeline(LogPageParser.parse(page(rows)))
         self.window._publish_game_state(dict(game_state(), freeze_timeline=timeline))
-        first = self.window._open_mode_window("findfreeze")
-        second = first._open_mode_window("findfreeze")
+        first = self.open_picker()
+        second = self.open_picker(first)
+        first.mode_picker_page.buttons["findfreeze"].click()
+        second.mode_picker_page.buttons["findfreeze"].click()
         self.assertIsNot(first.find_freeze_page, second.find_freeze_page)
         first.find_freeze_page.turn_picker.setCurrentIndex(0)
         self.assertEqual(second.find_freeze_page.turn_picker.currentData(), ("day", 2))
@@ -155,8 +298,9 @@ class ModeWindowsTests(unittest.TestCase):
         client.fetch_display_name.return_value = {"ok": True, "nickname": "Оля"}
         worker = self.window.calc_worker = CalcWorker(client, client)
         worker.view_changed.connect(self.window._publish_calc_state)
-        left = self.window._open_mode_window("calc")
-        right = self.window._open_mode_window("calc")
+        left, right = self.open_picker(), self.open_picker()
+        left.mode_picker_page.buttons["calc"].click()
+        right.mode_picker_page.buttons["calc"].click()
         left.calc_page.party_selected.emit("101")
         right.calc_page.party_selected.emit("202")
         logs = {}
@@ -179,13 +323,12 @@ class ModeWindowsTests(unittest.TestCase):
         self.assertEqual(set(worker._requests), {right._window_id})
         self.assertEqual(right.calc_page._view.game_id, "101")
 
-    def test_shared_hotkey_stops_all_workers_and_expired_session_closes_secondary_windows(self):
+    def test_shared_hotkey_stops_the_active_window_and_expiry_closes_secondary_windows(self):
         root = self.window
-        child = root._open_mode_window("antiafk")
-        root.fast_worker, child.anti_afk_worker = Mock(), Mock()
-        root.fast_worker.isRunning.return_value = False
+        child = self.open_picker()
+        child.mode_picker_page.buttons["antiafk"].click()
+        child.anti_afk_worker = Mock()
         child.anti_afk_worker.isRunning.return_value = False
-        root.on_fast_active_changed(True)
         child.on_anti_afk_active_changed(True)
         child.on_setup_emergency_key()
         child._apply_captured_key(Qt.Key_F9)
@@ -195,10 +338,42 @@ class ModeWindowsTests(unittest.TestCase):
         self.assertEqual(root.session_page.interval_spin.value(), 160)
         self.assertEqual(child.anti_afk_page.interval_spin.value(), 160)
         root.on_emergency_triggered()
-        root.fast_worker.stop_voting.assert_called_once_with("Emergency stop.")
         child.anti_afk_worker.stop_sending.assert_called_once_with("Messages stopped.")
-        root.fast_worker = child.anti_afk_worker = None
+        child.anti_afk_worker = None
         root.on_session_expired("Connection lost. Please sign in again.")
         self.assertEqual(list(root._windows), [0])
         self.assertIs(root.stack.currentWidget(), root.auth_page)
         self.assertEqual(root.auth_page.status_label.text(), "Connection lost. Please sign in again.")
+
+    def test_opening_the_picker_preserves_the_worker_until_another_game_mode_is_selected(self):
+        root = self.window
+        visited, release = threading.Event(), threading.Event()
+        sent = []
+
+        def guarded_message(message, _party, can_send):
+            visited.set()
+            release.wait(2)
+            if can_send():
+                sent.append(message)
+            return {"ok": False, "error": "message cancelled"}
+
+        root._workers_enabled = True
+        root._switch_app_mode("antifreeze")
+        root.on_game_state(game_state())
+        with patch.object(root.client, "send_chat_message", side_effect=guarded_message):
+            root.on_anti_freeze_start_requested({"message": "test", "send_interval_ms": 300})
+            worker = root.anti_freeze_worker
+            try:
+                self.assertTrue(visited.wait(1))
+                child = self.open_picker()
+                self.assertTrue(root.anti_freeze_active)
+                self.assertIs(root.anti_freeze_worker, worker)
+                child.mode_picker_page.buttons["finishoff"].click()
+                self.assertIs(root.stack.currentWidget(), root.mode_picker_page)
+                self.assertFalse(root.anti_freeze_active)
+                self.assertIsNone(root.anti_freeze_worker)
+                self.assertIsNotNone(child.finish_off_worker)
+            finally:
+                release.set()
+                self.assertTrue(worker.wait(1800))
+        self.assertEqual(sent, [])

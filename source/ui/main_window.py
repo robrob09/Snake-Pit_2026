@@ -3,7 +3,7 @@ import math
 import os
 import time
 
-from PyQt5.QtCore import QEasingCurve, QEvent, QLibraryInfo, QPoint, QPropertyAnimation, QSize, QTimer, QTranslator, Qt
+from PyQt5.QtCore import QEasingCurve, QEvent, QLibraryInfo, QPropertyAnimation, QSize, QTimer, QTranslator, Qt
 from PyQt5.QtGui import QIcon, QKeySequence
 from PyQt5.QtWidgets import (
     QAction,
@@ -16,7 +16,6 @@ from PyQt5.QtWidgets import (
     QShortcut,
     QSizePolicy,
     QToolButton,
-    QToolTip,
     QWidget,
 )
 
@@ -41,6 +40,7 @@ from .finish_off_page import FinishOffPage
 from .game_status import set_game_status
 from .help_dialog import HelpDialog
 from .language import LANGUAGES, MODE_NAMES, Language
+from .mode_picker_page import ModePickerPage
 from .session_page import SessionPage
 
 
@@ -64,31 +64,38 @@ class MainWindow(QMainWindow):
         else:
             self.setAttribute(Qt.WA_DeleteOnClose)
 
-        self.auth_path = get_user_data_path("auth.json")
-        self.settings_path = get_user_data_path("settings.json")
-        self.anti_afk_messages_path = get_user_data_path("anti_afk_messages.json")
         if owner is None:
+            self.auth_path = get_user_data_path("auth.json")
+            self.settings_path = get_user_data_path("settings.json")
+            self.anti_afk_messages_path = get_user_data_path("anti_afk_messages.json")
             self._ensure_user_json_defaults()
-        self.icon_paths = self._build_icon_paths()
-        self._apply_app_icon()
-        self.auth_store = AuthStore(str(self.auth_path))
-        self.settings_store = SettingsStore(str(self.settings_path))
-        if owner is None:
+            self.icon_paths = self._build_icon_paths()
+            self._apply_app_icon()
+            self.auth_store = AuthStore(str(self.auth_path))
+            self.settings_store = SettingsStore(str(self.settings_path))
             self.language = Language(self.settings_store.load().get("language"))
             self._qt_translator = QTranslator(self)
             self._has_qt_translation = False
             self._translate_qt_controls()
             self.client = MafiaClient()
         else:
+            self.auth_path = owner.auth_path
+            self.settings_path = owner.settings_path
+            self.anti_afk_messages_path = owner.anti_afk_messages_path
+            self.auth_store = owner.auth_store
+            self.settings_store = owner.settings_store
+            self.icon_paths = owner.icon_paths
+            self.setWindowIcon(owner.windowIcon())
             self.language = owner.language
             self.client = owner.client
 
         self.capture_emergency_key = False
         self.emergency_key = self.settings_store.load_emergency_key(Qt.Key_F12) if owner is None else owner.emergency_key
-        self.app_mode = "prefire"
+        self.app_mode = None
         self._refresh_interval_value = DEFAULT_REFRESH_MS if owner is None else owner._refresh_interval_value
         self._calc_manual_id = ""
         self._calc_generation = 0
+        self._freeze_view = "", None, False
         self.fast_worker = None
         self.finish_off_worker = None
         self.anti_afk_worker = None
@@ -197,6 +204,7 @@ class MainWindow(QMainWindow):
         self.stack = PageStack()
         self.setCentralWidget(self.stack)
         self.auth_page = AuthPage(self.language)
+        self.mode_picker_page = ModePickerPage(self.language)
         self.session_page = SessionPage(self.icon_paths, self.language)
         self.finish_off_page = FinishOffPage(self.icon_paths, self.language)
         self.anti_afk_page = AntiAfkPage(
@@ -206,6 +214,7 @@ class MainWindow(QMainWindow):
         self.find_freeze_page = FindFreezePage(self.icon_paths["copy"], self.language)
         self.calc_page = CalcPage(self.language)
         self.stack.addWidget(self.auth_page)
+        self.stack.addWidget(self.mode_picker_page)
         self.stack.addWidget(self.session_page)
         self.stack.addWidget(self.finish_off_page)
         self.stack.addWidget(self.anti_afk_page)
@@ -215,6 +224,7 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentWidget(self.auth_page)
 
         self.auth_page.login_requested.connect(self.on_login_requested)
+        self.mode_picker_page.mode_selected.connect(self._switch_app_mode)
         self.session_page.interval_changed.connect(self.on_interval_changed)
         self.session_page.start_requested.connect(self.on_start_requested)
         self.session_page.stop_requested.connect(self.on_stop_requested)
@@ -260,20 +270,16 @@ class MainWindow(QMainWindow):
             "calc": self.calc_action,
         }
         for mode, action in self.mode_actions.items():
-            action.triggered.connect(lambda checked, mode=mode: self._switch_app_mode(mode) if checked else None)
+            action.triggered.connect(lambda _checked, mode=mode: self._switch_app_mode(mode))
             self.modes_group.addAction(action)
             self.modes_menu.addAction(action)
-        self.fast_vote_action.setChecked(True)
         self.modes_menu.addSeparator()
-        self.new_window_menu = self.modes_menu.addMenu("")
-        self.new_window_actions = {}
-        for mode in self.mode_actions:
-            action = self.new_window_menu.addAction("")
-            action.triggered.connect(lambda _checked, mode=mode: self._open_mode_window(mode))
-            self.new_window_actions[mode] = action
-        for mode_menu in (self.modes_menu, self.new_window_menu):
-            mode_menu.setToolTipsVisible(True)
-            mode_menu.installEventFilter(self)
+        self.choose_mode_action = self.modes_menu.addAction("")
+        self.choose_mode_action.triggered.connect(lambda: self._switch_app_mode(None))
+        self.new_window_action = self.modes_menu.addAction("")
+        self.new_window_action.setShortcut(QKeySequence.New)
+        self.new_window_action.setAutoRepeat(False)
+        self.new_window_action.triggered.connect(self._open_mode_window)
 
         self.help_menu = menu.addMenu("")
         self.help_user_guide_action = QAction(self)
@@ -307,11 +313,10 @@ class MainWindow(QMainWindow):
     def _retranslate_shell(self):
         tr = self.language.text
         self.modes_menu.setTitle(tr("Modes"))
-        self.new_window_menu.setTitle(tr("Open in new window"))
+        self.choose_mode_action.setText(tr("Choose mode"))
+        self.new_window_action.setText(tr("New window"))
         for mode, action in self.mode_actions.items():
-            title = tr(MODE_NAMES[mode])
-            action.setText(title)
-            self.new_window_actions[mode].setText(title)
+            action.setText(tr(MODE_NAMES[mode]))
         self.help_menu.setTitle(tr("Help"))
         self.help_user_guide_action.setText(tr("User guide"))
         self.logout_button.setText(tr("Log out"))
@@ -631,61 +636,41 @@ class MainWindow(QMainWindow):
         self._update_mode_actions()
 
     def _update_window_title(self):
-        mode = self.language.text(MODE_NAMES[self.app_mode])
-        self.setWindowTitle(f"SnakePit · {mode}" if self._session_active else "SnakePit")
-
-    def _mode_window(self, mode):
-        if mode in _ACTION_WORKERS:
-            return next((window for window in self._owner._windows.values()
-                         if window._session_active and not window._closing and window.app_mode == mode), None)
-        return None
+        title = self.language.text(MODE_NAMES.get(self.app_mode, "Choose a mode"))
+        self.setWindowTitle(f"SnakePit · {title}" if self._session_active else "SnakePit")
 
     def _update_mode_actions(self):
         for mode, action in self.mode_actions.items():
-            opened = self._mode_window(mode)
-            new_window = self.new_window_actions[mode]
-            displayed = self.stack.currentWidget() == self._page_for_app_mode(mode)
-            action.setEnabled(opened is None or (opened is self and not displayed))
-            new_window.setEnabled(opened is None)
-            tip = self._mode_open_message(mode) if opened is not None else ""
-            action.setToolTip(tip if not action.isEnabled() else "")
-            new_window.setToolTip(tip)
+            action.setChecked(self._session_active and mode == self.app_mode)
+        self.choose_mode_action.setEnabled(self._session_active and self.app_mode is not None)
+        self.new_window_action.setEnabled(self._session_active)
 
-    def _sync_mode_windows(self):
-        for window in self._owner._windows.values():
-            window._update_mode_actions()
-
-    def _mode_open_message(self, mode):
-        tr = self.language.text
-        return tr("{mode} is already open.", mode=tr(MODE_NAMES[mode]))
-
-    def _open_mode_window(self, mode):
-        if not self._session_active or self._closing or mode not in self.mode_actions:
+    def _open_mode_window(self):
+        if not self._session_active or self._closing or self._owner._closing:
             return None
-        if self._mode_window(mode) is not None:
-            QToolTip.showText(self.menuBar().mapToGlobal(QPoint(12, self.menuBar().height())), self._mode_open_message(mode), self)
-            return None
+        self._dismiss_help()
         owner = self._owner
         window_id = owner._next_window_id
         owner._next_window_id += 1
         window = MainWindow(owner, window_id)
         owner._windows[window_id] = window
         window._set_session_shell(True)
+        window._freeze_view = owner._freeze_view
         window.on_game_state(owner.last_game_state)
-        if not window.find_freeze_page.party_id and owner.find_freeze_page.timeline is not None:
-            timeline = owner.find_freeze_page.timeline
-            window.find_freeze_page.set_timeline(timeline, stale=not timeline.is_over)
-        window._switch_app_mode(mode)
+        window._switch_app_mode(None)
         area = self.screen().availableGeometry()
         window.move(
-            min(self.x() + 32, area.right() - window.width() + 1),
-            min(self.y() + 32, area.bottom() - window.height() + 1),
+            max(area.left(), min(self.x() + 32, area.right() - window.width() + 1)),
+            max(area.top(), min(self.y() + 32, area.bottom() - window.height() + 1)),
         )
         window.show()
+        window.mode_picker_page.focus_first()
         return window
 
     def _page_for_app_mode(self, mode=None):
-        target_mode = mode or self.app_mode
+        target_mode = self.app_mode if mode is None else mode
+        if target_mode is None:
+            return self.mode_picker_page
         if target_mode == "finishoff":
             return self.finish_off_page
         if target_mode == "antiafk":
@@ -700,13 +685,10 @@ class MainWindow(QMainWindow):
 
     def _set_status(self, text, is_error=False):
         page = self._page_for_app_mode()
-        if page is not self.session_page:
-            page.set_status(text, is_error=is_error)
-        else:
+        if page is self.session_page:
             page.set_fast_status(text, is_error=is_error)
-
-    def _set_checked_app_mode(self, mode):
-        self.mode_actions[mode].setChecked(True)
+        elif page is not self.mode_picker_page:
+            page.set_status(text, is_error=is_error)
 
     def _sync_refresh_interval_controls(self, value):
         self.session_page.set_interval_value(value)
@@ -722,15 +704,18 @@ class MainWindow(QMainWindow):
         return self.fast_vote_active or self._finish_off_vote is not None or self.anti_afk_active or self.anti_freeze_active
 
     def _switch_app_mode(self, mode):
-        if mode not in self.mode_actions or self._closing:
+        if (mode is not None and mode not in self.mode_actions) or not self._session_active or self._closing:
             return
-        opened = self._mode_window(mode)
-        if opened is not None and opened is not self:
-            self._set_checked_app_mode(self.app_mode)
-            QToolTip.showText(self.menuBar().mapToGlobal(QPoint(12, self.menuBar().height())), self._mode_open_message(mode), self)
+        if mode == self.app_mode and self.stack.currentWidget() == self._page_for_app_mode():
             return
-        if mode == self.app_mode and self.stack.currentWidget() == self._page_for_app_mode(mode):
-            return
+        self._dismiss_help()
+
+        if mode in _ACTION_WORKERS:
+            for window in self._owner._windows.values():
+                if window is not self and not window._closing and window.app_mode in _ACTION_WORKERS:
+                    moved_from = window.app_mode
+                    window._switch_app_mode(None)
+                    window.mode_picker_page.set_transferred_mode(moved_from)
 
         previous_mode = self.app_mode
         self._clear_transient_error(restore_status=False)
@@ -743,13 +728,15 @@ class MainWindow(QMainWindow):
         self.capture_emergency_key = False
 
         self.app_mode = mode
-        self._set_checked_app_mode(mode)
+        self._update_mode_actions()
         self._update_window_title()
         self._sync_refresh_interval_controls(self._refresh_interval_value)
         self._sync_emergency_shortcut_enabled()
         self._start_action_worker(mode)
 
-        if mode == "prefire":
+        if mode is None:
+            self.mode_picker_page.set_transferred_mode(None)
+        elif mode == "prefire":
             self.session_page.reset_selection_to_default()
             self.session_page.set_presence_state(self.last_game_state)
             self.session_page.set_available_players(self.last_game_state.get("players", []))
@@ -765,6 +752,7 @@ class MainWindow(QMainWindow):
             self.anti_freeze_page.set_presence_state(self.last_game_state)
             self.anti_freeze_page.set_status("")
         elif mode == "findfreeze":
+            self._show_freeze_view()
             self.find_freeze_page.reset_selection_to_default()
             self.find_freeze_page.set_status("")
         elif mode == "calc":
@@ -772,10 +760,9 @@ class MainWindow(QMainWindow):
             self._request_calc_party("")
 
         self._refresh_emergency_caption()
-        self._switch_page(self._page_for_app_mode(mode))
-        self._sync_mode_windows()
-        if self.help_dialog is not None:
-            self.help_dialog.set_selected_mode(mode)
+        self._switch_page(self._page_for_app_mode())
+        if mode is None:
+            self.mode_picker_page.focus_first()
 
     def _select_calc_party(self, game_id):
         if self.app_mode == "calc" and game_id:
@@ -808,6 +795,8 @@ class MainWindow(QMainWindow):
             return
 
         if mode == "prefire":
+            self.session_page.targets_combo.hidePopup()
+            self.session_page.target_mode_combo.hidePopup()
             if self.fast_worker is not None and self.fast_vote_active:
                 self.fast_worker.stop_voting(status_text)
             self.fast_vote_active = False
@@ -900,16 +889,13 @@ class MainWindow(QMainWindow):
             self.auth_store.clear()
 
         self.auth_page.set_status("")
-        self.app_mode = "prefire"
-        self._set_checked_app_mode("prefire")
         self.session_page.reset_selection_to_default()
         self.finish_off_page.reset_selection_to_default()
         self.anti_afk_page.reset_selection_to_default()
         self.anti_freeze_page.reset_selection_to_default()
         self._sync_refresh_interval_controls(self._refresh_interval_value)
-        self._switch_page(self.session_page)
         self._set_session_shell(True)
-        self._sync_mode_windows()
+        self._switch_app_mode(None)
         self.start_workers()
 
     def _on_signin_worker_finished(self):
@@ -1072,6 +1058,7 @@ class MainWindow(QMainWindow):
         self.anti_freeze_page.set_running(False)
 
     def _return_to_auth(self, message="", is_error=False):
+        self._dismiss_help()
         self._close_auxiliary_windows()
         self.stop_workers()
         self._session_final = None
@@ -1081,6 +1068,7 @@ class MainWindow(QMainWindow):
         self._calc_manual_id = ""
         self._calc_generation += 1
         self.calc_page.reset()
+        self._freeze_view = "", None, False
         self.find_freeze_page.set_timeline(None)
         self.find_freeze_page.set_status("")
         self.find_freeze_page.reset_selection_to_default()
@@ -1092,11 +1080,10 @@ class MainWindow(QMainWindow):
             "location": "",
             "players": [],
         }
-        self.app_mode = "prefire"
+        self.app_mode = None
         self.capture_emergency_key = False
         self._refresh_emergency_caption()
         self.on_interval_changed(DEFAULT_REFRESH_MS)
-        self._set_checked_app_mode("prefire")
         self.session_page.reset_selection_to_default()
         self.finish_off_page.reset_selection_to_default()
         self.anti_afk_page.reset_selection_to_default()
@@ -1113,7 +1100,6 @@ class MainWindow(QMainWindow):
         self.anti_freeze_page.set_status("")
         self._switch_page(self.auth_page)
         self._set_session_shell(False)
-        self._sync_mode_windows()
         self._load_auth()
         self.auth_page.set_loading(False)
         self.auth_page.set_status(message, is_error=is_error)
@@ -1125,6 +1111,10 @@ class MainWindow(QMainWindow):
         if self.help_dialog is None:
             self.help_dialog = HelpDialog(self, self.language)
         return self.help_dialog
+
+    def _dismiss_help(self):
+        if self.help_dialog is not None and self.help_dialog.isVisible():
+            self.help_dialog.close()
 
     def on_open_user_guide(self):
         dialog = self._ensure_help_dialog()
@@ -1431,22 +1421,27 @@ class MainWindow(QMainWindow):
             self.finish_off_page.set_available_players(players)
         self.last_game_state = state
         presence_changed = any(state.get(key) != previous.get(key) for key in ("in_game", "in_party", "party_id", "role", "location"))
-        for page in (self.session_page, self.anti_afk_page, self.anti_freeze_page):
-            if presence_changed:
-                page.set_presence_state(state)
-            else:
-                set_game_status(page.in_game_label, state.get("in_game", False), state.get("ping_ms"))
+        current_ping, latest_ping = previous.get("ping_ms"), state.get("ping_ms")
+        ping_changed = (round(current_ping) if current_ping is not None else None) != (
+            round(latest_ping) if latest_ping is not None else None
+        )
+        if presence_changed or ping_changed:
+            for page in (self.session_page, self.anti_afk_page, self.anti_freeze_page):
+                if presence_changed:
+                    page.set_presence_state(state)
+                else:
+                    set_game_status(page.in_game_label, state.get("in_game", False), latest_ping)
+            self.find_freeze_page.set_presence_state(state)
+            if self.app_mode == "calc":
+                self.calc_page.set_presence_state(state)
         if presence_changed or state.get("day_timing") != previous.get("day_timing") or state.get("stale") != previous.get("stale"):
             self.finish_off_page.set_presence_state(state)
-        else:
-            set_game_status(self.finish_off_page.in_game_label, state.get("in_game", False), state.get("ping_ms"))
+        elif ping_changed:
+            set_game_status(self.finish_off_page.in_game_label, state.get("in_game", False), latest_ping)
         vote = self._finish_off_vote
         if vote is not None and self.finish_off_page.day_key != (vote.party_id, vote.day):
             self._stop_process_for_mode("finishoff", "")
             self._sync_emergency_shortcut_enabled()
-        self.find_freeze_page.set_presence_state(state)
-        if self.app_mode == "calc":
-            self.calc_page.set_presence_state(state)
         self._sync_freeze_timeline(state)
 
         log = state.get("log")
@@ -1458,21 +1453,28 @@ class MainWindow(QMainWindow):
             self._stop_active_process("The game location changed. Messages stopped.", preserve_targets=True)
 
     def _sync_freeze_timeline(self, state):
-        page = self.find_freeze_page
         timeline = state.get("freeze_timeline")
         active_id = state.get("party_id") or ""
-        party_id = active_id or (timeline.game_id if timeline and timeline.is_over else page.party_id)
+        known_party, previous, _ = self._freeze_view
+        party_id = active_id or (timeline.game_id if timeline and timeline.is_over else known_party)
         if timeline and timeline.game_id != party_id:
             timeline = None
-        previous = page.timeline if page.party_id == party_id else None
-        if previous and (timeline is None or previous.is_over and not timeline.is_over):
+        if known_party == party_id and previous and (timeline is None or previous.is_over and not timeline.is_over):
             timeline = previous
         stale = bool(timeline and not timeline.is_over and (state.get("stale") or not active_id))
-        page.set_timeline(timeline, party_id=party_id, stale=stale)
+        self._freeze_view = party_id, timeline, stale
+        if self.app_mode == "findfreeze":
+            self._show_freeze_view()
+
+    def _show_freeze_view(self):
+        party_id, timeline, stale = self._freeze_view
+        self.find_freeze_page.set_timeline(timeline, party_id=party_id, stale=stale)
 
     def on_log_finalized(self, log, timeline):
-        if timeline is not None and log.game_id == timeline.game_id == self.find_freeze_page.party_id:
-            self.find_freeze_page.set_timeline(timeline)
+        if timeline is not None and log.game_id == timeline.game_id == self._freeze_view[0]:
+            self._freeze_view = log.game_id, timeline, False
+            if self.app_mode == "findfreeze":
+                self._show_freeze_view()
 
     def on_game_over(self):
         if self.app_mode not in _ACTION_WORKERS:
@@ -1504,7 +1506,7 @@ class MainWindow(QMainWindow):
     def on_monitor_error(self, text):
         if self.app_mode == "finishoff" and self.last_game_state.get("party_id"):
             self.finish_off_page.phase_label.set_message("Waiting for a fresh game log.")
-        elif self.app_mode not in ("calc", "finishoff") and not (self.app_mode == "findfreeze" and self.find_freeze_page.timeline):
+        elif self.app_mode not in (None, "calc", "finishoff") and not (self.app_mode == "findfreeze" and self.find_freeze_page.timeline):
             self._show_transient_error(text, from_monitor=True)
 
     def on_mode_switched(self, mode):
@@ -1538,16 +1540,13 @@ class MainWindow(QMainWindow):
     def eventFilter(self, obj, event):
         if self.capture_emergency_key and event.type() == QEvent.KeyPress and self.isActiveWindow():
             return self._apply_captured_key(event.key())
-        if obj in (self.modes_menu, self.new_window_menu) and event.type() in (QEvent.ToolTip, QEvent.MouseButtonRelease):
-            action = obj.actionAt(event.pos())
-            if action is not None and not action.isEnabled() and action.toolTip():
-                QToolTip.showText(event.globalPos(), action.toolTip(), obj)
-                return True
         return super().eventFilter(obj, event)
 
     def closeEvent(self, event):
         if not self._closing:
             self._closing = True
+            self._dismiss_help()
+            QApplication.instance().removeEventFilter(self)
             self.setEnabled(False)
             self.capture_emergency_key = False
             if self._owner is self:
@@ -1557,7 +1556,6 @@ class MainWindow(QMainWindow):
             self.stop_workers()
         if self._owner is not self:
             self._owner._windows.pop(self._window_id, None)
-            self._sync_mode_windows()
             event.accept()
             return
         if self.auth_worker is not None or self._retired_workers or self._closing_clients:

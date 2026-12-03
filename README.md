@@ -68,13 +68,13 @@ Click the current language flag at the top right to switch the interface and hel
 
 ### Multiple windows
 
-Use **Modes → Open in new window** to keep your current mode open while using another one. Prefire, FinishOff, AntiAFK and AntiFreeze each have one window per session. A disabled entry shows which mode is already open. Each FindFreeze and Calc window has its own turn or party selection. All windows share the login, language and refresh interval. The emergency key stops actions in all windows, and signing out closes the extra windows.
+Choose a mode on the start screen after signing in. The **Modes** menu offers direct navigation, a way back to the start screen, and **New window**, which opens a fresh mode picker. Selecting Prefire, FinishOff, AntiAFK or AntiFreeze in another window stops the previous game mode and returns that window to the picker. Each FindFreeze and Calc window keeps its own turn or party selection. All windows share the login, language and refresh interval. The emergency key stops the running action, and signing out closes the extra windows.
 
 ### FinishOff
 
-Open **Modes → FinishOff** during a game day, choose a target, and press **Start** to schedule a vote. The time offset ranges from −5000 to +5000 ms and scrolls in 20 ms steps. The default is −2000 ms for a day observed from the start and −3000 ms when the start is estimated from the log. A manual offset stays in effect while the mode is open. **Reset offset** or reopening the mode restores automatic selection.
+Open **Modes → FinishOff** during a game day, choose a target, and press **Start** to schedule a vote. If the tracker misses the opening, it estimates the start from the log and marks the scheduled time as approximate. The offset ranges from −5000 to +5000 ms in 20 ms scroll steps. **Reset offset** or reopening the mode restores −2000 ms for an observed start and −3000 ms for an estimated start.
 
-The game status shows the HTTP round-trip time in every mode. FinishOff uses the latest opening event and accounts for both the log's arrival and the outgoing vote. The scheduled time is shown in the local time zone. A fresh log and vote form must confirm the same open day before the vote is sent. The result belongs to that party and day and clears when the next day starts.
+The game status shows the round-trip time of the presence request through the response headers. FinishOff measures the start between the last poll without the announcement and the first poll with it, using a monotonic clock. It adds the turn length and selected offset, then subtracts half the round-trip time of the fresh vote form to estimate outbound latency. The polling interval and asymmetric network delays limit the precision of the server-side event time. The scheduled time is shown in the local time zone. The log and form must confirm the same open day before the vote is sent.
 
 ### Calc
 
@@ -97,16 +97,16 @@ AppData/
   auth.json
   settings.json
   anti_afk_messages.json
-  turn_timeouts.csv
+  turn_timeouts_live.csv
 ```
 
 These files are created automatically and are intentionally ignored by git.
 
 When running the portable exe, the same `AppData/` folder is created next to `SnakePit.exe`.
 
-`turn_timeouts.csv` records day and night phases that reach their timer in parties you play. Each row has the party number, the turn and phase, the opening and closing clocks, the expected duration, and the difference in milliseconds. The `evidence` column shows whether the closing time came from a server warning or a timed transition into the next phase. The clocks use the server log's `MM:SS` format and one-second precision. In the archive, timer warnings commonly arrive one or two seconds before the listed duration.
+`turn_timeouts_live.csv` records timer expiries where both the opening announcement and the closing warning were observed during play. `offset_ms` is the estimated start plus the turn length minus the estimated warning time. A positive offset means the warning arrived ahead of the nominal deadline. Both estimates use the midpoint between adjacent HTTP polls after correcting for half their round-trip time. `offset_min_ms` and `offset_max_ms` show the range allowed by the polling and response times. The recorded precision is one millisecond, with uncertainty determined by the actual poll gap and the network.
 
-Early endings, automatic nights, and closures that coincide with a potentially decisive action are skipped. The app records daytime rows after the closure is confirmed. Nighttime rows use the full final log, which exposes night actions that may be hidden during play.
+Early endings, automatic nights, and closures that coincide with a potentially decisive action are skipped. The app writes daytime rows after the closure is confirmed. The full final log validates live night measurements against night actions that were hidden during play.
 
 ### AntiAFK messages
 

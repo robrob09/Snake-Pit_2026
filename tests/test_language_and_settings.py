@@ -142,12 +142,12 @@ class LanguageAndSettingsTests(unittest.TestCase):
         window = self.window
         window._set_session_shell(True)
         phase = read_day_phase(snapshot(DAY_1))
-        estimated = DayTiming("101", phase, 120, time.monotonic())
-        live = replace(estimated, observed_live=True)
-        window.on_game_state(with_timing(estimated, players=["Анна"]))
+        missed = DayTiming("101", phase, 120)
+        live = replace(missed, started_at=time.monotonic())
+        window.on_game_state(with_timing(missed, players=["Анна"]))
         window.finish_off_action.trigger()
         page = window.finish_off_page
-        self.assertEqual(page.offset_spin.value(), -3000)
+        self.assertEqual(page.offset_spin.value(), -2000)
 
         field = page.offset_spin.lineEdit()
         field.setFocus()

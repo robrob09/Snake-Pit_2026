@@ -24,7 +24,7 @@ from core.finish_off import read_day_phase
 from core.freeze import BOSS_TIMEOUT_END, BOSS_TIMEOUT_START, FreezeTracker, _FreezeHistory, analyze_freeze, build_freeze_timeline
 from core.log_parser import SERVER_ZONE
 from core.parser import LogPageParser
-from core.turn_closures import timeout_rows
+from core.turn_closures import timeout_candidates
 
 
 RESULTS = {0: "stopped", 1: "draw", 2: "law", 3: "mafia", 4: "maniac", 5: "yakuza"}
@@ -363,18 +363,18 @@ def _verify_runtime(log):
         return counts, problems
     counts["logs"] += 1
     replay = replace(log, state="active")
-    entries = list(timeout_rows(log))
-    rows = {entry[1:4]: entry for entry in entries}
+    entries = list(timeout_candidates(log))
+    rows = {(entry.turn, entry.name, entry.occurrence): entry for entry in entries}
     if len(rows) != len(entries):
-        problems.append("duplicate journal entry")
+        problems.append("duplicate timer candidate")
     occurrences = Counter()
     for phase in log.phases:
+        key = phase.turn, phase.name
+        occurrences[key] += 1
         if phase.name == "prepare" or not phase.turn or not phase.observed:
             continue
         opening = log.events[phase.open_index]
-        key = phase.turn, phase.name
-        occurrences[key] += 1
-        row = rows.pop((str(phase.turn), phase.name, str(occurrences[key])), None)
+        row = rows.pop((*key, occurrences[key]), None)
         active = read_day_phase(replace(replay, events=log.events[:phase.open_index + 1]))
         expected = "day" if phase.name == "day" else "night"
         counts[f"finishoff/{expected}_opens"] += 1
@@ -393,7 +393,7 @@ def _verify_runtime(log):
                 if elapsed < duration - 2:
                     counts[f"journal/early/{phase.name}"] += 1
                     if row is not None:
-                        problems.append(f"recorded early warning at {warning.index}")
+                        problems.append(f"accepted early warning at {warning.index}")
                 elif phase.name in {"day", "night", "yakuza"}:
                     between = log.events[phase.open_index + 1:phase.close_index]
                     no_play = all(event.kind in {"chat", "private_chat", "whisper", "notice"} for event in between)
@@ -408,14 +408,11 @@ def _verify_runtime(log):
                         if row is None:
                             problems.append(f"omitted timed-out {phase.name} without actions in turn {phase.turn}, row {warning.index}")
         if row is not None:
-            counts[f"journal/recorded/{phase.name}"] += 1
-            _, _, _, _, opened, closed, timer, offset, evidence = row
-            holder = next((event for event in log.events[opening.index + 1:]
-                           if event.clock == closed and (event.kind == "close" if evidence == "warning" else event.kind == "phase")), None)
-            if phase.name == "auto_night" or not opened or not closed or timer != duration or offset < -2000 or holder is None:
-                problems.append(f"inconsistent journal entry {row}")
+            counts[f"journal/eligible/{phase.name}"] += 1
+            if phase.name == "auto_night" or row.opening is not opening or row.duration != duration or row.warning.index != phase.close_index:
+                problems.append(f"inconsistent timer candidate in turn {phase.turn}, row {opening.index}")
     if rows:
-        problems.append(f"journal entries without matching phases: {list(rows)}")
+        problems.append(f"timer candidates without matching phases: {list(rows)}")
     return counts, problems
 
 
@@ -717,7 +714,7 @@ if __name__ == "__main__":
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--calc", action="store_true", help="verify Calc lives, roles and statuses against the archive")
     parser.add_argument("--turns", action="store_true", help="verify FindFreeze's turn history and summaries during public replay")
-    parser.add_argument("--runtime", action="store_true", help="verify FinishOff day boundaries and the turn timer journal")
+    parser.add_argument("--runtime", action="store_true", help="verify FinishOff day boundaries and eligibility for the live timer journal")
     parser.add_argument("--extra-calc-log", action="append", type=Path, default=[], help="also verify a standalone Twilight HTML or HTML.GZ log")
     arguments = parser.parse_args()
     if arguments.extra_calc_log:

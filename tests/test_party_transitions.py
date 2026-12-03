@@ -5,7 +5,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
 
-from test_log_integration import game_state
+from test_log_integration import finish_archive_refresh, game_state
 from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication
@@ -61,12 +61,21 @@ class ArchivedTransitionTests(unittest.TestCase):
     def prefix(self, archive, turn):
         opening = next(event for event in archive.events if event.kind == "phase" and event.reason == "day" and event.turn == turn)
         events = tuple(event for event in archive.events[:opening.index + 1] if not event.night_detail)
+        indices = {event.index: index for index, event in enumerate(events)}
+        phases = tuple(
+            replace(phase, open_index=indices[phase.open_index], close_index=indices.get(phase.close_index),
+                    applied_index=indices.get(phase.applied_index))
+            for phase in archive.phases if phase.open_index in indices
+        )
+        events = tuple(replace(event, index=indices[event.index]) for event in events)
+        diagnostics = tuple((indices[index], issue) for index, issue in archive.diagnostics if index in indices)
         started = archive.started_at
         if started is None:
             beginning = next(event.at for event in archive.events if event.kind == "start")
             hour = round((archive.ended_at.timestamp() - archive.events[-1].at) / 3600) * 3600
             started = datetime.fromtimestamp(hour + beginning, archive.ended_at.tzinfo)
-        return replace(archive, state="active", started_at=started, ended_at=None, events=events, picture_players=())
+        return replace(archive, state="active", started_at=started, ended_at=None, events=events,
+                       picture_players=(), phases=phases, diagnostics=diagnostics)
 
     def read_log(self, game_id):
         log = self.logs.get(game_id)
@@ -80,7 +89,7 @@ class ArchivedTransitionTests(unittest.TestCase):
         if log.started_at is not None:
             beginning = next(event.at for event in log.events if event.kind == "start")
             sampled_at = round((log.started_at.timestamp() - beginning) / 3600) * 3600 + log.events[-1].at
-            state["receipt"] = LogReceipt(sampled_at, sampled_at, 20)
+            state["receipt"] = LogReceipt(sampled_at, 20)
         return state
 
     def poll(self, game_id, now, snapshot=None):
@@ -154,7 +163,7 @@ class ArchivedTransitionTests(unittest.TestCase):
         self.assertFalse(page.stale_label.isHidden())
         self.logs.update({a.game_id: a, b.game_id: b, final.game_id: final})
         for now, finished in enumerate((a, b, final), 7):
-            self.worker._refresh_final(now)
+            finish_archive_refresh(self.worker, now)
             self.assertIs(self.worker._finished_log, finished)
             self.assertEqual((page.party_id, picker.currentText()), (final.game_id, "Turn 3"))
         self.assertTrue(page.timeline.is_over)
@@ -228,7 +237,7 @@ class ArchivedTransitionTests(unittest.TestCase):
 
                 self.poll(b.game_id, 1, live_b)
                 self.logs[a.game_id] = a
-                self.worker._refresh_final(1)
+                finish_archive_refresh(self.worker, 1)
                 self.client.fetch_current_parties.return_value = {"ok": True, "parties": parties[:1]}
                 self.calc._poll(1)
                 self.calc._poll(1.2)
@@ -246,7 +255,21 @@ class ArchivedTransitionTests(unittest.TestCase):
         a, b = self.archive(4449136), self.archive(4698887)
         self.window.finish_off_action.trigger()
         page = self.window.finish_off_page
-        self.poll(a.game_id, 0, self.prefix(a, 2))
+        preview = self.prefix(a, 2)
+        opening = next(phase for phase in reversed(preview.phases) if phase.name == "day" and phase.turn == 2)
+        before = replace(preview, events=preview.events[:opening.open_index], phases=preview.phases[:-1])
+        first_read = self.read_log
+
+        def replay(game_id):
+            state = first_read(game_id)
+            if state["ok"] and game_id == a.game_id:
+                stamp = 10.1 if state["log"] is preview else 10
+                state["receipt"] = LogReceipt(stamp, 20)
+            return state
+
+        self.client.fetch_log_state.side_effect = replay
+        self.poll(a.game_id, 0, before)
+        self.poll(a.game_id, 0.3, preview)
         self.assertTrue(page.phase_label.text().startswith("Day 2"))
         page.targets_combo.setCurrentIndex(0)
         self.assertTrue(page.start_button.isEnabled())

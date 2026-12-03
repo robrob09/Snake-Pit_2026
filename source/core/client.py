@@ -5,17 +5,18 @@ import time
 from datetime import timezone
 from email.utils import parsedate_to_datetime
 from hashlib import sha256
+from math import isfinite
 from urllib.parse import unquote_plus, urljoin, urlsplit
 
 import requests
 from requests.adapters import HTTPAdapter
 
 from .calc import current_twilight_parties
-from .finish_off import LogReceipt
 from .freeze import build_freeze_timeline
 from .http_policy import RequestBackoff, retry_after_seconds, transport_error
 from .parser import GamePageParser, LogPageParser
 from .refresh import DEFAULT_REFRESH_MS
+from .turn_timing import LogReceipt
 
 
 _LOGIN_FIELD = re.compile(rb"""\bname\s*=\s*["']?login\b""", re.I)
@@ -150,6 +151,46 @@ class MafiaClient:
         self._backoff.success(endpoint)
         return response, None
 
+    def _timed_get(self, session, endpoint, url, **kwargs):
+        headers_at = None
+
+        def capture_headers(_response, **_kwargs):
+            nonlocal headers_at
+            headers_at = time.monotonic()
+
+        requested_at = time.monotonic()
+        response, error = self._request(session, "get", endpoint, url, hooks={"response": capture_headers}, **kwargs)
+        if error:
+            return None, None, error
+        received_at = time.monotonic()
+        if headers_at is None or response.history:
+            # Use the transport's final exchange when it followed a redirect.
+            rtt = response.elapsed.total_seconds()
+            headers_at = received_at if headers_at is None else headers_at
+        else:
+            rtt = headers_at - requested_at
+        if not isfinite(rtt) or rtt < 0:
+            return None, None, self._error("invalid HTTP response timing", error_kind="transport")
+        age = response.headers.get("Age", "").strip()
+        sampled_at = headers_at - rtt / 2
+        wall_time = None
+        if endpoint == "log":
+            # The wall clock is used only when FinishOff has to recover a
+            # missed opening from a whole-second log timestamp.
+            wall_time = time.time() - (time.monotonic() - sampled_at)
+            if date := response.headers.get("Date"):
+                try:
+                    stamp = parsedate_to_datetime(date)
+                    if stamp.tzinfo is None:
+                        stamp = stamp.replace(tzinfo=timezone.utc)
+                    wall_time = stamp.timestamp() + 0.5
+                except (ValueError, TypeError, OverflowError, OSError):
+                    pass
+        receipt = LogReceipt(
+            sampled_at, rtt * 1000, received_at, cached=age.isascii() and age.isdecimal(), wall_time=wall_time,
+        )
+        return response, receipt, None
+
     def close(self):
         with self.lock:
             self.session.close()
@@ -217,8 +258,7 @@ class MafiaClient:
             return self._error(str(exc))
         return {"ok": True, "parties": parties}
 
-    def fetch_vote_state(self, *, reader=None, party_id=None, max_age_ms=DEFAULT_REFRESH_MS):
-        requested = time.monotonic()
+    def fetch_vote_state(self, *, reader=None, party_id=None, max_age_ms=DEFAULT_REFRESH_MS, reuse=False):
         with self._vote_lock:
             with self.lock:
                 revision = self._vote_revision
@@ -226,12 +266,12 @@ class MafiaClient:
                 if reader and cached:
                     taken, version, state, readers = cached
                     same_party = not party_id or not state["game_id"] or state["game_id"] == party_id
-                    if same_party and version == revision and reader not in readers and requested - taken < max_age_ms / 1000:
+                    fresh = time.monotonic() - taken < max_age_ms / 1000
+                    if same_party and version == revision and fresh and (reuse or reader not in readers):
                         readers.add(reader)
                         return state
-                taken = time.monotonic()
-                response, error = self._request(
-                    self.session, "get", "vote", self.vote_url,
+                response, receipt, error = self._timed_get(
+                    self.session, "vote", self.vote_url,
                     headers={
                         "Referer": self.vote_url,
                         "Cache-Control": "no-cache",
@@ -241,15 +281,18 @@ class MafiaClient:
             if error:
                 self._vote_sample = None
                 return error
+            if receipt.cached:
+                self._vote_sample = None
+                return self._error("voting form returned from cache")
             state = GamePageParser.parse(response.text)
-            state.update(ok=True, session_lost=False, ping_ms=response.elapsed.total_seconds() * 1000, revision=revision)
-            self._vote_sample = taken, revision, state, {reader}
+            state.update(ok=True, session_lost=False, ping_ms=receipt.rtt_ms, request_at=receipt.request_at, revision=revision)
+            self._vote_sample = receipt.request_at, revision, state, {reader}
             return state
 
     def fetch_presence_state(self):
         with self.lock:
-            response, error = self._request(
-                self.session, "get", "presence", self.ajax_url,
+            response, receipt, error = self._timed_get(
+                self.session, "presence", self.ajax_url,
                 params={"action": "game|listusers"},
                 headers={
                     "Referer": self.vote_url,
@@ -279,7 +322,7 @@ class MafiaClient:
             "party_id": presence["party_id"],
             "location": presence["location"],
             "players": self._extract_players(payload),
-            "ping_ms": response.elapsed.total_seconds() * 1000,
+            "ping_ms": receipt.rtt_ms,
             "session_lost": False,
         }
 
@@ -293,20 +336,25 @@ class MafiaClient:
         if not presence_state["ok"]:
             return presence_state
 
+        party_id = presence_state["party_id"] if presence_state["in_game"] and presence_state["in_party"] else ""
+        vote_state = {}
+        if party_id:
+            vote_state = self.fetch_vote_state(
+                reader="monitor", party_id=party_id, max_age_ms=max_age_ms,
+            )
+            if not vote_state["ok"]:
+                return vote_state
+        return self.game_state_from_presence(presence_state, vote_state)
+
+    def game_state_from_presence(self, presence_state, vote_state):
         in_game = presence_state["in_game"]
         in_party = in_game and presence_state["in_party"]
         party_id = presence_state["party_id"] if in_party else ""
-        vote_state = {}
-        if in_party:
-            vote_state = self.fetch_vote_state(reader="monitor", party_id=party_id, max_age_ms=max_age_ms)
-            if not vote_state["ok"]:
-                return vote_state
-            if vote_state["game_id"] and vote_state["game_id"] != party_id:
-                with self.lock:
-                    if self._presence_party_id == party_id:
-                        self._set_presence_party(None)
-                return self._error("party changed during refresh")
-
+        if vote_state.get("game_id") and vote_state["game_id"] != party_id:
+            with self.lock:
+                if self._presence_party_id == party_id:
+                    self._set_presence_party(None)
+            return self._error("party changed during refresh")
         return {
             "ok": True,
             "in_game": in_game,
@@ -318,12 +366,17 @@ class MafiaClient:
             "role": vote_state.get("role", ""),
             "options": vote_state.get("options", []),
             "can_vote": vote_state.get("can_vote", False),
-            "ping_ms": vote_state.get("ping_ms", presence_state["ping_ms"]),
+            "ping_ms": presence_state["ping_ms"],
+            "vote_ping_ms": vote_state.get("ping_ms"),
             "session_lost": False,
         }
 
-    def send_vote(self, game_id, vote_value, can_send=None, *, form_revision=None):
-        with self.lock:
+    def send_vote(self, game_id, vote_value, can_send=None, *, form_revision=None, deadline=None):
+        if deadline is None:
+            self.lock.acquire()
+        elif not self.lock.acquire(timeout=max(0, deadline - time.monotonic())):
+            return self._error("vote cancelled")
+        try:
             if can_send is not None and not can_send():
                 return self._error("vote cancelled")
             if self._presence_party_id != game_id:
@@ -336,6 +389,8 @@ class MafiaClient:
                 data={"id_game": game_id, "vote": vote_value},
                 headers={"Referer": self.vote_url, "Origin": self.site_url},
             )
+        finally:
+            self.lock.release()
         return error or self._action_result(reply)
 
     def send_chat_message(self, text, expected_party=None, can_send=None):
@@ -373,26 +428,14 @@ class MafiaClient:
         if not re.fullmatch(r"[1-9][0-9]*", game_id):
             return self._error("invalid party ID")
         with self.log_lock:
-            response, error = self._request(
-                self.log_session, "get", "log", f"{self.site_url}/log/{game_id}", authenticated=False,
+            response, receipt, error = self._timed_get(
+                self.log_session, "log", f"{self.site_url}/log/{game_id}", authenticated=False,
                 headers={"Cache-Control": "no-cache", "Pragma": "no-cache"},
             )
             if error:
                 return error
-            received_at = time.monotonic()
-            rtt = response.elapsed.total_seconds()
-            wall_time = time.time() - rtt / 2
             self._log_sequence += 1
             sequence = self._log_sequence
-        if date := response.headers.get("Date"):
-            try:
-                stamp = parsedate_to_datetime(date)
-                if stamp.tzinfo is None:
-                    stamp = stamp.replace(tzinfo=timezone.utc)
-                wall_time = stamp.timestamp() + 0.5
-            except (ValueError, TypeError, OverflowError, OSError):
-                pass
-        receipt = LogReceipt(received_at - rtt / 2, wall_time, rtt * 1000)
         content = response.content
         digest = sha256(content).digest()
         with self._log_parse_lock:
