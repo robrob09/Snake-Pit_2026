@@ -141,6 +141,7 @@ class MainWindow(QMainWindow):
 
         self._build_ui()
         self._apply_styles()
+        self.setMinimumWidth(640)
         resize_to_screen(self, 980, 720)
         if owner is None:
             self._load_auth()
@@ -317,8 +318,8 @@ class MainWindow(QMainWindow):
     def _retranslate_shell(self):
         tr = self.language.text
         self.window_menu.setTitle(tr("Window"))
-        self.modes_menu.setTitle(tr("Modes"))
-        self.modes_button.setText(tr("Modes"))
+        self.modes_menu.setTitle(tr("Mode"))
+        self.modes_button.setText(tr("Mode"))
         self.modes_button.setToolTip(tr("Choose mode"))
         self.choose_mode_action.setText(tr("Choose mode"))
         self.new_window_action.setText(tr("New window"))

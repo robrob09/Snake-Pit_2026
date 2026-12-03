@@ -125,14 +125,14 @@ class LanguageAndSettingsTests(unittest.TestCase):
 
         self.switch_language("ru")
         self.assertTrue(window.anti_afk_action.isChecked())
-        self.assertEqual(window.modes_menu.title(), "Режимы")
+        self.assertEqual(window.modes_menu.title(), "Режим")
         self.assertEqual(window.window_menu.title(), "Окно")
         self.assertEqual([action.text() for action in window.window_menu.actions()], ["Новое окно", "Выбрать режим"])
         self.assertEqual([action.text() for action in window.modes_group.actions()], [
             "Автоголосование", "Добив", "Анти-АФК", "Антимороз", "Поиск мороза", "Калькулятор",
         ])
         self.assertEqual(window.logout_button.text(), "Выйти")
-        self.assertEqual(window.modes_button.text(), "Режимы")
+        self.assertEqual(window.modes_button.text(), "Режим")
         self.assertLess(window.language_button.geometry().right(), window.modes_button.geometry().left())
         self.assertLess(window.modes_button.geometry().right(), window.logout_button.geometry().left())
         self.assertEqual(window.anti_afk_page.in_game_label.text(), "В игре · Пинг 28 мс")

@@ -217,7 +217,7 @@ class ModePickerPage(QWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         width = event.size().width()
-        self._set_columns(2 if width >= 610 else 1)
+        self._set_columns(2 if width >= 680 else 1)
         for button in self.buttons.values():
             button.chevron.setVisible(width >= 420)
 

@@ -68,17 +68,17 @@ Click the current language flag at the top right to switch the interface and hel
 
 ### Multiple windows
 
-Choose a mode on the start screen after signing in. The **Modes** menu switches directly between modes. The **Modes** button and **Window → Choose mode** return to the start screen. **Window → New window** opens a separate mode picker. Selecting Prefire, FinishOff, AntiAFK or AntiFreeze in another window stops the previous game mode and returns that window to the picker. Each FindFreeze and Calc window keeps its own turn or party selection. All windows share the login, language and refresh interval. The emergency key stops the running action, and signing out closes the extra windows.
+Choose a mode on the start screen after signing in. The **Mode** menu switches directly between modes. The **Mode** button and **Window → Choose mode** return to the start screen. **Window → New window** opens a separate mode picker. Selecting Prefire, FinishOff, AntiAFK or AntiFreeze in another window stops the previous game mode and returns that window to the picker. Each FindFreeze and Calc window keeps its own turn or party selection. All windows share the login, language and refresh interval. The emergency key stops the running action, and signing out closes the extra windows.
 
 ### FinishOff
 
-Open **Modes → FinishOff** during a game day, choose a target, and press **Start** to schedule a vote. If the tracker misses the opening, it estimates the start from the log and marks the scheduled time as approximate. The offset ranges from −5000 to +5000 ms in 20 ms scroll steps. **Reset offset** or reopening the mode restores −2000 ms for an observed start and −3000 ms for an estimated start.
+Open **Mode → FinishOff** during a game day, choose a target, and press **Start** to schedule a vote. If the tracker misses the opening, it estimates the start from the log and marks the scheduled time as approximate. The offset ranges from −5000 to +5000 ms in 20 ms scroll steps. **Reset offset** or reopening the mode restores −2000 ms for an observed start and −3000 ms for an estimated start.
 
 The game status shows the round-trip time of the presence request through the response headers. FinishOff measures the start between the last poll without the announcement and the first poll with it, using a monotonic clock. It adds the turn length and selected offset, then subtracts half the round-trip time of the fresh vote form to estimate outbound latency. The polling interval and asymmetric network delays limit the precision of the server-side event time. The scheduled time is shown in the local time zone. The log and form must confirm the same open day before the vote is sent.
 
 ### Calc
 
-Open **Modes → Calc** to watch a Twilight Alley party. Calc follows your current Twilight game, the newest active one with your displayed nickname or passport, or the newest active Twilight game, in that order. Select a party from the list or enter its number and confirm with Enter or ✓. That choice stays open after the party ends. Reopen Calc to resume automatic selection. The picker is blank when no current party is available. The log refresh uses the shared app setting with a 200 ms default.
+Open **Mode → Calc** to watch a Twilight Alley party. Calc follows your current Twilight game, the newest active one with your displayed nickname or passport, or the newest active Twilight game, in that order. Select a party from the list or enter its number and confirm with Enter or ✓. That choice stays open after the party ends. Reopen Calc to resume automatic selection. The picker is blank when no current party is available. The log refresh uses the shared app setting with a 200 ms default.
 
 Starting daytime lives are 20 for 6–8 players, 25 for 9–11 and 30 for 12–22. Bold italic text marks players awaiting jail or who have left play. Jail, timeout and death replace the number with a status symbol. Revealed roles appear between the nickname and the lives or status symbol.
 

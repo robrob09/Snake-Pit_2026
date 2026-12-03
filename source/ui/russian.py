@@ -1,6 +1,6 @@
 RUSSIAN = {
     # Menus, sign-in and common controls
-    "Modes": "Режимы",
+    "Mode": "Режим",
     "Window": "Окно",
     "New window": "Новое окно",
     "Choose mode": "Выбрать режим",
@@ -65,7 +65,6 @@ RUSSIAN = {
     "Close": "Закрыть",
     "OK": "ОК",
     "Reset": "Сбросить",
-    "Mode": "Режим",
 
     # Prefire and FinishOff
     "Target mode": "Режим голосования",
