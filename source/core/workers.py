@@ -979,6 +979,7 @@ class CalcWorker(QThread):
 
 class LogMonitorWorker(QThread):
     SESSION_EXPIRED_TEXT = "Connection lost. Please sign in again."
+    CONNECTION_FAILURES = {"connect_timeout", "disconnected", "dns", "proxy", "refused", "tls", "transport"}
     FORM_REFRESH_SECONDS = 1.0
 
     game_state = pyqtSignal(object)
@@ -1136,10 +1137,11 @@ class LogMonitorWorker(QThread):
         self._wake.set()
 
     def _update_presence_error(self, state):
-        if state.get("session_lost"):
+        error_kind = state.get("error_kind")
+        if state.get("session_lost") or error_kind in self.CONNECTION_FAILURES:
             self.session_expired.emit(self.SESSION_EXPIRED_TEXT)
             self.stop_thread()
-        elif state.get("error_kind") != "backoff":
+        elif error_kind != "backoff":
             self.monitor_error.emit(Message("Could not update game status. {reason}", reason=request_error(state)))
 
     def _poll_presence(self):

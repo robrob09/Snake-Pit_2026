@@ -68,6 +68,12 @@ class ModeWindowsTests(unittest.TestCase):
         self.assertIsNone(child.app_mode)
         return child
 
+    def wait_for(self, condition):
+        deadline = time.monotonic() + 2
+        while not condition() and time.monotonic() < deadline:
+            QTest.qWait(5)
+        self.assertTrue(condition())
+
     def test_new_window_mode_pairs_in_both_languages_and_three_window_sizes(self):
         root = self.window
         sizes = ((640, 360), (980, 720), (1280, 800))
@@ -210,6 +216,82 @@ class ModeWindowsTests(unittest.TestCase):
         self.assertIsNone(root.app_mode)
         self.assertIs(root.stack.currentWidget(), root.mode_picker_page)
         self.assertEqual([call.args[0] for call in start_worker.call_args_list], ["log_worker"])
+
+    def test_logout_keeps_all_windows_and_sign_in_from_a_secondary_window_is_shared(self):
+        root = self.window
+        child = self.open_picker()
+        other = self.open_picker(child)
+        child.calc_action.trigger()
+        other.find_freeze_action.trigger()
+        windows = (root, child, other)
+        geometries = [window.geometry() for window in windows]
+
+        child.logout_button.click()
+        self.app.processEvents()
+        self.assertEqual(tuple(root._windows.values()), windows)
+        self.assertIsNot(root.client, self.initial_client)
+        for window, geometry in zip(windows, geometries):
+            self.assertTrue(window.isVisible())
+            self.assertEqual(window.geometry(), geometry)
+            self.assertIs(window.stack.currentWidget(), window.auth_page)
+            self.assertIs(window.client, root.client)
+            self.assertFalse(window._workers_enabled)
+            self.assertIsNone(window.app_mode)
+            self.assertEqual(window.auth_page.status_label.text(), "")
+
+        child.auth_page.login_edit.setText("player")
+        child.auth_page.password_edit.setText("example-password")
+        presence = dict(game_state(""), ping_ms=1)
+        with patch.object(root.client, "signin", side_effect=[{"ok": False, "http_status": 401}, {"ok": True}]) as signin:
+            with patch.object(root.client, "fetch_presence_state", return_value=presence):
+                child.auth_page.login_button.click()
+                self.assertTrue(all(not window.auth_page.login_button.isEnabled() for window in windows))
+                self.wait_for(lambda: root.auth_worker is None)
+                for window in windows:
+                    self.assertIs(window.stack.currentWidget(), window.auth_page)
+                    self.assertTrue(window.auth_page.status_label.text())
+                    self.assertTrue(window.auth_page.login_button.isEnabled())
+
+                child.auth_page.login_button.click()
+                self.wait_for(lambda: other.last_game_state.get("ping_ms") == 1)
+                self.wait_for(lambda: root.auth_worker is None)
+                self.assertIsNotNone(root.log_worker)
+                for window in windows:
+                    self.assertIs(window.stack.currentWidget(), window.mode_picker_page)
+                    self.assertTrue(window._workers_enabled)
+                self.assertIsNone(child.log_worker)
+                self.assertIsNone(other.log_worker)
+                child.finish_off_action.trigger()
+                self.assertIsNotNone(child.finish_off_worker)
+                root.logout_button.click()
+                self.assertIsNone(child.finish_off_worker)
+                self.assertIsNone(root.log_worker)
+
+        self.assertEqual([call.args for call in signin.call_args_list], [("player", "example-password")] * 2)
+        self.assertEqual(tuple(root._windows.values()), windows)
+        for window in windows:
+            self.assertTrue(window.isVisible())
+            self.assertIs(window.stack.currentWidget(), window.auth_page)
+
+    def test_connection_loss_and_session_expiry_return_every_window_to_sign_in(self):
+        root = self.window
+        windows = (root, self.open_picker(), self.open_picker())
+        for failure in ({"error_kind": "disconnected"}, {"session_lost": True}):
+            with self.subTest(failure=failure):
+                for window in windows:
+                    window._set_session_shell(True)
+                client = root.client
+                with patch.object(client, "fetch_presence_state", return_value={"ok": False, **failure}):
+                    root.start_workers()
+                    self.wait_for(lambda: not root._session_active)
+                self.assertEqual(tuple(root._windows.values()), windows)
+                self.assertIsNot(root.client, client)
+                for window in windows:
+                    self.assertTrue(window.isVisible())
+                    self.assertIs(window.stack.currentWidget(), window.auth_page)
+                    self.assertIs(window.client, root.client)
+                    self.assertIsNone(window.log_worker)
+                    self.assertEqual(window.auth_page.status_label.text(), "Connection lost. Please sign in again.")
 
     def test_cards_activate_with_keyboard_and_the_menu_returns_to_the_picker(self):
         root = self.window
@@ -384,7 +466,7 @@ class ModeWindowsTests(unittest.TestCase):
         self.assertEqual(set(worker._requests), {right._window_id})
         self.assertEqual(right.calc_page._view.game_id, "101")
 
-    def test_shared_hotkey_stops_the_active_window_and_expiry_closes_secondary_windows(self):
+    def test_shared_hotkey_stops_the_active_window(self):
         root = self.window
         child = self.open_picker()
         child.mode_picker_page.buttons["antiafk"].click()
@@ -400,11 +482,6 @@ class ModeWindowsTests(unittest.TestCase):
         self.assertEqual(child.anti_afk_page.interval_spin.value(), 160)
         root.on_emergency_triggered()
         child.anti_afk_worker.stop_sending.assert_called_once_with("Messages stopped.")
-        child.anti_afk_worker = None
-        root.on_session_expired("Connection lost. Please sign in again.")
-        self.assertEqual(list(root._windows), [0])
-        self.assertIs(root.stack.currentWidget(), root.auth_page)
-        self.assertEqual(root.auth_page.status_label.text(), "Connection lost. Please sign in again.")
 
     def test_opening_the_picker_preserves_the_worker_until_another_game_mode_is_selected(self):
         root = self.window

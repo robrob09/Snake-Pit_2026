@@ -884,32 +884,33 @@ class MainWindow(QMainWindow):
             self._page_for_app_mode().set_emergency_caption(tr("Press a key…"))
 
     def on_login_requested(self, login, password, save_auth):
-        if self._closing or self.auth_worker is not None:
+        owner = self._owner
+        if self._closing or owner._closing or owner._session_active or owner.auth_worker is not None:
             return
 
         if not login or not password:
             self.auth_page.set_status("Enter your login and password.", is_error=True)
             return
 
-        self.auth_payload = {"login": login, "password": password, "save_auth": save_auth}
-        self.auth_page.set_status("")
-        self.auth_page.set_loading(True)
+        owner.auth_payload = {"login": login, "password": password, "save_auth": save_auth}
+        for window in owner._windows.values():
+            window.auth_page.clear_status()
+            window.auth_page.set_loading(True)
 
-        self.auth_worker = SigninWorker(self.client, login, password)
-        self.auth_worker.result_ready.connect(self._on_signin_result)
-        self.auth_worker.finished.connect(self._on_signin_worker_finished)
-        self.auth_worker.start()
+        owner.auth_worker = SigninWorker(owner.client, login, password)
+        owner.auth_worker.result_ready.connect(owner._on_signin_result)
+        owner.auth_worker.finished.connect(owner._on_signin_worker_finished)
+        owner.auth_worker.start()
 
     def _on_signin_result(self, result):
         if self._closing:
             return
-        self.auth_page.set_loading(False)
-
         if not result["ok"]:
             message = "Could not sign in. Check your login and password."
             if not result.get("session_lost") and result.get("http_status") not in (401, 403):
                 message = Message("Could not sign in. {reason}", reason=request_error(result))
-            self.auth_page.set_status(message, is_error=True)
+            for window in self._windows.values():
+                window.auth_page.set_status(message, is_error=True)
             return
 
         payload = self.auth_payload or {}
@@ -922,14 +923,15 @@ class MainWindow(QMainWindow):
         else:
             self.auth_store.clear()
 
-        self.auth_page.set_status("")
-        self.session_page.reset_selection_to_default()
-        self.finish_off_page.reset_selection_to_default()
-        self.anti_afk_page.reset_selection_to_default()
-        self.anti_freeze_page.reset_selection_to_default()
-        self._sync_refresh_interval_controls(self._refresh_interval_value)
-        self._set_session_shell(True)
-        self._switch_app_mode(None)
+        for window in self._windows.values():
+            window.auth_page.clear_status()
+            window.session_page.reset_selection_to_default()
+            window.finish_off_page.reset_selection_to_default()
+            window.anti_afk_page.reset_selection_to_default()
+            window.anti_freeze_page.reset_selection_to_default()
+            window._sync_refresh_interval_controls(self._refresh_interval_value)
+            window._set_session_shell(True)
+            window._switch_app_mode(None)
         self.start_workers()
 
     def _on_signin_worker_finished(self):
@@ -937,12 +939,14 @@ class MainWindow(QMainWindow):
             self.auth_worker.deleteLater()
         self.auth_worker = None
         self.auth_payload = None
-        self.auth_page.set_loading(False)
+        for window in self._windows.values():
+            window.auth_page.set_loading(False)
         self._complete_close_when_idle()
 
     def start_workers(self):
         self.stop_workers()
-        self._workers_enabled = True
+        for window in self._windows.values():
+            window._workers_enabled = True
         monitor = LogMonitorWorker(self.client, self._refresh_interval_value)
         self._start_worker("log_worker", monitor, (
             (monitor.game_state, self._publish_game_state),
@@ -1092,13 +1096,23 @@ class MainWindow(QMainWindow):
         self.anti_freeze_page.set_running(False)
 
     def _return_to_auth(self, message="", is_error=False):
-        self._dismiss_help()
-        self._close_auxiliary_windows()
-        self.stop_workers()
+        if self._closing or not self._session_active:
+            return
+
+        # Retire the other windows' workers before the shared monitor.
+        for window in reversed(self._windows.values()):
+            window.stop_workers()
         self._session_final = None
         old_client, self.client = self.client, MafiaClient()
         if all(worker.client is not old_client for worker in self._retired_workers):
             self._close_client_async(old_client)
+        self.on_interval_changed(DEFAULT_REFRESH_MS)
+        for window in self._windows.values():
+            window.client = self.client
+            window._reset_for_auth(message, is_error)
+
+    def _reset_for_auth(self, message, is_error):
+        self._dismiss_help()
         self._calc_manual_id = ""
         self._calc_generation += 1
         self.calc_page.reset()
@@ -1106,7 +1120,6 @@ class MainWindow(QMainWindow):
         self.find_freeze_page.set_timeline(None)
         self.find_freeze_page.set_status("")
         self.find_freeze_page.reset_selection_to_default()
-        self._transient_error_active = False
         self.last_game_state = {
             "in_game": False,
             "in_party": False,
@@ -1116,9 +1129,9 @@ class MainWindow(QMainWindow):
         }
         self.app_mode = None
         self.mode_picker_page.select_mode(None)
+        self.mode_picker_page.set_transferred_mode(None)
         self.capture_emergency_key = False
         self._refresh_emergency_caption()
-        self.on_interval_changed(DEFAULT_REFRESH_MS)
         self.session_page.reset_selection_to_default()
         self.finish_off_page.reset_selection_to_default()
         self.anti_afk_page.reset_selection_to_default()
@@ -1136,11 +1149,10 @@ class MainWindow(QMainWindow):
         self._switch_page(self.auth_page)
         self._set_session_shell(False)
         self._load_auth()
-        self.auth_page.set_loading(False)
         self.auth_page.set_status(message, is_error=is_error)
 
     def on_logout(self):
-        self._owner._return_to_auth("")
+        self._owner._return_to_auth()
 
     def _ensure_help_dialog(self):
         if self.help_dialog is None:
