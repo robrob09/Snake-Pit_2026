@@ -289,6 +289,9 @@ class ArchivedTransitionTests(unittest.TestCase):
 
     def test_rapid_mode_changes_keep_the_event_loop_and_current_page(self):
         window = self.window
+        fade = window.stack._fade
+        self.addCleanup(self.app.setEffectEnabled, Qt.UI_General, self.app.isEffectEnabled(Qt.UI_General))
+        self.app.setEffectEnabled(Qt.UI_General, True)
         ticks = []
         timer = QTimer(window)
         timer.setInterval(10)
@@ -298,11 +301,21 @@ class ArchivedTransitionTests(unittest.TestCase):
             for mode in ("finishoff", "findfreeze", "calc"):
                 window._switch_app_mode(mode)
                 self.assertIs(window.stack.currentWidget(), window._page_for_app_mode(mode))
-                self.assertGreaterEqual(window.stack.currentWidget().graphicsEffect().opacity(), 0.8)
+                self.assertTrue(fade.isVisible())
+                self.assertTrue(fade.testAttribute(Qt.WA_TransparentForMouseEvents))
+                self.assertIsNone(window.stack.currentWidget().graphicsEffect())
                 QTest.qWait(5)
         QTest.qWait(220)
         self.assertGreater(len(ticks), 3)
         self.assertIs(window.stack.currentWidget(), window.calc_page)
-        self.assertIsNone(window._page_fade_animation)
-        for mode in ("finishoff", "findfreeze", "calc"):
-            self.assertIsNone(window._page_for_app_mode(mode).graphicsEffect())
+        self.assertFalse(fade.isVisible())
+
+        window._switch_app_mode(None)
+        self.assertTrue(fade.isVisible())
+        window.resize(window.width() - 50, window.height())
+        self.assertFalse(fade.isVisible())
+        self.assertIs(window.stack.currentWidget(), window.mode_picker_page)
+
+        self.app.setEffectEnabled(Qt.UI_General, False)
+        window._switch_app_mode("calc")
+        self.assertFalse(fade.isVisible())

@@ -13,7 +13,7 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from .controls import scrollable_form
+from .controls import ResponsiveRow, scrollable_form
 from .game_status import GameStatusGrid, set_game_status
 from .language import Language, MessageLabel
 
@@ -81,18 +81,18 @@ class AntiFreezePage(QWidget):
 
         self.message_block = QFrame()
         self.message_block.setObjectName("sessionBlock")
-        self.message_block.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.message_block.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
         message_layout = QVBoxLayout(self.message_block)
         message_layout.setContentsMargins(10, 10, 10, 10)
         message_layout.setSpacing(8)
 
-        controls_row = QWidget()
-        controls_layout = QHBoxLayout(controls_row)
-        controls_layout.setContentsMargins(0, 0, 0, 0)
-        controls_layout.setSpacing(8)
+        controls_row = ResponsiveRow()
+        interval_layout = QHBoxLayout()
+        interval_layout.setSpacing(8)
+        controls_row.row.addLayout(interval_layout)
         self.send_interval_label = QLabel()
         self.send_interval_label.setWordWrap(True)
-        controls_layout.addWidget(self.send_interval_label, 0, Qt.AlignVCenter)
+        interval_layout.addWidget(self.send_interval_label, 0, Qt.AlignVCenter)
 
         self.send_interval_spin = QSpinBox()
         self.send_interval_spin.setRange(200, 1000)
@@ -103,15 +103,15 @@ class AntiFreezePage(QWidget):
         self.send_interval_spin.lineEdit().setFocusPolicy(Qt.NoFocus)
         self.send_interval_spin.lineEdit().setReadOnly(True)
         self.send_interval_spin.installEventFilter(self)
-        controls_layout.addWidget(self.send_interval_spin, 0, Qt.AlignVCenter)
+        interval_layout.addWidget(self.send_interval_spin, 0, Qt.AlignVCenter)
 
         self.reset_button = QPushButton()
         self.reset_button.setObjectName("secondaryButton")
         self.reset_button.clicked.connect(self._on_reset_clicked)
         self.reset_button.installEventFilter(self)
-        controls_layout.addWidget(self.reset_button, 0, Qt.AlignVCenter)
+        controls_row.row.addWidget(self.reset_button, 0, Qt.AlignLeft)
 
-        controls_layout.addStretch(1)
+        controls_row.row.addStretch(1)
         message_layout.addWidget(controls_row, 0, Qt.AlignTop)
 
         self.message_input = QLineEdit()
@@ -121,7 +121,7 @@ class AntiFreezePage(QWidget):
 
         self.actions_block = QFrame()
         self.actions_block.setObjectName("sessionBlock")
-        self.actions_block.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.actions_block.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
         self.actions_layout = QVBoxLayout(self.actions_block)
         self.actions_layout.setContentsMargins(10, 10, 10, 12)
         self.actions_layout.setSpacing(6)
@@ -153,6 +153,8 @@ class AntiFreezePage(QWidget):
 
         emergency_row.addStretch(1)
         self.emergency_label = QLabel()
+        self.emergency_label.setWordWrap(True)
+        self.emergency_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         emergency_row.addWidget(self.emergency_label)
 
         self.emergency_button = QPushButton("F12")
@@ -178,7 +180,6 @@ class AntiFreezePage(QWidget):
         root.addWidget(self.status_label, 0, Qt.AlignTop)
 
         root.addStretch(1)
-        self._sync_actions_block_height()
 
     def _retranslate(self):
         tr = self.language.text
@@ -190,23 +191,6 @@ class AntiFreezePage(QWidget):
         self.stop_button.setText(tr("Stop"))
         self.emergency_label.setText(tr("Emergency key"))
         self._sync_control_states()
-        self._sync_actions_block_height()
-
-    def showEvent(self, event):
-        super().showEvent(event)
-        self._sync_actions_block_height()
-
-    def _sync_actions_block_height(self):
-        visible_rows = []
-        if not self.start_stop_row_widget.isHidden():
-            visible_rows.append(self.start_stop_row_widget.sizeHint().height())
-        if not self.emergency_row_widget.isHidden():
-            visible_rows.append(self.emergency_row_widget.sizeHint().height())
-
-        spacing = self.actions_layout.spacing() if len(visible_rows) > 1 else 0
-        margins = self.actions_layout.contentsMargins()
-        total_height = sum(visible_rows) + spacing + margins.top() + margins.bottom() + 4
-        self.actions_block.setFixedHeight(max(total_height, 1))
 
     def _sync_control_states(self):
         message_text = self.message_input.text()

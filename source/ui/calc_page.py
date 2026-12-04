@@ -13,7 +13,7 @@ from PyQt5.QtWidgets import (
 from core.calc import CalcView
 from core.messages import Message
 
-from .controls import PopupComboBox
+from .controls import PopupComboBox, ResponsiveRow
 from .game_status import ROLE_NAMES, set_game_status
 from .language import Language, MessageLabel
 
@@ -289,16 +289,17 @@ class CalcPage(QWidget):
         root.setSpacing(4)
         self.party_picker = PopupComboBox()
         self.party_picker.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.party_picker.setMinimumContentsLength(10)
+        self.party_picker.setMinimumContentsLength(8)
         self.party_picker.setMaxVisibleItems(10)
         self.party_picker.activated[int].connect(self._select_party)
         self.party_picker.popup_closed.connect(lambda: QTimer.singleShot(0, self._update_picker))
-        header = QHBoxLayout()
-        header.addWidget(self.party_picker)
+        header = ResponsiveRow()
+        header.row.addWidget(self.party_picker)
+        party_form = QHBoxLayout()
+        header.row.addLayout(party_form)
         self.party_input = QLineEdit()
-        self.party_input.setMaximumWidth(164)
         self.party_input.setValidator(QRegularExpressionValidator(QRegularExpression("[0-9]{1,20}"), self.party_input))
-        header.addWidget(self.party_input)
+        party_form.addWidget(self.party_input)
         self.party_submit = QPushButton("✓")
         self.party_submit.setObjectName("calcOpenLog")
         self.party_submit.setFixedWidth(42)
@@ -306,12 +307,12 @@ class CalcPage(QWidget):
         self.party_input.textChanged.connect(self._update_submit_button)
         self.party_input.returnPressed.connect(self._submit_party)
         self.party_submit.clicked.connect(self._submit_party)
-        header.addWidget(self.party_submit)
-        header.addStretch(1)
+        party_form.addWidget(self.party_submit)
+        header.row.addStretch(1)
         self.in_game_label = MessageLabel(self.language)
         self.in_game_label.setWordWrap(True)
-        header.addWidget(self.in_game_label)
-        root.addLayout(header)
+        header.row.addWidget(self.in_game_label)
+        root.addWidget(header)
         self.table = QTableView()
         self.table.setObjectName("calcPlayers")
         self.table.setAlternatingRowColors(True)
@@ -380,8 +381,12 @@ class CalcPage(QWidget):
     def _retranslate(self):
         tr = self.language.text
         self.party_picker.setAccessibleName(tr("Twilight Alley party"))
-        self.party_input.setPlaceholderText(tr("Party number"))
-        self.party_input.setAccessibleName(tr("Party number"))
+        party_number = tr("Party number")
+        self.party_input.setPlaceholderText(party_number)
+        self.party_input.setAccessibleName(party_number)
+        minimum_width = self.party_input.fontMetrics().horizontalAdvance(party_number) + 24
+        self.party_input.setMaximumWidth(max(164, minimum_width))
+        self.party_input.setMinimumWidth(minimum_width)
         self.party_submit.setAccessibleName(tr("Open log"))
         self.party_submit.setToolTip(tr("Open log"))
         self.in_game_label.setToolTip(tr("Round-trip time to the game server"))

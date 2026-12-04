@@ -54,7 +54,6 @@ class LanguageAndSettingsTests(unittest.TestCase):
     def dispose_window(self, window):
         window.language.select("en")
         window._translate_qt_controls()
-        window._finish_page_animation()
         window.hide()
         window.client.close()
         window.deleteLater()
@@ -109,7 +108,7 @@ class LanguageAndSettingsTests(unittest.TestCase):
         self.assertFalse(page.login_button.isEnabled())
         self.assertEqual(window.settings_store.load()["language"], "en")
         QTest.qWait(240)
-        self.assertIsNone(page.graphicsEffect())
+        self.assertFalse(window.stack._fade.isVisible())
 
     def test_signed_in_shell_help_and_errors_use_selected_language(self):
         window = self.window

@@ -36,7 +36,7 @@ class WindowLayoutTests(unittest.TestCase):
         self.addCleanup(self.window.deleteLater)
         self.addCleanup(self.window.hide)
         self.window.setAttribute(Qt.WA_DontShowOnScreen)
-        self.window._animate_page = lambda page: None
+        self.window.stack.fade_in = lambda: None
         self.window._set_session_shell(True)
         self.window.show()
         self.app.processEvents()
@@ -67,7 +67,7 @@ class WindowLayoutTests(unittest.TestCase):
             "log": log, "freeze_timeline": build_freeze_timeline(log),
         }
         self.window.on_game_state(state)
-        sizes = ((320, 360), (640, 480), (683, 512), (980, 720), (1092, 614), (1280, 720), (1920, 1080), (2752, 1152))
+        sizes = ((320, 360), (420, 300), (480, 480), (609, 512), (610, 512), (980, 720), (1280, 720), (2752, 1152))
         for language, (width, height) in product(("en", "ru"), sizes):
             self.window.language.select(language)
             for mode in ("auth", None, "prefire", "finishoff", "antiafk", "antifreeze", "findfreeze", "calc"):
@@ -88,12 +88,12 @@ class WindowLayoutTests(unittest.TestCase):
                         self.window.calc_page.present(view)
                     if mode == "antiafk":
                         self.window.anti_afk_page.message_table.set_messages(["Длинное сообщение " * 12 for _ in range(15)])
-                    self.verify_bounds(self.window, max(width, 640), height)
+                    self.verify_bounds(self.window, max(width, 420), height)
 
     def test_mode_picker_cards_reflow_and_keep_their_labels_visible(self):
         picker = self.window.mode_picker_page
         self.window._switch_app_mode(None)
-        widths = (640, 679, *range(680, 1480, 52))
+        widths = (420, 460, 609, *range(610, 1480, 52))
         sizes = tuple((width, 360 + (width % 5) * 60) for width in widths)
         for language, size in product(("en", "ru"), sizes):
             with self.subTest(language=language, size=size):
@@ -101,7 +101,7 @@ class WindowLayoutTests(unittest.TestCase):
                 self.window.resize(*size)
                 self.verify_bounds(self.window, *size)
                 first, second = list(picker.buttons.values())[:2]
-                if size[0] < 680:
+                if size[0] < 610:
                     self.assertEqual(first.x(), second.x())
                     self.assertLess(first.y(), second.y())
                 else:
@@ -122,7 +122,7 @@ class WindowLayoutTests(unittest.TestCase):
     def test_tall_windows_keep_analysis_cards_compact_after_resizes(self):
         picker = self.window.mode_picker_page
         self.window._switch_app_mode(None)
-        widths = (640, 679, 680, 685, 755, 980, 1120, 1440, 1920)
+        widths = (420, 480, 609, 610, 615, 755, 980, 1120, 1440, 1920)
         heights = (720, 840, 480, 1050, 610)
         for lang, notice, width, height in product(("en", "ru"), (None, "antifreeze"), widths, heights):
             with self.subTest(lang=lang, notice=notice, width=width, height=height):
@@ -180,8 +180,8 @@ class WindowLayoutTests(unittest.TestCase):
                 self.assertEqual(table.verticalScrollBar().maximum(), 0)
                 for scroll in page.findChildren(QScrollArea):
                     self.assertEqual(scroll.verticalScrollBar().maximum(), 0)
-                window.resize(640, 360)
-                self.verify_bounds(window, 640, 360)
+                window.resize(420, 360)
+                self.verify_bounds(window, 420, 360)
                 self.assertTrue(table.verticalScrollBar().maximum() or any(
                     area.verticalScrollBar().maximum() for area in page.findChildren(QScrollArea)
                 ))

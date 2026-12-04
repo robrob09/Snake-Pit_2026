@@ -4,6 +4,7 @@ from PyQt5.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QSpin
 from core.log_parser import role_key
 from core.messages import Message
 from core.refresh import DEFAULT_REFRESH_MS, MAX_REFRESH_MS, REFRESH_STEP_MS
+from .controls import ResponsiveRow
 from .language import MessageLabel
 
 
@@ -70,10 +71,9 @@ class GameStatusGrid(QWidget):
             label.setTextFormat(Qt.PlainText)
             label.setWordWrap(True)
 
-        self.interval_block = QWidget()
-        interval_layout = QHBoxLayout(self.interval_block)
-        interval_layout.setContentsMargins(0, 0, 0, 0)
-        interval_layout.setSpacing(8)
+        self.interval_block = ResponsiveRow()
+        interval_value = QHBoxLayout()
+        interval_value.setSpacing(8)
         self.interval_label = QLabel()
         self.interval_label.setWordWrap(True)
         self.interval_spin = QSpinBox()
@@ -85,11 +85,12 @@ class GameStatusGrid(QWidget):
         self.interval_spin.lineEdit().setFocusPolicy(Qt.NoFocus)
         self.interval_spin.valueChanged.connect(self.interval_changed.emit)
         self.interval_label.setBuddy(self.interval_spin)
-        interval_layout.addWidget(self.interval_label)
-        interval_layout.addWidget(self.interval_spin)
+        self.interval_block.row.addWidget(self.interval_label)
+        self.interval_block.row.addLayout(interval_value)
+        interval_value.addWidget(self.interval_spin)
         self.interval_unit = QLabel()
-        interval_layout.addWidget(self.interval_unit)
-        interval_layout.addStretch(1)
+        interval_value.addWidget(self.interval_unit)
+        self.interval_block.row.addStretch(1)
 
         self._compact = None
         self._arrange(True)
@@ -110,10 +111,12 @@ class GameStatusGrid(QWidget):
             known_role = ROLE_NAMES.get("child" if role.casefold() == "всб" else role_key(role))
             role_name = Message(known_role) if known_role else role
             self.role_label.set_message(Message("Role: {role}", role=role_name))
-            self.role_label.setStyleSheet(f"color: {role_color}; font-weight: 600;")
+            role_style = f"color: {role_color}; font-weight: 600;"
         else:
             self.role_label.set_message("")
-            self.role_label.setStyleSheet("")
+            role_style = ""
+        if self.role_label.styleSheet() != role_style:
+            self.role_label.setStyleSheet(role_style)
         self._location = location
         self._show_location()
 

@@ -86,7 +86,6 @@ class AuthPage(QWidget):
         card_wrap.addStretch(1)
         card = QFrame()
         card.setObjectName("authCard")
-        card.setMinimumWidth(380)
         card.setMaximumWidth(450)
         card_layout = QVBoxLayout(card)
         card_layout.setContentsMargins(20, 20, 20, 20)
@@ -131,7 +130,7 @@ class AuthPage(QWidget):
         card_layout.addWidget(self.status_label)
         self.clear_status()
 
-        card_wrap.addWidget(card, alignment=Qt.AlignHCenter)
+        card_wrap.addWidget(card, 100)
         card_wrap.addStretch(1)
         root.addLayout(card_wrap)
 

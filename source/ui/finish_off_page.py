@@ -8,6 +8,7 @@ from core.finish_off import LIVE_OFFSET_MS, MAX_OFFSET_MS, MIN_OFFSET_MS
 from core.messages import Message
 from core.refresh import REFRESH_STEP_MS
 
+from .controls import ResponsiveRow
 from .language import MessageLabel
 from .session_page import SessionPage
 
@@ -26,7 +27,9 @@ class FinishOffPage(SessionPage):
         root = self.form_layout
         root.insertWidget(root.indexOf(self.blocks_grid_widget), self.phase_label)
 
-        offset_row = QHBoxLayout()
+        offset_row = ResponsiveRow()
+        offset_value = QHBoxLayout()
+        offset_row.row.addLayout(offset_value)
         self.offset_label = QLabel()
         self.offset_label.setWordWrap(True)
         self.offset_spin = QSpinBox()
@@ -36,17 +39,17 @@ class FinishOffPage(SessionPage):
         self.offset_spin.setKeyboardTracking(False)
         self.offset_spin.setValue(LIVE_OFFSET_MS)
         self.offset_label.setBuddy(self.offset_spin)
-        offset_row.addWidget(self.offset_label)
-        offset_row.addWidget(self.offset_spin)
+        offset_value.addWidget(self.offset_label)
+        offset_value.addWidget(self.offset_spin)
         self.offset_unit = QLabel()
-        offset_row.addWidget(self.offset_unit)
+        offset_value.addWidget(self.offset_unit)
 
         self.reset_offset_button = QPushButton()
         self.reset_offset_button.setObjectName("secondaryButton")
         self.reset_offset_button.clicked.connect(self._reset_offset)
-        offset_row.addWidget(self.reset_offset_button)
-        offset_row.addStretch(1)
-        self.targets_block.layout().addLayout(offset_row)
+        offset_row.row.addWidget(self.reset_offset_button, 0, Qt.AlignLeft)
+        offset_row.row.addStretch(1)
+        self.targets_block.layout().addWidget(offset_row)
 
         self.timing_warning = MessageLabel(self.language)
         self.timing_warning.setStyleSheet("color: #8a6d00;")

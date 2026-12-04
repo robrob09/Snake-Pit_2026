@@ -14,7 +14,7 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
-from .controls import scrollable_form
+from .controls import ResponsiveRow, scrollable_form
 from .game_status import GameStatusGrid, set_game_status
 from .language import Language, MessageLabel
 from .queue_table import TargetQueueTable
@@ -89,11 +89,10 @@ class SessionPage(QWidget):
         self.status_grid_widget.interval_changed.connect(self.interval_changed.emit)
         root.addWidget(self.status_grid_widget, 0, Qt.AlignTop)
 
-        self.target_mode_row_widget = QWidget()
-        target_mode_row = QHBoxLayout(self.target_mode_row_widget)
-        target_mode_row.setContentsMargins(0, 0, 0, 0)
-        target_mode_row.setSpacing(8)
+        self.target_mode_row_widget = ResponsiveRow()
+        target_mode_row = self.target_mode_row_widget.row
         self.target_mode_label = QLabel()
+        self.target_mode_label.setWordWrap(True)
         target_mode_row.addWidget(self.target_mode_label)
 
         self.target_mode_combo = QComboBox()
@@ -126,7 +125,7 @@ class SessionPage(QWidget):
 
         self.targets_combo = QComboBox()
         self.targets_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.targets_combo.setMinimumContentsLength(10)
+        self.targets_combo.setMinimumContentsLength(6)
         self.targets_combo.setMaximumWidth(380)
         self.targets_combo.currentIndexChanged.connect(self._on_target_combo_changed)
         self.targets_combo.installEventFilter(self)
@@ -134,10 +133,8 @@ class SessionPage(QWidget):
         target_controls_layout.addWidget(self.targets_combo, 1, Qt.AlignTop)
         self.target_label.setMinimumHeight(self.targets_combo.sizeHint().height())
 
-        self.target_actions_widget = QWidget()
-        target_actions = QHBoxLayout(self.target_actions_widget)
-        target_actions.setContentsMargins(0, 0, 0, 0)
-        target_actions.setSpacing(8)
+        self.target_actions_widget = ResponsiveRow()
+        target_actions = self.target_actions_widget.row
         self.add_button = QPushButton()
         self.add_button.setObjectName("secondaryButton")
         self.add_button.clicked.connect(self._add_target)
@@ -164,7 +161,7 @@ class SessionPage(QWidget):
 
         self.actions_block = QFrame()
         self.actions_block.setObjectName("sessionBlock")
-        self.actions_block.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.actions_block.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
         self.actions_layout = QVBoxLayout(self.actions_block)
         self.actions_layout.setContentsMargins(10, 10, 10, 12)
         self.actions_layout.setSpacing(6)
@@ -196,6 +193,8 @@ class SessionPage(QWidget):
 
         emergency_row.addStretch(1)
         self.emergency_label = QLabel()
+        self.emergency_label.setWordWrap(True)
+        self.emergency_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         emergency_row.addWidget(self.emergency_label)
 
         self.emergency_button = QPushButton("F12")
@@ -235,7 +234,6 @@ class SessionPage(QWidget):
         self.stop_button.setText(tr("Stop"))
         self.emergency_label.setText(tr("Emergency key"))
         self._sync_control_states()
-        self._sync_actions_block_height()
         self._arrange_target_row()
 
     def _arrange_target_row(self):
@@ -245,7 +243,7 @@ class SessionPage(QWidget):
         available = self.width() - outer.left() - outer.right() - inner.left() - inner.right() - scrollbar - 2
         required = (
             self.target_controls_widget.minimumSizeHint().width()
-            + self.target_actions_widget.minimumSizeHint().width()
+            + self.target_actions_widget.horizontal_minimum_width()
             + self.target_row.spacing()
         )
         self.target_row.setDirection(QBoxLayout.LeftToRight if available >= required else QBoxLayout.TopToBottom)
@@ -272,18 +270,6 @@ class SessionPage(QWidget):
         self._sync_control_states()
         self._render_queue_config()
         self._arrange_target_row()
-
-    def _sync_actions_block_height(self):
-        visible_rows = []
-        if not self.start_stop_row_widget.isHidden():
-            visible_rows.append(self.start_stop_row_widget.sizeHint().height())
-        if not self.emergency_row_widget.isHidden():
-            visible_rows.append(self.emergency_row_widget.sizeHint().height())
-
-        spacing = self.actions_layout.spacing() if len(visible_rows) > 1 else 0
-        margins = self.actions_layout.contentsMargins()
-        total_height = sum(visible_rows) + spacing + margins.top() + margins.bottom() + 4
-        self.actions_block.setFixedHeight(max(total_height, 1))
 
     def _sync_control_states(self):
         has_party_controls = self.is_in_party
@@ -493,7 +479,6 @@ class SessionPage(QWidget):
             self.set_fast_status("")
 
         self._sync_control_states()
-        self._sync_actions_block_height()
 
     def set_fast_status(self, text, is_error=False):
         color = "#b71c1c" if is_error else "#263238"

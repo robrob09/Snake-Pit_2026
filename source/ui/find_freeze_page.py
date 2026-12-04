@@ -20,7 +20,7 @@ from PyQt5.QtWidgets import (
 
 from core.messages import Message
 
-from .controls import PopupComboBox
+from .controls import PopupComboBox, ResponsiveRow, scrollable_form
 from .game_status import ROLE_NAMES, set_game_status
 from .language import Language, MessageLabel
 
@@ -248,7 +248,7 @@ class FindFreezePage(QWidget):
         self._retranslate()
 
     def _build_ui(self, copy_icon):
-        root = QVBoxLayout(self)
+        root = scrollable_form(self)
         root.setContentsMargins(18, 18, 18, 18)
         header = QHBoxLayout()
         self.in_game_label = MessageLabel(self.language)
@@ -267,17 +267,16 @@ class FindFreezePage(QWidget):
         layout.setContentsMargins(16, 16, 16, 16)
         layout.setSpacing(12)
 
-        controls = QHBoxLayout()
-        controls.setSpacing(14)
+        controls = ResponsiveRow(spacing=14)
         self.turn_picker = PopupComboBox()
         self.turn_picker.setMinimumContentsLength(6)
         self.turn_picker.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.turn_picker.setMaxVisibleItems(10)
         self.auto_advance = QCheckBox()
         self.auto_advance.setChecked(True)
-        controls.addWidget(self.turn_picker, 1)
-        controls.addWidget(self.auto_advance)
-        layout.addLayout(controls)
+        controls.row.addWidget(self.turn_picker, 1)
+        controls.row.addWidget(self.auto_advance)
+        layout.addWidget(controls)
         self.turn_picker.currentIndexChanged.connect(self._turn_selected)
         self.turn_picker.popup_closed.connect(lambda: QTimer.singleShot(0, self._follow_latest))
         self.auto_advance.toggled.connect(self._toggle_auto_advance)

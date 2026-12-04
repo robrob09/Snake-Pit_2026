@@ -119,7 +119,7 @@ class ModeWindowsTests(unittest.TestCase):
         self.assertEqual(bar.actions(), [root.window_menu.menuAction(), root.modes_menu.menuAction(), root.help_menu.menuAction()])
         self.assertEqual(root.window_menu.actions(), [root.new_window_action, root.choose_mode_action])
         self.assertEqual(root.modes_menu.actions(), list(root.mode_actions.values()))
-        for language, size, mode in product(("en", "ru"), ((390, 400), (620, 720), (980, 600), (1280, 900)), MODES):
+        for language, size, mode in product(("en", "ru"), ((420, 300), (620, 720), (980, 600), (1280, 900)), MODES):
             with self.subTest(language=language, size=size, mode=mode):
                 root.language.select(language)
                 root.resize(*size)
@@ -130,11 +130,49 @@ class ModeWindowsTests(unittest.TestCase):
                 QTest.mouseClick(root.window_menu, Qt.LeftButton, pos=item.center())
                 self.assertIs(root.stack.currentWidget(), root.mode_picker_page)
                 self.assertFalse(root.choose_mode_action.isEnabled())
+                button = root.mode_picker_page.buttons[mode]
+                self.assertEqual(root.mode_picker_page.focusWidget(), button)
+                self.assertEqual([key for key, card in root.mode_picker_page.buttons.items() if card.isChecked()], [mode])
                 root.mode_actions[mode].trigger()
                 QTest.mouseClick(root.modes_button, Qt.LeftButton)
                 self.assertIs(root.stack.currentWidget(), root.mode_picker_page)
                 self.assertTrue(root.modes_button.isEnabled())
+                self.assertEqual(root.mode_picker_page.focusWidget(), button)
+                self.app.processEvents()
+                viewport = root.mode_picker_page.findChild(QScrollArea).viewport()
+                self.assertTrue(viewport.rect().contains(button.geometry().translated(
+                    button.parentWidget().mapTo(viewport, QPoint())
+                )))
                 self.assertEqual(len(root._windows), 1)
+
+    def test_returning_to_the_picker_restores_each_windows_own_selection(self):
+        root = self.window
+        root.resize(420, 300)
+        root.modes_button.click()
+        scroll = root.mode_picker_page.findChild(QScrollArea)
+        previous = root.mode_picker_page.buttons["antifreeze"]
+        scroll.ensureWidgetVisible(previous)
+        QTest.mouseClick(previous, Qt.LeftButton)
+        self.assertEqual(root.app_mode, "antifreeze")
+        child = self.open_picker()
+        self.assertFalse(any(card.isChecked() for card in child.mode_picker_page.buttons.values()))
+        child.mode_picker_page.buttons["finishoff"].click()
+        self.assertIs(root.stack.currentWidget(), root.mode_picker_page)
+        self.assertTrue(previous.isChecked())
+        self.assertTrue(root.mode_picker_page.notice.isVisible())
+        self.app.processEvents()
+        viewport = scroll.viewport()
+        self.assertTrue(viewport.rect().contains(previous.geometry().translated(
+            previous.parentWidget().mapTo(viewport, QPoint())
+        )))
+        QTest.keyClick(previous, Qt.Key_Return)
+        self.assertEqual(root.app_mode, "antifreeze")
+        self.assertIs(child.stack.currentWidget(), child.mode_picker_page)
+        self.assertTrue(child.mode_picker_page.buttons["finishoff"].isChecked())
+        root.modes_button.click()
+        self.assertIs(root.mode_picker_page.focusWidget(), previous)
+        self.assertTrue(previous.isChecked())
+        child.close()
 
     def test_top_menu_and_picker_transfer_game_modes_in_200_window_contexts(self):
         root = self.window

@@ -3,13 +3,12 @@ import math
 import os
 import time
 
-from PyQt5.QtCore import QEasingCurve, QEvent, QLibraryInfo, QPropertyAnimation, QSize, QTimer, QTranslator, Qt
+from PyQt5.QtCore import QEvent, QLibraryInfo, QSize, QTimer, QTranslator, Qt
 from PyQt5.QtGui import QIcon, QKeySequence
 from PyQt5.QtWidgets import (
     QAction,
     QActionGroup,
     QApplication,
-    QGraphicsOpacityEffect,
     QHBoxLayout,
     QMainWindow,
     QPushButton,
@@ -119,7 +118,6 @@ class MainWindow(QMainWindow):
             "location": "",
             "players": [],
         }
-        self._page_fade_animation = None
         self._latest_queue_state = {}
         self._last_success_text = ""
         self._anti_afk_send_interval_seconds = 60
@@ -141,7 +139,7 @@ class MainWindow(QMainWindow):
 
         self._build_ui()
         self._apply_styles()
-        self.setMinimumWidth(640)
+        self.setMinimumWidth(420)
         resize_to_screen(self, 980, 720)
         if owner is None:
             self._load_auth()
@@ -354,7 +352,7 @@ class MainWindow(QMainWindow):
         for window in self._owner._windows.values():
             window._refresh_emergency_caption()
         self.settings_store.save_language(code)
-        self._animate_page(self.stack.currentWidget(), start_opacity=0.8)
+        self.stack.fade_in()
 
     def _apply_styles(self):
         base_style = """
@@ -677,7 +675,7 @@ class MainWindow(QMainWindow):
         if self._session_active and not self._closing:
             if self.stack.currentWidget() is self.mode_picker_page:
                 self._dismiss_help()
-                self.mode_picker_page.focus_first()
+                self.mode_picker_page.focus_selected()
             else:
                 self._switch_app_mode(None)
 
@@ -700,7 +698,7 @@ class MainWindow(QMainWindow):
             max(area.top(), min(self.y() + 32, area.bottom() - window.height() + 1)),
         )
         window.show()
-        window.mode_picker_page.focus_first()
+        window.mode_picker_page.focus_selected()
         return window
 
     def _page_for_app_mode(self, mode=None):
@@ -739,7 +737,7 @@ class MainWindow(QMainWindow):
     def _has_active_process(self):
         return self.fast_vote_active or self._finish_off_vote is not None or self.anti_afk_active or self.anti_freeze_active
 
-    def _switch_app_mode(self, mode):
+    def _switch_app_mode(self, mode, *, transferred_mode=None):
         if (mode is not None and mode not in self.mode_actions) or not self._session_active or self._closing:
             return
         if mode == self.app_mode and self.stack.currentWidget() == self._page_for_app_mode():
@@ -749,9 +747,7 @@ class MainWindow(QMainWindow):
         if mode in _ACTION_WORKERS:
             for window in self._owner._windows.values():
                 if window is not self and not window._closing and window.app_mode in _ACTION_WORKERS:
-                    moved_from = window.app_mode
-                    window._switch_app_mode(None)
-                    window.mode_picker_page.set_transferred_mode(moved_from)
+                    window._switch_app_mode(None, transferred_mode=window.app_mode)
 
         previous_mode = self.app_mode
         self._clear_transient_error(restore_status=False)
@@ -764,6 +760,8 @@ class MainWindow(QMainWindow):
         self.capture_emergency_key = False
 
         self.app_mode = mode
+        if mode is not None:
+            self.mode_picker_page.select_mode(mode)
         self._update_mode_actions()
         self._update_window_title()
         self._sync_refresh_interval_controls(self._refresh_interval_value)
@@ -771,7 +769,7 @@ class MainWindow(QMainWindow):
         self._start_action_worker(mode)
 
         if mode is None:
-            self.mode_picker_page.set_transferred_mode(None)
+            self.mode_picker_page.set_transferred_mode(transferred_mode)
         elif mode == "prefire":
             self.session_page.reset_selection_to_default()
             self.session_page.set_presence_state(self.last_game_state)
@@ -798,7 +796,7 @@ class MainWindow(QMainWindow):
         self._refresh_emergency_caption()
         self._switch_page(self._page_for_app_mode())
         if mode is None:
-            self.mode_picker_page.focus_first()
+            self.mode_picker_page.focus_selected()
 
     def _select_calc_party(self, game_id):
         if self.app_mode == "calc" and game_id:
@@ -1117,6 +1115,7 @@ class MainWindow(QMainWindow):
             "players": [],
         }
         self.app_mode = None
+        self.mode_picker_page.select_mode(None)
         self.capture_emergency_key = False
         self._refresh_emergency_caption()
         self.on_interval_changed(DEFAULT_REFRESH_MS)
@@ -1768,26 +1767,4 @@ class MainWindow(QMainWindow):
         if self.stack.currentWidget() is page:
             return
         self.stack.setCurrentWidget(page)
-        self._animate_page(page)
-
-    def _animate_page(self, page, start_opacity=0.8):
-        self._finish_page_animation()
-        effect = QGraphicsOpacityEffect(page)
-        page.setGraphicsEffect(effect)
-        animation = QPropertyAnimation(effect, b"opacity", self)
-        animation.setDuration(160)
-        animation.setStartValue(start_opacity)
-        animation.setEndValue(1.0)
-        animation.setEasingCurve(QEasingCurve.OutCubic)
-
-        animation.finished.connect(self._finish_page_animation)
-        self._page_fade_animation = animation
-        animation.start()
-
-    def _finish_page_animation(self):
-        animation, self._page_fade_animation = self._page_fade_animation, None
-        if animation is not None:
-            animation.stop()
-            effect = animation.targetObject()
-            effect.parent().setGraphicsEffect(None)
-            animation.deleteLater()
+        self.stack.fade_in()

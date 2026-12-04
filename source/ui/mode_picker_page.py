@@ -1,6 +1,8 @@
-from PyQt5.QtCore import QPointF, QRectF, Qt, pyqtSignal
+from PyQt5.QtCore import QPointF, QRectF, QTimer, Qt, pyqtSignal
 from PyQt5.QtGui import QColor, QPainter, QPen
-from PyQt5.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget
+from PyQt5.QtWidgets import (
+    QGridLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
+)
 
 from core.messages import Message
 from .controls import scrollable_form
@@ -74,6 +76,7 @@ class _ModeCard(QPushButton):
         super().__init__()
         self.setObjectName("modeCard")
         self.setProperty("analysis", analysis)
+        self.setCheckable(True)
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Minimum)
@@ -123,14 +126,18 @@ class ModePickerPage(QWidget):
         super().__init__()
         self.language = language
         self.buttons = {}
+        self._selected_button = None
         self._sections = []
         self._columns = 0
 
         outer = scrollable_form(self)
-        scroll = self.findChild(QScrollArea)
-        scroll.setObjectName("modePickerScroll")
-        scroll.viewport().setObjectName("modePickerViewport")
-        scroll.widget().setObjectName("modePickerBody")
+        self._scroll = self.findChild(QScrollArea)
+        self._scroll.setObjectName("modePickerScroll")
+        self._scroll.viewport().setObjectName("modePickerViewport")
+        self._scroll.widget().setObjectName("modePickerBody")
+        self._scroll_timer = QTimer(self)
+        self._scroll_timer.setSingleShot(True)
+        self._scroll_timer.timeout.connect(self._scroll_to_focus)
         outer.setContentsMargins(20, 16, 20, 16)
         contents = QWidget()
         contents.setMaximumWidth(752)
@@ -184,6 +191,8 @@ class ModePickerPage(QWidget):
             }
             QPushButton#modeCard:hover { background: #f7faff; border-color: #9ebae0; }
             QPushButton#modeCard[analysis="true"]:hover { background: #f3fbfa; border-color: #91bfb8; }
+            QPushButton#modeCard:checked { background: #e8f1ff; border-color: #628ec5; }
+            QPushButton#modeCard[analysis="true"]:checked { background: #e3f3ef; border-color: #548e85; }
             QPushButton#modeCard:pressed, QPushButton#modeCard[analysis="true"]:pressed { background: #eaf2fa; }
             QPushButton#modeCard:focus, QPushButton#modeCard[analysis="true"]:focus { border: 2px solid #2365bd; }
             QLabel#modeCardTitle { color: #17283e; font-size: 15px; font-weight: 600; }
@@ -217,12 +226,26 @@ class ModePickerPage(QWidget):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         width = event.size().width()
-        self._set_columns(2 if width >= 680 else 1)
-        for button in self.buttons.values():
-            button.chevron.setVisible(width >= 420)
+        self._set_columns(2 if width >= 610 else 1)
 
-    def focus_first(self):
-        next(iter(self.buttons.values())).setFocus(Qt.OtherFocusReason)
+    def select_mode(self, mode):
+        button = self.buttons.get(mode)
+        if self._selected_button is not None and self._selected_button is not button:
+            self._selected_button.setChecked(False)
+        self._selected_button = button
+        if button is not None:
+            button.setChecked(True)
+
+    def focus_selected(self):
+        button = self._selected_button or next(iter(self.buttons.values()))
+        button.setFocus(Qt.OtherFocusReason)
+        # A newly shown transfer notice can move the cards during layout.
+        self._scroll_timer.start(0)
+
+    def _scroll_to_focus(self):
+        button = self.focusWidget()
+        if self.isVisible() and button in self.buttons.values():
+            self._scroll.ensureWidgetVisible(button)
 
     def set_transferred_mode(self, mode):
         message = Message(
