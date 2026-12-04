@@ -10,7 +10,7 @@ from test_log_parser import page, system
 
 from core.finish_off import DayTracker
 from core.log_parser import LogPageParser
-from core.turn_closures import FILENAME, TurnClosureLog, timeout_rows
+from core.turn_closures import FILENAME, TurnClosureLog, timeout_candidates, timeout_rows
 from core.turn_timing import LiveTurnTracker, LogReceipt
 from core.workers import CalcWorker, LogMonitorWorker
 
@@ -76,6 +76,55 @@ class TurnClosureTests(unittest.TestCase):
         self.assertEqual((row["start_seen_monotonic_ms"], row["warning_seen_monotonic_ms"]), ("100231", "218480"))
         self.assertLess(int(row["offset_min_ms"]), 1759)
         self.assertGreater(int(row["offset_max_ms"]), 1759)
+
+    def test_monitor_records_twilight_when_late_hits_cannot_close_the_day(self):
+        client = Mock()
+        before_close = [*DAY, system("00:55", "Анна нанёс удар по репутации жителя города Борис −4")]
+        warned = [*before_close, system("00:58", CLOSE_WARNING),
+                  system("00:58", "Вера нанёс удар по репутации жителя города Даша −1"),
+                  system("00:58", "Борис нанёс удар по репутации жителя города Глеб −4")]
+        client.fetch_log_state.side_effect = [
+            log_state(game_log(rows, street="Сумеречный переулок"), sample)
+            for rows, sample in (([], 100), (DAY, 100.2), (before_close, 219), (warned, 219.2),
+                                 ([*warned, NIGHT], 225.2))
+        ]
+        worker = LogMonitorWorker(client)
+        for now in range(5):
+            worker._record_current(worker._party_state(game_state(), now))
+        row, = self.read_rows()
+        self.assertEqual((row["turn"], row["phase"], row["elapsed_ms"], row["offset_ms"]), ("1", "day", "119000", "1000"))
+
+    def test_ordinary_vote_counts_a_theoretical_tie_even_when_it_requires_a_self_vote(self):
+        votes = [system("59:15", f"{name} хочет отправить в тюрьму {target}") for name, target in (
+            ("Борис", "Анна"), ("Вера", "Анна"), ("Анна", "Егор"), ("Глеб", "Егор"),
+        )]
+        final_vote = system("00:58", "Даша хочет отправить в тюрьму Анна")
+        tied = game_log([*DAY, *votes, WARNING, final_vote, NIGHT])
+        impossible = game_log([*DAY, *votes[:3], votes[3].replace("Егор", "Даша"), WARNING, final_vote, NIGHT])
+        self.assertEqual([entry.turn for entry in timeout_candidates(tied)], [1])
+        self.assertEqual(list(timeout_candidates(impossible)), [])
+
+    def test_departure_is_counted_even_if_the_warning_precedes_it_in_the_log(self):
+        departure = system("00:58", "Егор воспользовался правом выйти из партии.")
+        votes = [system("59:15", f"{name} хочет отправить в тюрьму {target}") for name, target in (
+            ("Анна", "Борис"), ("Борис", "Вера"), ("Вера", "Глеб"), ("Глеб", "Даша"), ("Даша", "Анна"),
+        )]
+        unresolved_vote = game_log([*DAY, *votes[:3], WARNING, departure, NIGHT])
+        all_acted = game_log([*DAY, *votes, WARNING, departure, NIGHT])
+        self.assertEqual([entry.turn for entry in timeout_candidates(unresolved_vote)], [1])
+        self.assertEqual(list(timeout_candidates(all_acted)), [])
+
+    def test_twilight_majority_accounts_for_a_possible_frozen_voter(self):
+        start = [*DAY, WARNING, system("01:04", "Ход босса."), system("01:22", "Ход мафии."),
+                 "Ход 2", system("02:40", "Наступил день.")]
+        hits = [system("04:39", f"{name} нанёс удар по репутации жителя города Егор −2")
+                for name in ("Анна", "Борис", "Вера")]
+        finish = [system("04:40", CLOSE_WARNING), system("04:46", "Ход комиссара.")]
+        unknown = game_log([*start, *hits, *finish], street="Сумеречный переулок")
+        seen = game_log([*start, "03:00 [Глеб] тут", "03:01 [Даша] тут", "03:02 [Егор] тут", *hits, *finish],
+                        street="Сумеречный переулок")
+        self.assertEqual([entry.turn for entry in timeout_candidates(unknown) if entry.name == "day"], [1])
+        self.assertEqual([entry.turn for entry in timeout_candidates(seen) if entry.name == "day"], [1, 2])
 
     def test_night_timing_is_captured_live_and_written_after_leaving_with_final_log(self):
         client = Mock()

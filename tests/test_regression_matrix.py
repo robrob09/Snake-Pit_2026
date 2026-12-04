@@ -132,8 +132,7 @@ class TurnJournalMatrix(unittest.TestCase):
         for street, minutes, start, reverse in contexts:
             duration = minutes * 60
             day_rows = [announcement(minutes), *opens(start, reverse)]
-            day_action = "Анна хочет отправить в тюрьму Борис"
-            phases = (("day", None, day_action, True), *night_stages)
+            phases = (("day", None, None, True), *night_stages)
             for phase, opening, action, warned in phases:
                 timer = 60 if phase == "boss" else duration
                 rows = day_rows if phase == "day" else [announcement(minutes), "Ход 1", system(clock(start), opening)]
@@ -144,7 +143,12 @@ class TurnJournalMatrix(unittest.TestCase):
                         if warned and case != "interrupted":
                             tail.append(system(close, CLOSE))
                         if case == "decisive action":
-                            tail.append(system(close, action))
+                            if phase == "day":
+                                vote = ("нанёс удар по репутации жителя города Анна −1" if street == STREETS[2]
+                                        else "хочет отправить в тюрьму Анна")
+                                tail.extend(system(close, f"{name} {vote}") for name in PLAYERS[1:5])
+                            else:
+                                tail.append(system(close, action))
                         if case == "interrupted":
                             tail.append(system(close, "Партия остановлена."))
                         else:

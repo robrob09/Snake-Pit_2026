@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import Lock
 
-from .calc import DEPARTURES
+from .freeze import FreezeTracker
 from .log_parser import LogEvent
 from .paths import get_user_data_path
 from .turn_timing import LiveTurnTracker, event_key
@@ -19,7 +19,7 @@ _FIELDS = (
     "offset_ms", "offset_min_ms", "offset_max_ms", "start_seen_monotonic_ms", "warning_seen_monotonic_ms",
     "start_rtt_ms", "warning_rtt_ms", "start_poll_gap_ms", "warning_poll_gap_ms",
 )
-_NIGHT_ACTIONS = {"attack", "check", "freeze", "freeze_failed", "guard", "heal", "hooligan", "lawyer", "night_hit"}
+_NIGHT_ACTIONS = {"attack", "check", "freeze", "freeze_failed", "guard", "heal", "hooligan", "lawyer", "night_hit", "timeout", "exit"}
 _FILE_LOCK = Lock()
 _LOGGER = logging.getLogger(__name__)
 
@@ -34,21 +34,25 @@ class TimeoutCandidate:
     warning: LogEvent
 
 
+def _warning_end(events, warning, end):
+    # Public logs can list the final vote after the warning at the same second.
+    for event in events[warning.index + 1:end]:
+        if (event.kind == "turn" and event.effective) or (event.clock and event.at > warning.at):
+            return event.index
+    return end
+
+
 def timeout_candidates(log, *, check_log_seconds=True):
     """Use the transcript to classify the reason for closure."""
     if not log.complete:
         return
     events = log.events
-    alive = set(log.players)
     occurrences = Counter()
     disordered = {index for index, reason in log.diagnostics if reason == "timestamp_out_of_order"}
+    voting = None
     cursor = 0
     for phase, next_phase in zip(log.phases, (*log.phases[1:], None)):
         opening = events[phase.open_index]
-        for event in events[cursor:opening.index]:
-            if event.kind in DEPARTURES and not event.unresolved:
-                alive.discard(event.target)
-        cursor = opening.index
         key = phase.turn, phase.name
         occurrences[key] += 1
         if not phase.observed or not phase.turn or not opening.clock or opening.index in disordered:
@@ -73,26 +77,25 @@ def timeout_candidates(log, *, check_log_seconds=True):
         if check_log_seconds and closing.at - opening.at < duration - 2:
             continue
         end = next_phase.open_index if next_phase is not None else len(events)
-        actions = {"vote", "day_hit"} if daytime else _NIGHT_ACTIONS
-        acted = set()
-        eligible = alive.copy() if daytime else None
-        for event in events[opening.index + 1:end]:
-            if not event.clock or event.at < opening.at or event.at > closing.at:
+        if daytime:
+            if any(opening.index < index < end for index in disordered):
                 continue
-            if event.kind in actions or event.kind in {"timeout", "exit"}:
-                # The final action or departure can coincide with the timer to the
-                # precision of the log. Such a closure has no usable timing.
-                if event.at >= closing.at - 1:
-                    break
-            if event.kind in actions and not event.unresolved:
-                acted.add(event.actor)
-            elif daytime and event.kind in DEPARTURES and not event.unresolved:
-                eligible.discard(event.target)
-            if event.kind == "end" and event.reason == "stopped":
-                break
-        else:
-            if not daytime or eligible - acted:
-                yield TimeoutCandidate(phase.turn, phase.name, occurrences[key], duration, opening, closing)
+            if voting is None:
+                voting = FreezeTracker(log)
+            warning_end = _warning_end(events, closing, end)
+            for event in events[cursor:warning_end]:
+                voting.consume(event)
+            cursor = warning_end
+            if voting.day_may_close_early():
+                continue
+        elif any(
+            (event.kind == "end" and event.reason == "stopped")
+            or (event.kind in _NIGHT_ACTIONS and event.at >= closing.at - 1)
+            for event in events[opening.index + 1:end]
+            if event.clock and opening.at <= event.at <= closing.at
+        ):
+            continue
+        yield TimeoutCandidate(phase.turn, phase.name, occurrences[key], duration, opening, closing)
 
 
 def timeout_rows(log, turns):

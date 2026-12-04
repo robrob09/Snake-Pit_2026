@@ -149,6 +149,7 @@ class _PlayerCard(QLabel):
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.setMinimumHeight(self.fontMetrics().height() + 18)
         self.setAccessibleName(name)
+        self.hide()
 
     def set_result(self, state, note):
         if self.property("freezeState") != state:

@@ -1,7 +1,7 @@
 from collections import Counter
 from dataclasses import dataclass, field, replace
 
-from .calc import TWILIGHT, starting_day_hp
+from .calc import TWILIGHT
 from .finish_off import is_day_end
 from .log_parser import DEFAULT_TURN_SECONDS, LogEvent
 
@@ -14,6 +14,7 @@ BOSS_TIMEOUT_START = 57
 BOSS_TIMEOUT_END = 60
 DAY_TIMEOUT_MARGIN = 2
 DAY_CLOSURE_GRACE = 5
+DAY_ACTION_MARGIN = 3
 
 
 @dataclass(frozen=True)
@@ -75,38 +76,37 @@ class FreezeTimeline:
 
 @dataclass
 class _VoteDay:
-    opened_at: int | None
+    opening: LogEvent
     players: set[str]
     close_at: int | None = None
     close_seen: bool = False
+    electorate_changed: bool = False
     ambiguous: bool = False
     actions: dict[str, LogEvent] = field(default_factory=dict)
 
     def closing_hypotheses(self, window, actions, *, twilight):
         remaining = self.players - actions.keys()
-        if twilight and len(remaining) != 1:
-            return set()
         counts = Counter(event.target for event in actions.values())
-        if self.could_close(counts, remaining, twilight=twilight):
-            return set()
-        return {
-            name for name in remaining & window.eligible
-            if self.could_close(counts, remaining - {name}, twilight=twilight)
-        }
+        if (
+            remaining and not self.could_close(counts, len(remaining), twilight=twilight)
+            and self.could_close(counts, len(remaining) - 1, twilight=twilight)
+        ):
+            return remaining & window.eligible
+        return set()
 
-    def could_close(self, counts, remaining, *, twilight):
+    @staticmethod
+    def could_close(counts, remaining, *, twilight):
         if not remaining:
             return True
         leaders = counts.most_common(2)
         if not leaders:
             return False
-        leader, votes = leaders[0]
+        votes = leaders[0][1]
         if twilight:
-            return 2 * votes > sum(counts.values()) + len(remaining)
-        if len(leaders) > 1 and leaders[1][1] == votes:
-            return False
-        # Give each challenger every remaining vote they could legally receive.
-        return all(votes > counts[target] + len(remaining - {target}) for target in self.players - {leader})
+            return 2 * votes > sum(counts.values()) + remaining
+        runner_up = leaders[1][1] if len(leaders) > 1 else 0
+        # The server counts remaining votes even if a tie would require a self-vote.
+        return votes > runner_up + remaining
 
 
 @dataclass
@@ -162,11 +162,10 @@ class FreezeTracker:
         self.order = log.players
         self.alive = set(log.players)
         self.reliable = log.complete
+        self.roster_reliable = not any(reason == "roster_disagrees_with_pictures" for _, reason in log.diagnostics)
         self.standard_boss = not log.constructor and log.street_code in {"ul1", "ul2", "ul3", "ul4", "ul5"}
         self.plurality = log.street_code in {"ul1", "ul2", "ul4", "ul5"}
         self.twilight = log.street_code == TWILIGHT
-        hp = starting_day_hp(log) if self.twilight else None
-        self.day_hp = dict.fromkeys(log.players, hp) if hp is not None else None
         # A Twilight doctor can disappear from the night announcement while
         # still listed as alive and with a different player frozen.
         self.announced_night_roles = NIGHT_ROLES - {"doctor"} if self.twilight else NIGHT_ROLES
@@ -252,31 +251,58 @@ class FreezeTracker:
         if window.evidence_after is None:
             window.evidence_after = event.at
 
+    def day_may_close_early(self):
+        """Whether the votes or an unresolved electorate could explain the warning."""
+        day = self.day
+        if not (
+            day and day.close_at is not None and not day.ambiguous and self.roster_reliable
+            and (self.plurality or self.twilight)
+        ):
+            return True
+        remaining = day.players - day.actions.keys()
+        votes = Counter(event.target for event in day.actions.values())
+        unavailable = 0
+        window = self.window
+        if window is not None and not window.released:
+            if not window.boss_count:
+                return True
+            recorded = set(window.targets.values())
+            if recorded & day.actions.keys():
+                return True
+            unresolved = window.boss_count - len(window.targets)
+            if window.failed and window.boss_count == 1 and not window.unresolved_target:
+                unresolved = 0
+            candidates = remaining
+            if not (window.unreliable or window.unresolved_target):
+                candidates = remaining & window.candidates(before=day.close_at)
+            unavailable = len(remaining & recorded) + min(max(0, unresolved), len(candidates - recorded))
+        return day.could_close(votes, len(remaining) - unavailable, twilight=self.twilight)
+
     def _finish_day(self, event):
         day, self.day = self.day, None
         window = self.window
         if not (
             day and window and window.ended and not window.released and window.boss_count == 1
-            and self.reliable and (self.plurality or self.twilight)
+            and self.reliable and self.roster_reliable and (self.plurality or self.twilight)
         ):
             return
-        if day.ambiguous or not day.actions or day.opened_at is None or day.close_at is None:
+        opened_at = day.opening.at
+        if day.ambiguous or day.electorate_changed or not day.actions or opened_at is None or day.close_at is None:
             return
         if not event.clock or event.at <= day.close_at or event.index in self.disordered:
             return
         if window.interrupted or event.kind in {"day_omon", "auto_omon", "automatic_jail", "auto_night", "end", "acquittal"}:
             return
-        if self.twilight and (self.day_hp is None or any(self.day_hp[name] == 0 for name in day.players)):
-            return
-        timeout_at = day.opened_at + self.duration - DAY_TIMEOUT_MARGIN
-        if day.opened_at <= day.close_at < timeout_at:
+        timeout_at = opened_at + self.duration - DAY_TIMEOUT_MARGIN
+        # The public clock can show a full timeout a second before this boundary.
+        if opened_at <= day.close_at < timeout_at - 1:
             last_action = max(action.at for action in day.actions.values())
-            if self.twilight and day.close_at - last_action > DAY_TIMEOUT_MARGIN:
+            if day.close_at - last_action > DAY_ACTION_MARGIN:
                 return
             targets = day.closing_hypotheses(window, day.actions, twilight=self.twilight)
             if targets:
                 window.vote_targets = targets if window.vote_targets is None else window.vote_targets & targets
-        elif timeout_at <= day.close_at <= day.opened_at + self.duration + DAY_TIMEOUT_MARGIN:
+        elif timeout_at <= day.close_at <= opened_at + self.duration + DAY_TIMEOUT_MARGIN:
             cutoff = timeout_at - DAY_CLOSURE_GRACE
             earlier = {name: action for name, action in day.actions.items() if action.at <= cutoff}
             # A full timeout contradicts a freeze only when every other player
@@ -285,11 +311,6 @@ class FreezeTracker:
                 window.vote_excluded.update(day.closing_hypotheses(window, earlier, twilight=self.twilight))
 
     def _observe_votes(self, event):
-        if self.day_hp is not None and event.kind == "day_hit":
-            if event.unresolved or event.target not in self.day_hp or event.value is None:
-                self.day_hp = None
-            elif event.target in self.alive:
-                self.day_hp[event.target] = max(0, self.day_hp[event.target] - abs(event.value))
         day = self.day
         if day is None:
             return
@@ -311,7 +332,14 @@ class FreezeTracker:
                     day.close_at is not None and event.at > day.close_at
                 )
         elif event.kind in REMOVALS and event.effective and (event.unresolved or event.target in day.players):
-            day.ambiguous = True
+            if (
+                event.kind in {"exit", "timeout"} and event.clock and not event.unresolved
+                and event.target not in day.actions and all(vote.target != event.target for vote in day.actions.values())
+            ):
+                day.players.remove(event.target)
+                day.electorate_changed = True
+            else:
+                day.ambiguous = True
         elif event.kind in {"thaw", "unknown_system", "unknown_row"}:
             day.ambiguous = True
 
@@ -347,6 +375,7 @@ class FreezeTracker:
     def _remove(self, event):
         if event.unresolved or not event.effective or event.target not in self.alive:
             if event.unresolved and event.effective:
+                self.roster_reliable = False
                 self.counts_reliable = False
                 if self.window is not None:
                     self.window.unreliable = True
@@ -385,10 +414,13 @@ class FreezeTracker:
         if self.window is not None and event.index in self.disordered:
             self.window.unreliable = True
         if kind == "turn":
-            self._finish_day(event)
+            day_already_open = self.day is not None and event.phase == "day" and event.index == self.day.opening.index + 1
+            if not day_already_open:
+                self._finish_day(event)
             if self.window is not None and not self.window.ended:
                 self._close_boss(event, interrupted=True)
-            self.had_day = self.entered_night = self.auto_night = False
+            self.had_day = day_already_open
+            self.entered_night = self.auto_night = False
             self.day_omon_at = None
         elif kind == "roles":
             self.role_counts = dict(event.role_counts)
@@ -397,10 +429,11 @@ class FreezeTracker:
             self.duration = event.value
 
         if kind == "phase" and event.reason == "day":
+            self._finish_day(event)
             if self.window is not None and not self.window.ended:
                 self._close_boss(event, interrupted=True)
             self.had_day = True
-            self.day = _VoteDay(event.at, self.alive.copy())
+            self.day = _VoteDay(event, self.alive.copy())
         elif kind == "phase" and event.reason != "prepare" or kind == "auto_night":
             self._finish_day(event)
             opening = kind == "phase" and "boss" in event.roles

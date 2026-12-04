@@ -115,6 +115,32 @@ class FreezeHistoryTests(unittest.TestCase):
                     self.assertEqual(names(assessment.confirmed), exact)
                     self.assertEqual(tuple((p.name, p.confirmed) for p in assessment.eliminated), departed)
 
+    def test_twilight_majority_can_reveal_a_freeze_with_multiple_non_voters(self):
+        rows = [BOSS, system("59:39", "Ход мафии."), *DAY_2, "00:20 [Глеб] тут", "00:21 [Даша] тут"]
+        street = "Сумеречный переулок"
+        before_warning = analyze_freeze(transcript(rows, street=street))
+        self.assertIn("Егор", names(before_warning.possible))
+        self.assertFalse(before_warning.confirmed)
+        for action_time, warning, confirmed in (("00:38", "00:40", ("Егор",)), ("02:11", "02:12", ())):
+            with self.subTest(warning=warning):
+                hits = [system(action_time, f"{name} нанёс удар по репутации жителя города Егор −8")
+                        for name in ("Анна", "Борис", "Вера")]
+                tail = [system(warning, "Внимание! Сейчас будет следующий ход."), system("02:19", "Ход комиссара.")]
+                assessment = analyze_freeze(transcript([*rows, *hits, *tail], street=street))
+                self.assertEqual(names(assessment.confirmed), confirmed)
+
+    def test_theoretical_self_tie_is_considered_when_testing_a_freeze(self):
+        rows = [BOSS, system("59:39", "Ход мафии."), *DAY_2]
+        rows.extend(system("00:38", f"{name} хочет отправить в тюрьму {target}") for name, target in (
+            ("Борис", "Анна"), ("Вера", "Анна"), ("Анна", "Егор"), ("Глеб", "Егор"), ("Даша", "Анна"),
+        ))
+        for warning, confirmed, no_freeze in (("00:40", ("Егор",), False), ("02:14", (), True)):
+            with self.subTest(warning=warning):
+                tail = [system(warning, "Внимание! Сейчас будет следующий ход."), system("02:20", "Ход комиссара.")]
+                assessment = analyze_freeze(transcript([*rows, *tail]))
+                self.assertEqual(names(assessment.confirmed), confirmed)
+                self.assertEqual(assessment.no_freeze, no_freeze)
+
     def test_real_game_previews_and_checks_musordrop_then_toshi4(self):
         log = twilight_game()
         first_boss = twilight_prefix(log, clock="25:45")
@@ -276,6 +302,21 @@ class FindFreezePageTests(unittest.TestCase):
         widget.set_timeline(history(known, roles="босс, врач"))
         self.assertEqual(widget.copy_line.text(), "Doctor is frozen: [Вера]")
         self.assertEqual(widget._cards["Вера"].property("freezeState"), "confirmed")
+
+    def test_only_candidates_are_visible_when_opening_a_page_updated_in_the_background(self):
+        widget = self.widget
+        widget.hide()
+        rows = [*DAY_1, BOSS, system("58:59", "Ход мафии."), *DAY_2]
+        candidates = {"Вера", "Даша"}
+        rows.extend(f"00:20 [{name}] тут" for name in PLAYERS if name not in candidates)
+        widget.set_timeline(history(rows))
+        widget.show()
+        for width in (540, 350, 820):
+            widget.resize(width, 420)
+            self.app.processEvents()
+            visible = {name for name, card in widget._cards.items() if card.isVisible()}
+            self.assertEqual(visible, candidates)
+            self.assertFalse(widget._cards["Вера"].geometry().intersects(widget._cards["Даша"].geometry()))
 
     def test_manual_turn_survives_merging_and_splitting_a_range(self):
         widget = self.widget
