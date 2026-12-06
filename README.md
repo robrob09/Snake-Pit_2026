@@ -70,6 +70,10 @@ Click the current language flag at the top right to switch the interface and hel
 
 Choose a mode on the start screen after signing in. The **Mode** menu switches directly between modes. The **Mode** button and **Window → Choose mode** return to the start screen. **Window → New window** opens a separate mode picker. Selecting Prefire, FinishOff, AntiAFK or AntiFreeze in another window stops the previous game mode and returns that window to the picker. Each FindFreeze and Calc window keeps its own turn or party selection. All windows share the login, language and refresh interval. The emergency key stops the running action. Signing out or losing the connection returns all open windows to the sign-in page. Signing in from any window returns them all to the mode picker.
 
+The bell to the left of the language flag plays one sound when your next party starts. It starts muted on each sign-in and applies to all open windows and modes. SnakePit creates `AppData/party-start.mp3` with a quiet default chime. Replace that file with your own MP3 to use it for the next alert.
+
+AntiFreeze pauses message sending on the square and resumes in your next party. FindFreeze looks for the boss in each new party. In automatic mode, Calc switches to your next Twilight party and can keep displaying the previous one while it is still listed.
+
 ### FinishOff
 
 Open **Mode → FinishOff** during a game day, choose a target, and press **Start** to schedule a vote. If the tracker misses the opening, it estimates the start from the log and marks the scheduled time as approximate. The offset ranges from −5000 to +5000 ms in 20 ms scroll steps. **Reset offset** or reopening the mode restores −2000 ms for an observed start and −3000 ms for an estimated start.
@@ -97,6 +101,7 @@ AppData/
   auth.json
   settings.json
   anti_afk_messages.json
+  party-start.mp3
   turn_timeouts_live.csv
 ```
 

@@ -133,6 +133,7 @@ class CalcMonitor:
         self.client = client
         self._request = None
         self._own_party = None
+        self._last_own_twilight = ""
         self._catalogue = ()
         self._catalogue_at = 0
         self._catalogue_stale = False
@@ -239,7 +240,11 @@ class CalcMonitor:
             own_twilight = own_id if listed or STREETS.get(location) == TWILIGHT else ""
         if own_twilight in self._ended:
             own_twilight = ""
-        selected = select_calc_party(parties, own_twilight, self._nickname, manual_id)
+        if own_twilight:
+            self._last_own_twilight = own_twilight
+        # After leaving, keep the old Twilight view as long as it remains available to watch.
+        watched = self._last_own_twilight if any(party.game_id == self._last_own_twilight for party in parties) else ""
+        selected = select_calc_party(parties, own_twilight or watched, self._nickname, manual_id)
         if selected != self._selected:
             self._selected = selected
             self._log = self._last_final if self._last_final and self._last_final.game_id == selected else None

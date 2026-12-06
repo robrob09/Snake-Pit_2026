@@ -304,6 +304,9 @@ class MafiaClient:
             if error:
                 self._set_presence_party(None)
                 return error
+            if receipt.cached:
+                self._set_presence_party(None)
+                return self._error("presence returned from cache")
             try:
                 payload = response.json()
             except ValueError:
@@ -312,6 +315,14 @@ class MafiaClient:
             if not isinstance(payload, dict) or (payload and not {"n", "ul", "u"}.intersection(payload)):
                 self._set_presence_party(None)
                 return self._error("listusers JSON has unexpected shape")
+            raw_party = payload.get("n")
+            if raw_party is not None and not re.fullmatch(r"[0-9]*", str(raw_party).strip()):
+                self._set_presence_party(None)
+                return self._error("invalid party ID in listusers")
+            location = payload.get("ul")
+            if payload and raw_party is None and not (isinstance(location, str) and location.strip()):
+                self._set_presence_party(None)
+                return self._error("listusers response has no location or party ID")
             presence = GamePageParser.parse_presence_payload(payload)
             self._set_presence_party(presence["party_id"])
 
@@ -360,6 +371,7 @@ class MafiaClient:
             "in_game": in_game,
             "in_party": in_party,
             "party_id": party_id,
+            "presence_party_id": party_id if in_game else None,
             "location": presence_state["location"],
             "players": presence_state.get("players", []) if in_party else [],
             "game_id": party_id,

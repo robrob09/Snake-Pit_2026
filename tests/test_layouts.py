@@ -141,9 +141,12 @@ class WindowLayoutTests(unittest.TestCase):
                             self.assertGreaterEqual(label.height(), label.heightForWidth(label.width()))
                 bar = self.window.menuBar()
                 corner = self.window.modes_button.parentWidget()
-                buttons = (self.window.language_button, self.window.modes_button, self.window.logout_button)
-                self.assertLess(buttons[0].geometry().right(), buttons[1].x())
-                self.assertLess(buttons[1].geometry().right(), buttons[2].x())
+                buttons = (self.window.bell_button, self.window.language_button, self.window.modes_button, self.window.logout_button)
+                for left, right in zip(buttons, buttons[1:]):
+                    self.assertLess(left.geometry().right(), right.x())
+                for button in buttons:
+                    self.assertTrue(button.isVisibleTo(self.window))
+                    self.assertTrue(corner.rect().contains(button.geometry()))
                 self.assertLess(corner.geometry().right(), bar.width())
                 overflow = bar.findChild(QToolButton, "qt_menubar_ext_button")
                 extra_actions = overflow.menu().actions() if overflow is not None and overflow.isVisible() else ()
@@ -152,6 +155,32 @@ class WindowLayoutTests(unittest.TestCase):
                         item = bar.actionGeometry(action)
                         self.assertFalse(item.isEmpty())
                         self.assertLess(item.right(), corner.x())
+
+    def test_compact_windows_header_keeps_help_and_bell_visible(self):
+        if self.app.platformName() != "windows":
+            self.skipTest("Requires the native Windows menu metrics")
+        window = self.window
+        bar = window.menuBar()
+        corner = window.bell_button.parentWidget()
+        for language, mode, width, checked in product(
+            ("ru", "en"), (None, *window.mode_actions), (420, 438, 523), (False, True),
+        ):
+            with self.subTest(language=language, mode=mode, width=width, checked=checked):
+                window.language.select(language)
+                window.resize(width, 420)
+                window._switch_app_mode(mode)
+                window.bell_button.setChecked(checked)
+                self.verify_bounds(window, width, 420)
+                overflow = bar.findChild(QToolButton, "qt_menubar_ext_button")
+                self.assertFalse(overflow is not None and overflow.isVisible())
+                for action in bar.actions():
+                    rect = bar.actionGeometry(action)
+                    self.assertFalse(rect.isEmpty(), action.text())
+                    self.assertTrue(bar.rect().contains(rect), action.text())
+                    self.assertLess(rect.right(), corner.x(), action.text())
+                for button in (window.bell_button, window.language_button, window.modes_button, window.logout_button):
+                    self.assertTrue(button.isVisibleTo(window))
+                    self.assertTrue(corner.rect().contains(button.geometry()))
 
     def test_tables_scroll_only_when_rows_do_not_fit(self):
         window = self.window

@@ -11,7 +11,6 @@ from PyQt5.QtWidgets import (
     QApplication,
     QHBoxLayout,
     QMainWindow,
-    QPushButton,
     QShortcut,
     QSizePolicy,
     QToolButton,
@@ -40,6 +39,7 @@ from .game_status import set_game_status
 from .help_dialog import HelpDialog
 from .language import LANGUAGES, MODE_NAMES, Language
 from .mode_picker_page import ModePickerPage
+from .party_sound import PartyStartSound
 from .session_page import SessionPage
 
 
@@ -60,6 +60,8 @@ class MainWindow(QMainWindow):
             self._windows = {0: self}
             self._next_window_id = 1
             self._session_final = None
+            self._has_party_presence = False
+            self._seen_parties = set()
         else:
             self.setAttribute(Qt.WA_DeleteOnClose)
 
@@ -70,6 +72,7 @@ class MainWindow(QMainWindow):
             self._ensure_user_json_defaults()
             self.icon_paths = self._build_icon_paths()
             self._apply_app_icon()
+            self._party_start_sound = PartyStartSound(self)
             self.auth_store = AuthStore(str(self.auth_path))
             self.settings_store = SettingsStore(str(self.settings_path))
             self.language = Language(self.settings_store.load().get("language"))
@@ -161,6 +164,8 @@ class MainWindow(QMainWindow):
             "copy": _norm("resources/icons/copy.svg"),
             "up": _norm("resources/icons/up.svg"),
             "down": _norm("resources/icons/down.svg"),
+            "bell_off": _norm("resources/icons/bell-off.svg"),
+            "bell_on": _norm("resources/icons/bell-on.svg"),
             "flag_ru": _norm("resources/icons/flag_ru.png"),
             "flag_en": _norm("resources/icons/flag_en.png"),
         }
@@ -287,8 +292,22 @@ class MainWindow(QMainWindow):
 
         corner_widget = QWidget()
         corner_layout = QHBoxLayout(corner_widget)
-        corner_layout.setContentsMargins(0, 0, 8, 0)
-        corner_layout.setSpacing(8)
+        corner_layout.setContentsMargins(0, 0, 6, 0)
+        corner_layout.setSpacing(4)
+        if self._owner is self:
+            bell_icon = QIcon()
+            bell_icon.addFile(self.icon_paths["bell_off"], state=QIcon.Off)
+            bell_icon.addFile(self.icon_paths["bell_on"], state=QIcon.On)
+            self.bell_action = QAction(bell_icon, "", self, checkable=True)
+            self.bell_action.toggled.connect(self._on_bell_toggled)
+        self.bell_button = QToolButton()
+        self.bell_button.setObjectName("bellButton")
+        self.bell_button.setDefaultAction(self._owner.bell_action)
+        self.bell_button.setIconSize(QSize(20, 20))
+        self.bell_button.setFixedSize(28, 28)
+        self.bell_button.setFocusPolicy(Qt.TabFocus)
+        corner_layout.addWidget(self.bell_button, alignment=Qt.AlignVCenter)
+
         self.language_button = QToolButton()
         self.language_button.setObjectName("languageButton")
         self.language_button.setIconSize(QSize(24, 16))
@@ -297,13 +316,17 @@ class MainWindow(QMainWindow):
         self.language_button.clicked.connect(self._toggle_language)
         corner_layout.addWidget(self.language_button, alignment=Qt.AlignVCenter)
 
-        self.modes_button = QPushButton()
+        self.modes_button = QToolButton()
         self.modes_button.setObjectName("modesButton")
+        self.modes_button.setToolButtonStyle(Qt.ToolButtonTextOnly)
+        self.modes_button.setFocusPolicy(Qt.TabFocus)
         self.modes_button.clicked.connect(self._show_mode_picker)
         corner_layout.addWidget(self.modes_button, alignment=Qt.AlignVCenter)
 
-        self.logout_button = QPushButton()
+        self.logout_button = QToolButton()
         self.logout_button.setObjectName("logoutButton")
+        self.logout_button.setToolButtonStyle(Qt.ToolButtonTextOnly)
+        self.logout_button.setFocusPolicy(Qt.TabFocus)
         self.logout_button.setSizePolicy(QSizePolicy.Minimum, QSizePolicy.Expanding)
         self.logout_button.clicked.connect(self.on_logout)
         corner_layout.addWidget(self.logout_button)
@@ -326,6 +349,10 @@ class MainWindow(QMainWindow):
         self.help_menu.setTitle(tr("Help"))
         self.help_user_guide_action.setText(tr("User guide"))
         self.logout_button.setText(tr("Log out"))
+        self.bell_button.setAccessibleName(tr("Party start sound"))
+        if self._owner is self:
+            self.bell_action.setText(tr("Party start sound"))
+            self.bell_action.setToolTip(tr("Play a sound when your party starts"))
         code = self.language.code
         target = "en" if code == "ru" else "ru"
         caption = tr("Switch interface to {language}", language=tr(LANGUAGES[target]))
@@ -353,6 +380,10 @@ class MainWindow(QMainWindow):
             window._refresh_emergency_caption()
         self.settings_store.save_language(code)
         self.stack.fade_in()
+
+    def _on_bell_toggled(self, checked):
+        if not checked:
+            self._party_start_sound.stop()
 
     def _apply_styles(self):
         base_style = """
@@ -515,46 +546,53 @@ class MainWindow(QMainWindow):
             QPushButton[editBlocked="true"]:hover, QPushButton[editBlocked="true"]:pressed {
                 background: #edf1f6;
             }
-            QPushButton#logoutButton {
+            QToolButton#logoutButton {
                 background: #c62828;
                 color: white;
                 border: 1px solid #9a1f1f;
                 font-weight: 600;
-                padding: 0 12px;
+                border-radius: 8px;
+                padding: 0 8px;
             }
-            QPushButton#logoutButton:hover {
+            QToolButton#logoutButton:hover {
                 background: #b71c1c;
             }
-            QPushButton#logoutButton:pressed {
+            QToolButton#logoutButton:pressed {
                 background: #9d1717;
             }
-            QPushButton#modesButton {
+            QToolButton#modesButton {
                 min-height: 28px;
-                padding: 0 10px;
+                padding: 0 8px;
                 color: #60420d;
                 background: #fff0c8;
                 border: 1px solid #d5ab60;
+                border-radius: 8px;
                 font-weight: 600;
             }
-            QPushButton#modesButton:hover {
+            QToolButton#modesButton:hover {
                 background: #ffe6a4;
             }
-            QPushButton#modesButton:pressed {
+            QToolButton#modesButton:pressed {
                 background: #f7d689;
             }
-            QPushButton#modesButton:focus {
+            QToolButton#modesButton:focus {
                 border: 2px solid #805711;
-                padding: 0 9px;
+                padding: 0 7px;
             }
-            QToolButton#languageButton {
+            QToolButton#languageButton, QToolButton#bellButton {
                 background: #e4edf9;
                 border: 1px solid #a2b9d7;
                 border-radius: 6px;
             }
-            QToolButton#languageButton:hover, QToolButton#languageButton:pressed {
+            QToolButton#languageButton:hover, QToolButton#languageButton:pressed,
+            QToolButton#bellButton:hover, QToolButton#bellButton:pressed {
                 background: #d8e6f6;
             }
-            QToolButton#languageButton:focus {
+            QToolButton#bellButton:checked {
+                background: #c9e2ff;
+                border-color: #467fbd;
+            }
+            QToolButton#languageButton:focus, QToolButton#bellButton:focus {
                 border-color: #2c7be5;
             }
             QTableWidget, QTableView#calcPlayers {
@@ -591,7 +629,7 @@ class MainWindow(QMainWindow):
             }
             QMenuBar::item {
                 height: 40px;
-                padding: 0 8px;
+                padding: 0 3px;
                 margin: 0 1px;
                 color: #243447;
             }
@@ -652,6 +690,7 @@ class MainWindow(QMainWindow):
 
     def _set_session_shell(self, active):
         self._session_active = active
+        self.bell_button.setVisible(active)
         self.logout_button.setVisible(active)
         self.logout_button.setEnabled(active)
         self.modes_button.setVisible(active)
@@ -802,10 +841,11 @@ class MainWindow(QMainWindow):
         if self.app_mode == "calc" and game_id:
             self._request_calc_party(game_id)
 
-    def _request_calc_party(self, game_id):
+    def _request_calc_party(self, game_id, *, keep_view=False):
         self._calc_manual_id = game_id
         self._calc_generation += 1
-        self.calc_page.begin_selection(game_id)
+        if not keep_view:
+            self.calc_page.begin_selection(game_id)
         worker = self._owner.calc_worker
         if worker is None and self._workers_enabled:
             worker = self._owner._start_calc_worker()
@@ -932,6 +972,8 @@ class MainWindow(QMainWindow):
             window._sync_refresh_interval_controls(self._refresh_interval_value)
             window._set_session_shell(True)
             window._switch_app_mode(None)
+        if result.get("in_game"):
+            self._observe_party_presence(result.get("party_id"))
         self.start_workers()
 
     def _on_signin_worker_finished(self):
@@ -1006,10 +1048,20 @@ class MainWindow(QMainWindow):
             window.on_calc_state(generation, view)
 
     def _publish_game_state(self, state):
+        self._observe_party_presence(state.get("presence_party_id"))
         if self.calc_worker is not None:
             self.calc_worker.update_game_state(state)
         for window in self._windows.values():
             window.on_game_state(state)
+
+    def _observe_party_presence(self, party_id):
+        if party_id is None or not self._session_active or self._closing:
+            return
+        if party_id and party_id not in self._seen_parties:
+            self._seen_parties.add(party_id)
+            if self._has_party_presence and self.bell_action.isChecked():
+                self._party_start_sound.play()
+        self._has_party_presence = True
 
     def _publish_monitor_error(self, message):
         for window in self._windows.values():
@@ -1103,6 +1155,9 @@ class MainWindow(QMainWindow):
         for window in reversed(self._windows.values()):
             window.stop_workers()
         self._session_final = None
+        self.bell_action.setChecked(False)
+        self._has_party_presence = False
+        self._seen_parties.clear()
         old_client, self.client = self.client, MafiaClient()
         if all(worker.client is not old_client for worker in self._retired_workers):
             self._close_client_async(old_client)
@@ -1318,7 +1373,7 @@ class MainWindow(QMainWindow):
         self._last_success_text = ""
         self.anti_freeze_worker.start_sending(message, send_interval_ms, self.last_game_state["party_id"])
         self.anti_freeze_page.set_running(True)
-        self.anti_freeze_page.set_status("Sending a message…")
+        self._show_anti_freeze_runtime_status()
 
     def on_reset_requested(self):
         self._clear_transient_error(restore_status=False)
@@ -1461,12 +1516,18 @@ class MainWindow(QMainWindow):
             self.find_freeze_page.set_status("")
             self.finish_off_page.targets_combo.hidePopup()
             self.finish_off_page.clear_targets()
+            if self.anti_freeze_active and self.anti_freeze_worker is not None:
+                self.anti_freeze_worker.set_party(state.get("party_id") or "")
+            if self.app_mode == "calc" and not self._calc_manual_id:
+                self._request_calc_party("", keep_view=True)
         elif self._transient_from_monitor and not state.get("stale"):
             self._clear_transient_error()
         if changed_party or players != previous.get("players", []):
             self.session_page.set_available_players(players)
             self.finish_off_page.set_available_players(players)
         self.last_game_state = state
+        if changed_party and self.app_mode == "antifreeze":
+            self._show_anti_freeze_runtime_status()
         presence_changed = any(state.get(key) != previous.get(key) for key in ("in_game", "in_party", "party_id", "role", "location"))
         current_ping, latest_ping = previous.get("ping_ms"), state.get("ping_ms")
         ping_changed = (round(current_ping) if current_ping is not None else None) != (
@@ -1496,7 +1557,7 @@ class MainWindow(QMainWindow):
             self.on_game_over()
         elif self.fast_vote_active and was_in_party and changed_party:
             self._stop_active_process("Party changed. Prefire stopped.", preserve_targets=False)
-        elif (self.anti_afk_active or self.anti_freeze_active) and was_in_game and (changed_party or not state.get("in_game", False)):
+        elif self.anti_afk_active and was_in_game and (changed_party or not state.get("in_game", False)):
             self._stop_active_process("The game location changed. Messages stopped.", preserve_targets=True)
 
     def _sync_freeze_timeline(self, state):
@@ -1524,7 +1585,7 @@ class MainWindow(QMainWindow):
                 self._show_freeze_view()
 
     def on_game_over(self):
-        if self.app_mode not in _ACTION_WORKERS:
+        if self.app_mode not in _ACTION_WORKERS or self.app_mode == "antifreeze" and self.anti_freeze_active:
             return
         self._clear_transient_error(restore_status=False)
         if self.app_mode == "finishoff":
@@ -1534,9 +1595,6 @@ class MainWindow(QMainWindow):
             self._stop_active_process("Game is over. Prefire stopped.", preserve_targets=False)
             return
         if self.anti_afk_worker is not None and self.anti_afk_active:
-            self._stop_active_process("Game is over. Messages stopped.", preserve_targets=True)
-            return
-        if self.anti_freeze_worker is not None and self.anti_freeze_active:
             self._stop_active_process("Game is over. Messages stopped.", preserve_targets=True)
             return
         self._set_status("Game is over.")
@@ -1597,6 +1655,7 @@ class MainWindow(QMainWindow):
             self.setEnabled(False)
             self.capture_emergency_key = False
             if self._owner is self:
+                self._party_start_sound.stop()
                 self._close_auxiliary_windows()
             else:
                 self._stop_process_for_mode(self.app_mode, "")
@@ -1773,7 +1832,9 @@ class MainWindow(QMainWindow):
         if self._last_success_text:
             self.anti_freeze_page.set_status(self._last_success_text)
             return
-        self.anti_freeze_page.set_status("Sending a message…")
+        self.anti_freeze_page.set_status(
+            "Sending a message…" if self.last_game_state.get("party_id") else "Waiting for the next party."
+        )
 
     def _switch_page(self, page):
         if self.stack.currentWidget() is page:

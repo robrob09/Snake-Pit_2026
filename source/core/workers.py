@@ -782,11 +782,20 @@ class AntiFreezeWorker(QThread):
             self._message = clean_message
             self._interval_ms = min(1000, max(200, parsed_interval))
             self._send_active = bool(clean_message)
-            self._send_immediately = bool(clean_message)
+            self._send_immediately = bool(clean_message and party_id)
 
         self._wake_event.set()
         if clean_message:
             self.active_changed.emit(True)
+
+    def set_party(self, party_id):
+        with self._lock:
+            if not self._send_active or party_id == self._party_id:
+                return
+            self._party_id = party_id
+            self._generation += 1
+            self._send_immediately = bool(party_id)
+        self._wake_event.set()
 
     def stop_sending(self, status_text="AntiFreeze stopped", generation=None):
         _ = status_text
@@ -832,7 +841,7 @@ class AntiFreezeWorker(QThread):
             if not snapshot["thread_active"]:
                 break
 
-            if not snapshot["send_active"]:
+            if not snapshot["send_active"] or not snapshot["party_id"]:
                 self._wake_event.wait()
                 retry_after = 0
                 continue
@@ -856,7 +865,8 @@ class AntiFreezeWorker(QThread):
                 continue
             retry_after = result.get("retry_after", 0)
             if not result["ok"]:
-                _report_chat_failure(result, generation, self.stop_sending, self.worker_error)
+                if result.get("error") != "game location changed before sending":
+                    _report_chat_failure(result, generation, self.stop_sending, self.worker_error)
                 continue
 
             self.message_sent.emit(message)
@@ -994,6 +1004,7 @@ class LogMonitorWorker(QThread):
         self._stopped = threading.Event()
         self._wake = threading.Event()
         self._presence_wake = threading.Event()
+        self._presence_lock = threading.Lock()
         self._presence = None
         self._interval_ms = interval_ms
         self._last_players = []
@@ -1108,7 +1119,9 @@ class LogMonitorWorker(QThread):
                     self.monitor_error.emit(Message("Could not read the log. {reason}", reason=request_error(log_state)))
 
         latest = self._presence if use_latest_presence else None
-        state = dict(latest if latest is not None and latest["party_id"] == party else state)
+        if latest is not None and latest["presence_revision"] == state["presence_revision"]:
+            state = latest
+        state = dict(state)
         if self._log:
             state.update(players=self._log["players"], log=self._log["log"], freeze=self._log["freeze"])
             if self._day_timing is not None:
@@ -1133,7 +1146,14 @@ class LogMonitorWorker(QThread):
             self._turn_closures.record(log)
 
     def _publish_presence(self, state):
-        self._presence = state
+        # Publish membership changes even when a log request is still in flight.
+        with self._presence_lock:
+            previous = self._presence
+            changed = previous is None or any(previous[key] != state[key] for key in ("in_game", "party_id"))
+            revision = (previous["presence_revision"] if previous else 0) + changed
+            self._presence = dict(state, presence_revision=revision)
+            if changed:
+                self._publish(dict(self._presence, players=[]))
         self._wake.set()
 
     def _update_presence_error(self, state):
@@ -1201,8 +1221,9 @@ class LogMonitorWorker(QThread):
                         current = self._party_state(state, time.monotonic(), use_latest_presence=True)
                         if self._stopped.is_set():
                             break
-                        if state["party_id"] == self._presence["party_id"]:
-                            self._publish(current)
+                        with self._presence_lock:
+                            if state["presence_revision"] == self._presence["presence_revision"]:
+                                self._publish(current)
                         self._record_current(current)
 
                     now = time.monotonic()

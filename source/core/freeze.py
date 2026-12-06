@@ -157,6 +157,19 @@ def _standard_roles(log):
     return counts
 
 
+def _standard_without_boss(log):
+    # Role distribution by street and party size: https://www.mafiaonline.ru/pages/roles
+    if log.constructor or log.announced_roles:
+        return False
+    if log.street_code == "ul1":
+        return True
+    minimum = {"ul2": 12, "ul3": 12, "ul4": 15, "ul5": 12}.get(log.street_code)
+    return bool(
+        minimum and log.complete and 0 < len(log.players) < minimum
+        and not any(reason == "roster_disagrees_with_pictures" for _, reason in log.diagnostics)
+    )
+
+
 class FreezeTracker:
     def __init__(self, log):
         self.order = log.players
@@ -164,6 +177,7 @@ class FreezeTracker:
         self.reliable = log.complete
         self.roster_reliable = not any(reason == "roster_disagrees_with_pictures" for _, reason in log.diagnostics)
         self.standard_boss = not log.constructor and log.street_code in {"ul1", "ul2", "ul3", "ul4", "ul5"}
+        self.no_standard_boss = _standard_without_boss(log)
         self.plurality = log.street_code in {"ul1", "ul2", "ul4", "ul5"}
         self.twilight = log.street_code == TWILIGHT
         # A Twilight doctor can disappear from the night announcement while
@@ -189,6 +203,8 @@ class FreezeTracker:
     def boss_count(self):
         if self.role_counts is not None:
             return self.role_counts.get("boss", 0)
+        if self.no_standard_boss:
+            return 0
         if self.standard_boss:
             return 0 if self.departed else 1
         return None
@@ -220,6 +236,7 @@ class FreezeTracker:
             self.window.role_changes.update((old, new))
 
     def _open_boss(self, event):
+        self.no_standard_boss = False
         forbidden = {"child", "boss"} if self.boss_count == 1 else {"child"}
         roles = {name: self.roles[name] for name in self.alive & self.roles.keys()}
         allowed = self.alive - {name for name, role in roles.items() if role in forbidden}
@@ -576,6 +593,8 @@ class FreezeTracker:
             status = "failed"
         elif assessment.has_freeze:
             status = "acted"
+        elif window is None and (self.no_standard_boss or self.counts_reliable and self.boss_count == 0):
+            status = "no_boss"
         elif window and not assessment.no_freeze:
             if self.reliable and not (window.unreliable or window.interrupted or window.unresolved_target):
                 if window.early:

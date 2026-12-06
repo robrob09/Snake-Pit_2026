@@ -29,7 +29,7 @@ HELP_CONTENT = {
         ),
         "antifreeze": (
             "Type a chat message of up to 255 characters, set the send interval and press Start. "
-            "The app repeats that message until you stop it, leave the game location or the party ends.\n\n"
+            "The app repeats that message during play, pauses on the square and resumes in your next party.\n\n"
             "Stop and the emergency key keep the draft so you can start again. "
             "Reset clears the message."
         ),
@@ -41,6 +41,7 @@ HELP_CONTENT = {
         ),
         "calc": (
             "The table shows daytime lives in Twilight Alley. Calc follows your party first. "
+            "After leaving, you can still watch that party while it is listed. "
             "Choose a party from the list or enter its number and press Enter or ✓ to open its log. "
             "The chosen party stays open after it ends. Reopen Calc to resume automatic selection.\n\n"
             "A bold italic zero means the player is awaiting jail. #, 🕒 and ⚰ mark jail, timeout and death. "
@@ -76,7 +77,7 @@ HELP_CONTENT = {
         ),
         "antifreeze": (
             "Введите сообщение длиной до 255 символов, задайте интервал и нажмите «Старт». "
-            "Приложение повторяет сообщение до конца партии, смены места в игре или ручной остановки.\n\n"
+            "Приложение повторяет сообщение во время партии. На площади отправка приостанавливается и возобновляется в вашей следующей партии.\n\n"
             "Кнопка «Стоп» и клавиша остановки сохраняют введённый текст. «Сбросить» очищает поле."
         ),
         "findfreeze": (
@@ -87,7 +88,8 @@ HELP_CONTENT = {
         ),
         "calc": (
             "Таблица показывает дневные жизни игроков Сумеречного переулка. "
-            "Калькулятор в первую очередь следит за вашей партией. Выберите партию из списка "
+            "Калькулятор в первую очередь следит за вашей партией. После выхода её можно смотреть, пока она есть в списке. "
+            "Выберите партию из списка "
             "или введите её номер и нажмите Enter или ✓. Выбранная партия остаётся открытой после завершения. "
             "Чтобы возобновить автоподбор, откройте режим заново.\n\n"
             "Ноль полужирным курсивом означает, что игрок ждёт посадки. # означает посадку, 🕒 — тайм-аут, ⚰ — смерть. "

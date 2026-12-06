@@ -26,6 +26,7 @@ from .language import Language, MessageLabel
 
 
 BOSS_LABELS = {
+    "no_boss": "No boss in this party",
     "idle": "Boss did not act",
     "boss_turn": "Boss’s turn",
     "acted": "Boss acted",
