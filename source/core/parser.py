@@ -4,7 +4,7 @@ import re
 
 from bs4 import BeautifulSoup
 
-from .log_parser import LogPageParser
+from .log_parser import LogPageParser, night_phase, role_key
 
 
 _DISPLAY_NAME = re.compile(
@@ -39,7 +39,23 @@ class GamePageParser:
             "role": role,
             "options": options,
             "can_vote": bool(options),
+            "vote_phase": GamePageParser.extract_vote_phase(soup) if in_game else "",
         }
+
+    @staticmethod
+    def extract_vote_phase(soup):
+        label = soup.find(string=re.compile(r"^\s*чей\s+ход\s*:\s*$", re.I))
+        cell = label.find_parent("td") if label else None
+        phase = cell.find_next_sibling("td") if cell else None
+        text = GamePageParser.clean_text(phase.get_text(" ")).casefold() if phase else ""
+        if text.startswith(("ход честн", "наступил день", "день")):
+            return "day"
+        match = re.search(r"\bход\s+([^.!?]+)", text)
+        if match:
+            roles = tuple(role_key(part.strip()) for part in re.split(r"[,;/]|\s+и\s+", match[1]))
+            if any(roles):
+                return night_phase(tuple(dict.fromkeys(roles)))
+        return ""
 
     @staticmethod
     def extract_role(soup):

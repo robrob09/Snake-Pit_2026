@@ -10,7 +10,7 @@ from PyQt5.QtCore import QPoint, Qt
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication
 
-from core.freeze import analyze_freeze, build_freeze_timeline
+from core.freeze import FreezeTracker, analyze_freeze, build_freeze_timeline
 from core.log_parser import LogPageParser
 from ui.find_freeze_page import FindFreezePage
 
@@ -59,7 +59,7 @@ class FreezeHistoryTests(unittest.TestCase):
     def test_boss_phase_and_late_freeze_keep_previous_day(self):
         before = history([*DAY_1, BOSS])
         self.assertEqual(before.night_status, "boss_turn")
-        self.assertEqual(before.turns[-1].view.status, "idle")
+        self.assertEqual(before.turns[-1].view.status, "waiting")
         self.assertIsNone(before.upcoming)
         late = [*DAY_1, BOSS, system("59:38", "Босс Борис морозит Вера."), system("59:39", "Ход мафии.")]
         night = history(late)
@@ -74,32 +74,67 @@ class FreezeHistoryTests(unittest.TestCase):
         self.assertEqual(morning.night_status, "")
         self.assertEqual(names(morning.turns[-1].view.assessment.confirmed), ("Вера",))
 
-    def test_short_boss_phase_with_child_keeps_no_freeze_possible(self):
+    def test_short_constructor_boss_phase_with_child_keeps_no_freeze_possible(self):
         rows = [BOSS, system("58:50", "Ход мафии."), *DAY_2]
         rows.extend(f"00:20 [{name}] тут" for name in PLAYERS if name != "Анна")
-        view = history(rows).turns[-1].view
+        view = history(rows, constructor=True).turns[-1].view
         self.assertEqual(view.status, "acted")
         self.assertTrue(view.assessment.absence_possible)
         self.assertEqual(names(view.assessment.possible), ("Анна",))
         self.assertEqual(view.assessment.confirmed, ())
         rows.append("00:21 [Анна] здесь")
-        self.assertEqual(history(rows).turns[-1].view.status, "idle")
+        self.assertEqual(history(rows, constructor=True).turns[-1].view.status, "idle")
 
     def test_boss_timer_includes_57_seconds_as_borderline(self):
-        for second, expected in [(36, "acted"), *((second, "uncertain") for second in range(37, 41)), (41, "incomplete")]:
+        for second, expected in [(36, "acted"), *((second, "uncertain") for second in range(37, 41)), (41, "unknown")]:
             with self.subTest(second=second):
                 timeline = history([*DAY_1, BOSS, system(f"59:{second}", "Ход мафии.")])
                 self.assertEqual(timeline.upcoming.view.status, expected)
         across_hour = history([*DAY_1, system("59:59", "Наступила ночь. Ход босса."), system("00:02", "Ход мафии.")])
         self.assertEqual(across_hour.upcoming.view.status, "acted")
 
+    def test_whisper_excludes_the_sender_and_a_vote_can_prove_activity_with_an_unknown_target(self):
+        rows = [
+            *DAY_1, BOSS, system("58:48", "Ход мафии."),
+            system("58:48", "Даша что-то шепнула Егору."),
+            system("58:49", "Анна что-то шепнула Вера."),
+            *DAY_2, system("00:20", "Глеб хочет отправить в тюрьму Ник вне состава"),
+        ]
+        assessment = history(rows).current.assessment
+        self.assertNotIn("Анна", names(assessment.possible))
+        self.assertNotIn("Глеб", names(assessment.possible))
+        self.assertIn("Вера", names(assessment.possible))
+        self.assertNotIn("Даша", names(assessment.possible))
+
+    def test_a_recorded_freeze_outside_the_roster_does_not_accuse_other_players(self):
+        rows = [*DAY_1, BOSS, system("58:48", "Босс Борис морозит Игрок вне состава."),
+                system("58:48", "Ход мафии."), *DAY_2]
+        view = history(rows, roles="босс, мафия").current
+        self.assertEqual(view.status, "unmatched_target")
+        self.assertTrue(view.assessment.has_freeze)
+        self.assertEqual(view.assessment.possible, ())
+
+    def test_same_second_move_inserted_after_the_announcement_keeps_its_boss_window(self):
+        log = transcript([*DAY_1, BOSS, system("58:48", "Ход мафии."), system("58:48", "Босс Борис морозит Вера.")])
+        tracker = FreezeTracker(log)
+        for event in log.events:
+            tracker.consume(event)
+        self.assertEqual(tracker.window.opening.reason, "boss")
+        self.assertEqual(names(tracker.assessment().confirmed), ("Вера",))
+
     def test_public_refusal_and_hidden_refusal_use_their_available_evidence(self):
         failure = "Босс не тронет своё дитя."
         suffix = [system("58:51", "Ход мафии."), *DAY_2]
         for ref, status in ((failure, "failed"), (f'<span class="move move-maf">{failure}</span>', "acted")):
-            log = transcript([BOSS, system("58:50", ref), *suffix])
+            log = transcript([BOSS, system("58:50", ref), *suffix], constructor=True)
             self.assertEqual(build_freeze_timeline(log, public_only=True).turns[-1].view.status, status)
             self.assertEqual(build_freeze_timeline(log).turns[-1].view.status, "failed")
+
+    def test_refusal_in_the_transition_second_overrides_fast_boss_evidence(self):
+        rows = [BOSS, system("58:50", "Ход мафии."), system("58:50", "Босс не тронет своё дитя."), *DAY_2]
+        view = history(rows).current
+        self.assertEqual(view.status, "failed")
+        self.assertTrue(view.assessment.no_freeze)
 
     def test_day_checks_distinguish_live_freeze_departure_and_majority(self):
         for twilight in (False, True):
@@ -129,6 +164,17 @@ class FreezeHistoryTests(unittest.TestCase):
                 assessment = analyze_freeze(transcript([*rows, *hits, *tail], street=street))
                 self.assertEqual(names(assessment.confirmed), confirmed)
 
+    def test_reputation_jail_keeps_the_electorate_that_closed_the_day(self):
+        rows = [BOSS, system("59:39", "Ход мафии."), *DAY_2, "00:20 [Глеб] тут", "00:21 [Даша] тут"]
+        rows.extend(system("00:38", f"{name} нанёс удар по репутации жителя города Егор −8") for name in ("Анна", "Борис", "Вера"))
+        rows.extend((
+            system("00:40", "Внимание! Сейчас будет следующий ход."),
+            system("00:46", "Честный Егор имеет очень низкую репутацию в городе. Он отправляется в тюрьму."),
+            system("00:46", "Ход комиссара."),
+        ))
+        view = history(rows, street="Сумеречный переулок").current
+        self.assertEqual([(p.name, p.confirmed) for p in view.assessment.eliminated], [("Егор", True)])
+
     def test_theoretical_self_tie_is_considered_when_testing_a_freeze(self):
         rows = [BOSS, system("59:39", "Ход мафии."), *DAY_2]
         rows.extend(system("00:38", f"{name} хочет отправить в тюрьму {target}") for name, target in (
@@ -152,7 +198,7 @@ class FreezeHistoryTests(unittest.TestCase):
         self.assertNotIn("Umaturman", names(first_night.upcoming.view.assessment.possible))
         self.assertEqual(twilight_prefix(log, kind="turn", turn=2).turns[-1].first, 2)
         before_close = twilight_prefix(log, clock="28:40", kind="day_hit").turns[-1].view
-        self.assertEqual(names(before_close.assessment.possible), ("musordrop",))
+        self.assertEqual(names(before_close.assessment.confirmed), ("musordrop",))
         after_close = twilight_prefix(log, clock="28:49").turns[-1].view
         self.assertEqual(names(after_close.assessment.confirmed), ("musordrop",))
         next_night = twilight_prefix(log, clock="29:33")
@@ -174,7 +220,7 @@ class FreezeHistoryTests(unittest.TestCase):
         ]
         night = history(rows)
         self.assertEqual(night.night_status, "dead")
-        self.assertEqual(night.turns[-1].view.status, "idle")
+        self.assertEqual(night.turns[-1].view.status, "waiting")
         morning = history([*rows, *DAY_2, "00:16 [Егор] и я"])
         self.assertTrue(morning.turns[-1].view.at_boss_death)
         self.assertEqual(morning.turns[-1].view.status, "dead")
@@ -281,11 +327,11 @@ class FindFreezePageTests(unittest.TestCase):
         widget.set_timeline(history([*rows, "00:20 [Анна] тут", system("00:25", "Честная Вера отправлена в тюрьму.")]))
         self.assertEqual(widget.boss_status.text(), "Boss may not have acted")
         self.assertTrue(widget._cards["Анна"].isHidden())
-        self.assertEqual(widget._cards["Вера"].property("freezeState"), "possible")
+        self.assertTrue(widget._cards["Вера"].isHidden())
         self.assertEqual(widget._cards["Даша"].property("freezeState"), "possible")
         summary = widget.copy_line.text()
-        self.assertIn("nobody (the boss may not have acted)", summary)
-        self.assertIn("[Вера] (may have been jailed while frozen)", summary)
+        self.assertIn("Boss may not have acted.", summary)
+        self.assertNotIn("[Вера]", summary)
         self.assertTrue(widget.copy_line.isReadOnly())
         self.assertFalse(widget.copy_button.icon().isNull())
         QTest.mouseClick(widget.copy_button, Qt.LeftButton)
@@ -296,8 +342,8 @@ class FindFreezePageTests(unittest.TestCase):
             *DAY_2,
         ]
         widget.set_timeline(history([*known, system("00:22", "Врач Вера убита мафией.")], roles="босс, врач"))
-        self.assertEqual(widget.copy_line.text(), "Confirmed freeze: [Вера] (died while frozen)")
-        self.assertEqual(widget._cards["Вера"].property("freezeState"), "confirmed")
+        self.assertEqual(widget.copy_line.text(), "Doctor was frozen: [Вера] (died while frozen)")
+        self.assertEqual(widget._cards["Вера"].property("freezeState"), "historical")
         known.insert(0, system("58:12", "Врач Вера лечит Борис."))
         widget.set_timeline(history(known, roles="босс, врач"))
         self.assertEqual(widget.copy_line.text(), "Doctor is frozen: [Вера]")
@@ -351,38 +397,39 @@ class FindFreezePageTests(unittest.TestCase):
         widget.set_timeline(history(rows, players=roster, finished=True))
         self.app.processEvents()
         self.assertEqual(widget.turn_picker.currentText(), "Turn 2")
-        self.assertEqual(widget.copy_line.text(), f"Confirmed freeze: [{roster[6]}]")
+        self.assertEqual(widget.copy_line.text(), f"Turn 2. Confirmed freeze: [{roster[6]}]")
         card = widget._cards[roster[6]]
         self.assertIn(roster[6], card.toolTip())
         self.assertNotEqual(card.text(), roster[6])
         self.assertEqual(widget.grid.count(), 1)
         self.assertGreaterEqual(widget.copy_line.width(), 400)
 
-    def test_next_freeze_is_selectable_at_night_and_auto_follow_waits_for_marker(self):
+    def test_auto_follow_opens_the_new_freeze_before_the_numbered_day(self):
         widget = self.widget
         widget.language.select("ru")
         log = twilight_game()
         widget.set_timeline(twilight_prefix(log, clock="25:45"))
         self.assertEqual(widget.turn_picker.count(), 1)
         self.assertEqual(widget.boss_status.text(), "Ход босса")
+        self.assertEqual(widget.copy_line.text(), "Сводка обновится после хода босса.")
         night = twilight_prefix(log, clock="25:54", public_only=False)
         widget.set_timeline(night)
         picker = widget.turn_picker
-        self.assertEqual(picker.currentText(), "Ход 1")
+        self.assertEqual(picker.currentText(), "Ход 2 (предстоящий)")
         self.assertEqual(picker.itemText(1), "Ход 2 (предстоящий)")
-        self.assertIn("Босс сделал новый мороз. Смотрите ход 2.", widget.turn_notice.text())
-        self.assertEqual(widget.turn_notice.text(), "Босс сделал новый мороз. Смотрите ход 2.")
+        self.assertEqual(widget.boss_status.text(), "Новый мороз подтверждён")
+        self.assertEqual(widget.turn_notice.text(), "Предстоящий ход 2")
         widget.set_timeline(twilight_prefix(log, kind="turn", turn=2, public_only=False))
         self.assertEqual(picker.currentText(), "Ход 2")
         self.assertEqual(widget.copy_line.text(), "Точный мороз: [musordrop]")
         widget.set_timeline(twilight_prefix(log, clock="29:09", public_only=False))
-        self.assertEqual(picker.currentText(), "Ход 2")
-        picker.setFocus()
-        QTest.keyClick(picker, Qt.Key_Down)
         self.assertEqual(picker.currentText(), "Ход 3 (предстоящий)")
         self.assertIn("[Тоши4]", widget.copy_line.text())
+        self.assertNotIn("[musordrop]", widget.copy_line.text())
+        picker.setFocus()
         QTest.keyClick(picker, Qt.Key_Up)
         self.assertFalse(widget.auto_advance.isChecked())
+        self.assertEqual(widget.copy_line.text(), "Ход 2. Точный мороз: [musordrop]")
         widget.set_timeline(twilight_prefix(log, kind="turn", turn=3, public_only=False))
         self.assertEqual(picker.currentText(), "Ход 2")
         self.assertEqual(widget.turn_notice.text(), "Актуален ход 3")
@@ -392,13 +439,12 @@ class FindFreezePageTests(unittest.TestCase):
         widget.language.select("ru")
         rows = vote_check_day(close="02:13")
         widget.set_timeline(history(rows[:-2], street="Сумеречный переулок", roles="босс, мафия"))
-        self.assertIn("[Анна] (мог умереть в морозе)", widget.copy_line.text())
+        self.assertIn("(мог погибнуть в морозе) [Анна]", widget.copy_line.text())
         self.assertFalse(widget._cards["Анна"].isHidden())
-        self.assertEqual(widget._cards["Анна"].property("freezeState"), "possible")
         widget.set_timeline(history(rows, street="Сумеречный переулок", roles="босс, мафия"))
-        self.assertEqual(widget.copy_line.text(), "Точный мороз: [Анна] (умер в морозе)")
+        self.assertEqual(widget.copy_line.text(), "Честный житель был в морозе: [Анна] (гибель в морозе)")
         self.assertTrue(widget._cards["Вера"].isHidden())
-        self.assertEqual(widget._cards["Анна"].property("freezeState"), "confirmed")
+        self.assertEqual(widget._cards["Анна"].property("freezeState"), "historical")
 
     def test_timeout_text_changes_with_confirmation_and_thaw(self):
         widget = self.widget
@@ -407,16 +453,42 @@ class FindFreezePageTests(unittest.TestCase):
         timeout = system("00:21", "Честная Вера вышла из партии по таймауту.")
         freeze = system("59:37", "Босс Борис морозит Вера.")
         widget.set_timeline(history([BOSS, transition, *DAY_2, timeout]))
-        self.assertIn("[Вера] (мог выйти в тайм в морозе)", widget.copy_line.text())
+        self.assertNotIn("[Вера]", widget.copy_line.text())
+        self.assertTrue(widget._cards["Вера"].isHidden())
         widget.set_timeline(history([BOSS, freeze, transition, *DAY_2, timeout]))
-        self.assertEqual(widget.copy_line.text(), "Точный мороз: [Вера] (вышел в тайм в морозе)")
-        self.assertEqual(widget._cards["Вера"].property("freezeState"), "confirmed")
+        self.assertEqual(widget.copy_line.text(), "Честный житель был в морозе: [Вера] (тайм-аут в морозе)")
+        self.assertEqual(widget._cards["Вера"].property("freezeState"), "historical")
         thaw = system("00:19", "Босс Борис размораживает Вера.")
         widget.set_timeline(history([BOSS, freeze, transition, *DAY_2, thaw, timeout]))
         self.assertEqual(widget.copy_line.text(), "Мороз снят.")
         self.assertTrue(widget._cards["Вера"].isHidden())
 
-    def test_boss_death_explains_why_late_messages_do_not_exclude_a_player(self):
+    def test_footer_distinguishes_no_boss_timeout_and_unknown_result(self):
+        widget = self.widget
+        widget.language.select("ru")
+        for rows, roles, caption in (
+            (DAY_1, "мафия", "Партия без босса."),
+            (DAY_1, "босс, мафия", "В логе ещё нет хода босса."),
+            ([*DAY_1, BOSS, system("59:41", "Ход мафии.")], "босс, мафия", "Итог хода босса пока неясен"),
+            ([*DAY_1, BOSS, system("59:40", "Босс Борис вышел из партии по таймауту.")],
+             "босс, мафия", "Босс выбыл по тайм-ауту."),
+        ):
+            with self.subTest(caption=caption):
+                widget.set_timeline(history(rows, roles=roles))
+                self.assertIn(caption, f"{widget.boss_status.text()} {widget.copy_line.text()}")
+                self.assertNotIn("Лог неполный", widget.copy_line.text())
+
+    def test_old_log_marks_the_copyable_summary_as_last_known(self):
+        widget = self.widget
+        widget.language.select("ru")
+        rows = [*DAY_1, BOSS, system("58:48", "Босс Борис морозит Вера."), system("58:48", "Ход мафии."), *DAY_2]
+        timeline = history(rows)
+        widget.set_timeline(timeline, stale=True)
+        self.assertEqual(widget.copy_line.text(), "Последние данные. Точный мороз: [Вера]")
+        widget.set_timeline(timeline)
+        self.assertEqual(widget.copy_line.text(), "Точный мороз: [Вера]")
+
+    def test_boss_death_preserves_candidates_at_the_time_of_death(self):
         widget = self.widget
         widget.language.select("ru")
         rows = [
@@ -426,16 +498,18 @@ class FindFreezePageTests(unittest.TestCase):
         ]
         widget.set_timeline(history(rows))
         self.assertEqual(widget.boss_status.text(), "Босс убит")
-        self.assertIn("[Анна] (не отписался на момент смерти босса)", widget.copy_line.text())
+        self.assertTrue(widget.copy_line.text().startswith("Босс убит."))
+        self.assertIn("[Анна]", widget.copy_line.text())
+        self.assertFalse(widget._cards["Анна"].isHidden())
         self.assertTrue(widget._cards["Вера"].isHidden())
 
-    def test_real_short_phase_uses_singular_and_omits_nobody_before_day_proof(self):
+    def test_real_short_phase_confirms_the_only_candidate_before_day_closure(self):
         widget = self.widget
         widget.language.select("ru")
         log = twilight_game()
         widget.set_timeline(twilight_prefix(log, clock="28:40", kind="day_hit"))
         self.assertEqual(widget.boss_status.text(), "Босс сходил")
-        self.assertEqual(widget.copy_line.text(), "Возможный мороз: [musordrop]. Мороз пока не подтверждён.")
+        self.assertEqual(widget.copy_line.text(), "Точный мороз: [musordrop]")
         widget.set_timeline(twilight_prefix(log, clock="28:49"))
         self.assertEqual(widget.copy_line.text(), "Точный мороз: [musordrop]")
         self.assertEqual(widget.grid.count(), 1)

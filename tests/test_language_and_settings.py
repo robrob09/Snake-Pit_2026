@@ -19,7 +19,7 @@ from PyQt5.QtGui import QIcon
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QCheckBox, QToolButton
 
-from core.finish_off import DayTiming, read_day_phase
+from core.finish_off import TurnTiming, read_turn_phase
 from core.messages import Message, request_error
 from core.refresh import DEFAULT_REFRESH_MS
 from ui.anti_afk_messages_editor import AntiAfkMessagesEditorDialog
@@ -146,8 +146,8 @@ class LanguageAndSettingsTests(unittest.TestCase):
     def test_finishoff_manual_edit_wins_over_polling_and_language_until_reentry(self):
         window = self.window
         window._set_session_shell(True)
-        phase = read_day_phase(snapshot(DAY_1))
-        missed = DayTiming("101", phase, 120)
+        phase = read_turn_phase(snapshot(DAY_1))
+        missed = TurnTiming("101", phase, 120)
         live = replace(missed, started_at=time.monotonic())
         window.on_game_state(with_timing(missed, players=["Анна"]))
         window.finish_off_action.trigger()
@@ -163,7 +163,7 @@ class LanguageAndSettingsTests(unittest.TestCase):
         self.assertEqual(field.text(), "-1537")
         QTest.keyClick(field, Qt.Key_Return)
 
-        night = replace(live, phase=read_day_phase(snapshot([*DAY_1, CLOSE, NIGHT])))
+        night = replace(live, phase=read_turn_phase(snapshot([*DAY_1, CLOSE, NIGHT])))
         window.on_game_state(with_timing(night, players=["Анна"]))
         window.on_game_state(with_timing(live, players=["Анна"]))
         page.targets_combo.setCurrentIndex(page.targets_combo.findText("Анна"))

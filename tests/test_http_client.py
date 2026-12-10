@@ -240,6 +240,7 @@ class LoopbackTests(unittest.TestCase):
         self.client.site_url = f"http://127.0.0.1:{self.server.server_port}"
         self.client.ajax_url = f"{self.client.site_url}/presence"
         self.client.vote_url = f"{self.client.site_url}/vote"
+        self.client.chat_page_url = f"{self.client.site_url}/chat"
 
     def test_log_receipt_separates_header_rtt_from_a_delayed_body(self):
         self.log_body_delay = 0.18
@@ -292,6 +293,8 @@ class LoopbackTests(unittest.TestCase):
         opening = []
 
         def get(path):
+            if path == "/chat":
+                return 200, b'<script>const myName = "Local player";</script>', {}
             if path == "/vote":
                 blocked.set()
                 release.wait(3)
@@ -304,10 +307,10 @@ class LoopbackTests(unittest.TestCase):
         _, states = self.start_log_monitor(65)
         try:
             self.assertTrue(blocked.wait(1))
-            self.await_sample(lambda: any(state.get("day_timing") for state in states))
+            self.await_sample(lambda: any(state.get("turn_timing") for state in states))
             opening.extend(["Ход № 1.", system("59:00", "День начался.")])
-            self.await_sample(lambda: any(state.get("day_timing") and state["day_timing"].observed_live for state in states))
-            timing = next(state["day_timing"] for state in states if state.get("day_timing") and state["day_timing"].observed_live)
+            self.await_sample(lambda: any(state.get("turn_timing") and state["turn_timing"].observed_live for state in states))
+            timing = next(state["turn_timing"] for state in states if state.get("turn_timing") and state["turn_timing"].observed_live)
             self.assertLess(abs(time.monotonic() - timing.started_at), 0.25)
             self.assertEqual(self.requests.count(("GET", "/vote")), 0)
             self.await_sample(lambda: self.requests.count(("GET", "/log/101")) >= 5)
@@ -325,6 +328,8 @@ class LoopbackTests(unittest.TestCase):
         opening = []
 
         def get(path):
+            if path == "/chat":
+                return 200, b'<script>const myName = "Local player";</script>', {}
             if path == "/presence":
                 if hold_presence:
                     auth_blocked.set()
@@ -347,7 +352,7 @@ class LoopbackTests(unittest.TestCase):
             self.await_sample(lambda: self.requests.count(("GET", "/log/101")) >= 2)
             current_party = "202"
             self.await_sample(lambda: any(
-                state.get("day_timing") and state["day_timing"].party_id == "202" for state in states
+                state.get("turn_timing") and state["turn_timing"].party_id == "202" for state in states
             ))
             self.assertTrue(archive_blocked.wait(1))
             hold_presence = True
@@ -356,7 +361,7 @@ class LoopbackTests(unittest.TestCase):
             opening.extend(["Ход № 1.", system("59:00", "День начался.")])
             self.await_sample(lambda: self.requests.count(("GET", "/log/202")) >= before + 4)
             self.assertTrue(any(
-                state.get("day_timing") and state["day_timing"].party_id == "202" and state["day_timing"].observed_live
+                state.get("turn_timing") and state["turn_timing"].party_id == "202" and state["turn_timing"].observed_live
                 for state in states
             ))
         finally:

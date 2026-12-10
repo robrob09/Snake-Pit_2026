@@ -152,7 +152,7 @@ class LogParserTests(unittest.TestCase):
 class FreezeTests(unittest.TestCase):
     def test_early_close_with_last_vote_after_notice_in_same_second(self):
         rows = [
-            system("59:58", "Наступила ночь. Ход босса."),
+            system("59:06", "Наступила ночь. Ход босса."),
             system("00:04", "Ход мафии."),
             "Ход № 2.",
             system("00:20", "Наступил день."),
@@ -179,7 +179,7 @@ class FreezeTests(unittest.TestCase):
         for street, closed_at, settled_at in (("Улица Ожидания", "02:18", "02:25"), ("Сумеречный переулок", "00:40", "00:47")):
             with self.subTest(street=street):
                 log = LogPageParser.parse(page([
-                    system("59:58", "Наступила ночь. Ход босса."),
+                    system("59:06", "Наступила ночь. Ход босса."),
                     system("00:05", "Ход мафии."),
                     "Ход № 2.",
                     system("00:20", "Наступил день."),

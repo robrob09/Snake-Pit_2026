@@ -11,8 +11,8 @@ from PyQt5.QtWidgets import QApplication, QPushButton, QScrollArea, QToolButton
 from test_calc import catalogue, game, listed
 from app import configure_app_font
 from core.calc import CalcView, calculate_day_lives
-from core.finish_off import DayTracker, LogReceipt
-from core.freeze import build_freeze_timeline
+from core.finish_off import TurnTracker, LogReceipt
+from core.freeze import FreezeTimeline, FreezeView, build_freeze_timeline
 from ui.anti_afk_messages_editor import AntiAfkMessagesEditorDialog
 from ui.help_dialog import HelpDialog
 from ui.main_window import MainWindow
@@ -63,7 +63,7 @@ class WindowLayoutTests(unittest.TestCase):
         state = {
             "in_game": True, "in_party": True, "party_id": log.game_id, "role": "Внебрачное дитя босса",
             "ping_ms": 245.6, "location": "Игровая площадь (Сумеречный переулок)", "players": list(names),
-            "day_timing": DayTracker().observe(log, receipt, 200), "log_ping_ms": 38,
+            "turn_timing": TurnTracker().observe(log, receipt, 200), "log_ping_ms": 38, "finish_off_targets": names,
             "log": log, "freeze_timeline": build_freeze_timeline(log),
         }
         self.window.on_game_state(state)
@@ -173,6 +173,7 @@ class WindowLayoutTests(unittest.TestCase):
                 self.verify_bounds(window, width, 420)
                 overflow = bar.findChild(QToolButton, "qt_menubar_ext_button")
                 self.assertFalse(overflow is not None and overflow.isVisible())
+                self.assertGreaterEqual(bar.actionGeometry(window.window_menu.menuAction()).left(), 4)
                 for action in bar.actions():
                     rect = bar.actionGeometry(action)
                     self.assertFalse(rect.isEmpty(), action.text())
@@ -181,6 +182,28 @@ class WindowLayoutTests(unittest.TestCase):
                 for button in (window.bell_button, window.language_button, window.modes_button, window.logout_button):
                     self.assertTrue(button.isVisibleTo(window))
                     self.assertTrue(corner.rect().contains(button.geometry()))
+
+    def test_freeze_status_uses_the_available_width(self):
+        window = self.window
+        window.language.select("ru")
+        window._switch_app_mode("findfreeze")
+        page = window.find_freeze_page
+        view = FreezeView("waiting")
+        timeline = FreezeTimeline("101", (), (), view, "", view.assessment, False)
+        for width, stale in product((420, 523, 980), (False, True)):
+            with self.subTest(width=width, stale=stale):
+                window.resize(width, 420)
+                page.set_timeline(timeline, stale=stale)
+                self.verify_bounds(window, width, 420)
+                label = page.boss_status
+                self.assertEqual(label.text(), "В логе ещё нет хода босса")
+                text_width = label.fontMetrics().horizontalAdvance(label.text())
+                required = text_width
+                if stale:
+                    extra = page.stale_label
+                    required += label.parentWidget().layout().spacing() + extra.fontMetrics().horizontalAdvance(extra.text())
+                if label.parentWidget().width() >= required:
+                    self.assertGreaterEqual(label.contentsRect().width(), text_width)
 
     def test_tables_scroll_only_when_rows_do_not_fit(self):
         window = self.window

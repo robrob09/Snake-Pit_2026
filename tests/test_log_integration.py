@@ -106,6 +106,47 @@ class ClientTests(unittest.TestCase):
         self.assertFalse(self.client.fetch_log_state("101")["ok"])
         self.assertIs(self.client.fetch_log_state("101")["log"], completed)
 
+    def test_older_active_log_cannot_restore_an_excluded_freeze_candidate(self):
+        rows = ["Ход 1", system("58:05", "Наступил день."), system("58:40", "Ход босса."),
+                system("58:48", "Ход мафии."), "Ход 2", system("59:00", "Наступил день.")]
+        latest = [*rows, system("59:05", "Анна что-то шепнула Вера."), "59:05 [Борис] здесь"]
+        older = [*rows, latest[-2]]
+        self.client.log_session.get.side_effect = [response(200, page(history)) for history in (latest, older, latest)]
+
+        first = self.client.fetch_log_state("101")
+        self.assertNotIn("Борис", {player.name for player in first["freeze"].possible})
+        self.assertEqual(self.client.fetch_log_state("101")["error_kind"], "older_log")
+        current = self.client.fetch_log_state("101")
+        self.assertIs(current["freeze_timeline"], first["freeze_timeline"])
+
+    def test_older_clock_is_stale_even_when_its_page_has_more_rows(self):
+        rows = ["Ход № 1.", system("58:05", "Наступил день."), system("58:40", "Ход босса."),
+                system("58:48", "Ход мафии.")]
+        current = [*rows, "59:05 [Борис] здесь"]
+        older = [*rows, "59:03 [Анна] здесь", "59:04 [Даша] здесь"]
+        advanced = [*current, "59:06 [Вера] тут"]
+        self.client.log_session.get.side_effect = [response(200, page(history)) for history in (current, older, advanced)]
+
+        first = self.client.fetch_log_state("101")
+        self.assertNotIn("Борис", {player.name for player in first["freeze"].possible})
+        self.assertEqual(self.client.fetch_log_state("101").get("error_kind"), "older_log")
+        latest = self.client.fetch_log_state("101")
+        self.assertEqual([player.name for player in latest["freeze"].possible], ["Анна", "Глеб", "Даша", "Егор"])
+
+    def test_returning_a_different_page_at_the_same_clock_does_not_restore_a_candidate(self):
+        rows = ["Ход № 1.", system("58:05", "Наступил день."), system("58:40", "Ход босса."),
+                system("58:48", "Ход мафии.")]
+        current = [*rows, "58:48 [Борис] здесь"]
+        older = [*rows[:-1], "58:48 [Борис] здесь", rows[-1], "58:48 [Даша] здесь"]
+        expanded = [*current, "58:48 [Даша] здесь"]
+        self.client.log_session.get.side_effect = [response(200, page(history)) for history in (current, older, expanded)]
+
+        first = self.client.fetch_log_state("101")
+        self.assertNotIn("Борис", {player.name for player in first["freeze"].possible})
+        self.assertEqual(self.client.fetch_log_state("101").get("error_kind"), "older_log")
+        latest = self.client.fetch_log_state("101")
+        self.assertEqual([player.name for player in latest["freeze"].possible], ["Анна", "Вера", "Глеб", "Егор"])
+
     def test_presence_checks_auth_and_rejects_bad_shape(self):
         self.client.session.get.side_effect = [response(503, "down"), response(200, '{"error":"server"}'), response(200, "<input name='login'><input name='pass'>")]
         with patch("core.http_policy.time.monotonic", return_value=100.0) as clock:
@@ -309,7 +350,8 @@ class WorkerTests(unittest.TestCase):
             mode = window.find_freeze_page
             self.assertIs(window.stack.currentWidget(), mode)
             self.assertFalse(mode.stale_label.isHidden())
-            self.assertEqual(mode.copy_line.text(), window.language.text("Confirmed freeze") + ": [Анна]")
+            tr = window.language.text
+            self.assertEqual(mode.copy_line.text(), f"{tr('Last known state')}. {tr('Confirmed freeze')}: [Анна]")
             window.on_game_state(game_state("202"))
             self.assertEqual(mode.boss_status.text(), window.language.text("Waiting for game log"))
             self.assertFalse(mode.copy_button.isEnabled())

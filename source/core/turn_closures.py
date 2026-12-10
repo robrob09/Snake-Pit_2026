@@ -7,10 +7,11 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import Lock
 
+from .finish_off import is_day_end, phase_duration
 from .freeze import FreezeTracker
 from .log_parser import LogEvent
 from .paths import get_user_data_path
-from .turn_timing import LiveTurnTracker, event_key
+from .turn_timing import LiveTurnTracker, event_key, turn_boundary
 
 
 FILENAME = "turn_timeouts_live.csv"
@@ -19,7 +20,10 @@ _FIELDS = (
     "offset_ms", "offset_min_ms", "offset_max_ms", "start_seen_monotonic_ms", "warning_seen_monotonic_ms",
     "start_rtt_ms", "warning_rtt_ms", "start_poll_gap_ms", "warning_poll_gap_ms",
 )
-_NIGHT_ACTIONS = {"attack", "check", "freeze", "freeze_failed", "guard", "heal", "hooligan", "lawyer", "night_hit", "timeout", "exit"}
+_SHOTS = {"attack", "night_hit"}
+_MAFIA = {"mafia", "boss"}
+_YAKUZA = {"yakuza", "ninja", "samurai"}
+_DEPARTURES = {"death", "jail", "automatic_jail", "timeout", "exit"}
 _FILE_LOCK = Lock()
 _LOGGER = logging.getLogger(__name__)
 
@@ -35,11 +39,85 @@ class TimeoutCandidate:
 
 
 def _warning_end(events, warning, end):
-    # Public logs can list the final vote after the warning at the same second.
+    # A night action can appear after the warning at the same second.
     for event in events[warning.index + 1:end]:
         if (event.kind == "turn" and event.effective) or (event.clock and event.at > warning.at):
             return event.index
     return end
+
+
+def _day_tally_end(log, warning, end):
+    # A vote can be printed after the warning, even in a later second.
+    # Stop at the first outcome or phase change before classifying the warning.
+    events = log.events
+    for event in events[warning.index + 1:end]:
+        if event.kind != "close" and (
+            event.kind in {"jail", "end", "auto_night"} or is_day_end(event)
+            or event.kind == "turn" and event.effective
+        ):
+            return event.index
+    return end if end < len(events) or log.is_over else None
+
+
+def _waiting_shooters(log, phase, roles, roster, acted, end):
+    if not set(log.players).issubset(roster):
+        return None
+    # Archive portraits can identify players whose actions were still required.
+    # An unnamed faction change makes the earlier roster ambiguous.
+    if any(event.kind == "role_change" and event.reason == "mafia" for event in log.events):
+        return None
+    if phase.name == "yakuza" and phase.roles and "yakuza" not in phase.roles:
+        roles = set(phase.roles) | {"yakuza"}
+    remaining = {name for name, role in roster.items() if role in roles} - acted
+    frozen = set()
+    for event in log.events[:end]:
+        if event.kind in _DEPARTURES:
+            remaining.discard(event.target)
+        elif event.kind == "phase" and event.reason == "boss":
+            frozen.clear()
+        elif event.kind == "freeze":
+            if event.unresolved:
+                return None
+            frozen.add(event.target)
+        elif event.kind == "thaw":
+            frozen.discard(event.target)
+    return bool(remaining - frozen)
+
+
+def _night_can_close_early(log, phase, closing, end):
+    if closing.kind == "night_omon":
+        return True
+    events = [event for event in log.events[phase.open_index + 1:end]
+              if event.clock and phase.opened_at <= event.at <= closing.at]
+    if any(event.kind == "end" and event.reason == "stopped" for event in events):
+        return True
+    if phase.name == "boss":
+        roles, moves = {"boss"}, {"freeze", "freeze_failed", "thaw"}
+    elif phase.name == "commissioner" or "commissioner" in phase.roles and "mafia" not in phase.roles:
+        roles, moves = {"commissioner", "sergeant"}, {"check"}
+    elif phase.name == "lawyer":
+        roles, moves = {"lawyer"}, {"lawyer"}
+    else:
+        roles, moves = (_YAKUZA if phase.name == "yakuza" else _MAFIA), _SHOTS
+    roster = {player.name: player.role for player in log.picture_players if player.role}
+    actions = [event for event in events if event.kind in moves and (not event.role or event.role in roles)]
+    late_departure = any(
+        event.kind in {"timeout", "exit"} and event.at >= closing.at - 1
+        and (event.role or roster.get(event.target) or None) in roles | {None}
+        for event in events
+    )
+    if moves != _SHOTS:
+        # A check or a freeze attempt can itself end a dedicated turn.
+        return bool(actions) or late_departure
+    if not actions and not late_departure:
+        return False
+    waiting = _waiting_shooters(
+        log, phase, roles, roster, {event.actor for event in actions}, _warning_end(log.events, closing, end),
+    )
+    if waiting is not None:
+        return not waiting
+    lead = 1 if closing.kind == "close" else 2
+    return late_departure or any(event.at >= closing.at - lead for event in actions)
 
 
 def timeout_candidates(log, *, check_log_seconds=True):
@@ -63,37 +141,27 @@ def timeout_candidates(log, *, check_log_seconds=True):
         # Night actions can be absent while the game is live and filled in after it ends.
         if not daytime and not log.is_over:
             continue
-        if phase.close_index is None:
+        closing = turn_boundary(log, phase, next_phase)
+        if closing is None:
             continue
-        closing = events[phase.close_index]
         if not closing.clock or closing.index in disordered:
             continue
-        # A decisive action may appear after the warning in the same second.
-        if not log.is_over and next_phase is None and not any(
-            event.clock and event.at > closing.at for event in events[closing.index + 1:]
-        ):
-            continue
-        duration = 60 if phase.name == "boss" else log.duration_seconds
+        duration = phase_duration(log, phase.name)
         if check_log_seconds and closing.at - opening.at < duration - 2:
             continue
         end = next_phase.open_index if next_phase is not None else len(events)
         if daytime:
-            if any(opening.index < index < end for index in disordered):
+            tally_end = _day_tally_end(log, closing, end)
+            if tally_end is None or any(opening.index < index < tally_end for index in disordered):
                 continue
             if voting is None:
                 voting = FreezeTracker(log)
-            warning_end = _warning_end(events, closing, end)
-            for event in events[cursor:warning_end]:
+            for event in events[cursor:tally_end]:
                 voting.consume(event)
-            cursor = warning_end
+            cursor = tally_end
             if voting.day_may_close_early():
                 continue
-        elif any(
-            (event.kind == "end" and event.reason == "stopped")
-            or (event.kind in _NIGHT_ACTIONS and event.at >= closing.at - 1)
-            for event in events[opening.index + 1:end]
-            if event.clock and opening.at <= event.at <= closing.at
-        ):
+        elif _night_can_close_early(log, phase, closing, end):
             continue
         yield TimeoutCandidate(phase.turn, phase.name, occurrences[key], duration, opening, closing)
 

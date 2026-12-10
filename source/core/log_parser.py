@@ -240,6 +240,14 @@ def _phase_roles(text):
     return tuple(dict.fromkeys(role_key(clean(word)) or clean(word).casefold() for word in words if clean(word)))
 
 
+def night_phase(roles):
+    if roles and set(roles) <= {"yakuza", "ninja", "samurai"}:
+        return "yakuza"
+    if len(roles) == 1 and roles[0] in ("boss", "commissioner", "lawyer"):
+        return roles[0]
+    return "night"
+
+
 ACTIONS = tuple((kind, re.compile(pattern, re.IGNORECASE)) for kind, pattern in (
     ("vote", r"^(?P<actor>.+?) хочет отправить в тюрьму (?P<target>.+)$"),
     ("day_hit", r"^(?P<actor>.+?) нан[её]с(?:ла|\(-ла\))? удар по репутации жителя города (?P<target>.+?)\s+(?P<value>[−–+\-]?\d+)\.?$"),
@@ -333,12 +341,7 @@ def _system(text, player_names):
     if lower.startswith(("наступила ночь", "ход ")):
         match = re.search(r"\bход\s+(.+)", lower)
         roles = _phase_roles(match[1]) if match else ()
-        phase = "night"
-        if roles and set(roles) <= {"yakuza", "ninja", "samurai"}:
-            phase = "yakuza"
-        elif len(roles) == 1 and roles[0] in ("boss", "commissioner", "lawyer"):
-            phase = roles[0]
-        return {"kind": "phase", "reason": phase, "roles": roles}
+        return {"kind": "phase", "reason": night_phase(roles), "roles": roles}
     if lower.startswith("внимание! сейчас будет следующий ход"):
         return {"kind": "close"}
     if lower.startswith("сферы влияния") and "проснуться не успели" in lower:

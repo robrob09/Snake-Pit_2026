@@ -18,6 +18,7 @@ from PyQt5.QtWidgets import (
     QWidget,
 )
 
+from core.freeze import FreezeView
 from core.messages import Message
 
 from .controls import PopupComboBox, ResponsiveRow, scrollable_form
@@ -26,30 +27,35 @@ from .language import Language, MessageLabel
 
 
 BOSS_LABELS = {
+    "waiting": "No boss turn in the log yet",
     "no_boss": "No boss in this party",
-    "idle": "Boss did not act",
+    "idle": "No freeze this turn",
     "boss_turn": "Boss’s turn",
     "acted": "Boss acted",
     "failed": "Boss could not freeze anyone",
     "uncertain": "Boss may not have acted",
-    "new_freeze": "Boss froze a new player",
+    "new_freeze": "New freeze confirmed",
     "released": "The freeze was lifted",
     "jailed": "Boss is jailed",
     "dead": "Boss is dead",
+    "timeout": "Boss timed out",
     "left": "Boss left the party",
     "incomplete": "Log incomplete",
+    "unknown": "Boss turn result unclear",
+    "unmatched_target": "Freeze target is missing from the roster",
 }
 DEPARTURE_REASONS = {
-    "death": ("may have died while frozen", "died while frozen"),
-    "jail": ("may have been jailed while frozen", "was jailed while frozen"),
-    "automatic_jail": ("may have been jailed while frozen", "was jailed while frozen"),
-    "timeout": ("may have timed out while frozen", "timed out while frozen"),
-    "exit": ("may have left while frozen", "left while frozen"),
+    "death": "died while frozen",
+    "jail": "was jailed while frozen",
+    "automatic_jail": "was jailed while frozen",
+    "timeout": "timed out while frozen",
+    "exit": "left while frozen",
 }
 STATE_LABELS = {
     "possible": "Possibly frozen",
     "known": "Confirmed freeze",
     "confirmed": "Confirmed freeze",
+    "historical": "Previous freeze",
 }
 
 
@@ -81,58 +87,68 @@ def _turn_row(turns, key):
 
 def _summary(view, players, tr):
     assessment = view.assessment
-    confirmed = {p.name for p in (*assessment.confirmed, *assessment.eliminated) if p.confirmed}
-    departed = {p.name: p for p in assessment.eliminated}
-    pending = {p.name for p in assessment.possible} | (departed.keys() - confirmed)
-    unique = len(confirmed) == 1 and not pending and not assessment.absence_possible
-    death_note = tr("did not speak by the time the boss died") if view.at_boss_death else ""
+    confirmed = {p.name for p in assessment.confirmed}
+    departed = {p.name: p.reason for p in assessment.eliminated if p.confirmed}
+    possible_deaths = {p.name for p in assessment.eliminated if not p.confirmed and p.reason == "death"}
+    past = set(departed)
+    pending = {p.name for p in assessment.possible} | possible_deaths
+    if view.departure_snapshot:
+        past.update(confirmed)
+        confirmed.clear()
+    unique = len(confirmed) == 1 and not (past or pending or assessment.absence_possible)
     cards = {}
-    exact = []
-    possible = []
+    exact, possible, previous = [], [], []
     for name in players:
-        if name not in confirmed and name not in pending:
-            continue
-        known = name in confirmed
-        removal = departed.get(name)
-        note = "" if known else death_note
-        if removal:
-            note = tr(DEPARTURE_REASONS[removal.reason][int(known)])
-        state = "possible"
-        if known:
-            state = "confirmed" if unique else "known"
-        cards[name] = state, note
-        (exact if known else possible).append(f"[{name}] ({note})" if note else f"[{name}]")
+        if name in confirmed:
+            cards[name] = "confirmed" if unique else "known", ""
+            exact.append(f"[{name}]")
+        elif name in pending:
+            note = tr("may have died while frozen") if name in possible_deaths else ""
+            cards[name] = "possible", note
+            possible.append(f"({note}) [{name}]" if note else f"[{name}]")
+        elif name in past:
+            note = tr(DEPARTURE_REASONS[departed[name]]) if name in departed else tr("The freeze was lifted")
+            cards[name] = "historical", note
+            previous.append(f"[{name}] ({note})" if name in departed else f"[{name}]")
 
     parts = []
-    if view.status in ("jailed", "dead", "left"):
+    if view.status in ("jailed", "dead", "timeout", "left"):
         parts.append(tr(BOSS_LABELS[view.status]) + ".")
         if view.released_on_departure:
             parts.append(tr("The freeze was lifted."))
     role = ROLE_NAMES.get(assessment.role)
-    if role and not departed and not view.released_on_departure and (exact or possible):
-        parts.append(tr("{role} is frozen", role=tr(role)) + ": " + tr(" or ").join(exact or possible))
+    if role and (exact or possible):
+        heading = "{role} was frozen" if view.departure_snapshot else "{role} is frozen"
+        parts.append(tr(heading, role=tr(role)) + ": " + tr(" or ").join(exact or possible))
     else:
         if exact:
             heading = tr("Confirmed freeze" if len(exact) == 1 else "Confirmed freezes")
             parts.append(f"{heading}: " + ", ".join(exact))
         if possible:
-            single = len(possible) == 1
-            heading = tr("Possible freeze" if single else "Possible freezes")
-            if not single and assessment.absence_possible and view.status == "uncertain":
-                possible.insert(0, tr("nobody (the boss may not have acted)"))
+            heading = tr("Possible freeze" if len(possible) == 1 else "Possible freezes")
             parts.append(heading + ": " + ", ".join(possible))
-            if single and assessment.absence_possible:
+            if assessment.absence_possible and not view.departure_snapshot:
                 reason = "Boss may not have acted" if view.status == "uncertain" else "The freeze is not yet confirmed"
                 parts.append(tr(reason) + ".")
+    if possible and view.departure_snapshot:
+        parts.append(tr("The freeze target could not be established."))
+    if previous:
+        heading = tr("{role} was frozen", role=tr(role)) if role and not exact else tr("Previous freeze")
+        parts.append(f"{heading}: " + ", ".join(previous))
+    elif role and not (exact or possible):
+        key = "{role} was frozen" if view.departure_snapshot else "Freeze role is {role}"
+        parts.append(tr(key, role=tr(role)) + ".")
+        if view.status == "unmatched_target":
+            parts.append(tr(BOSS_LABELS[view.status]) + ".")
     if not parts:
-        if view.status == "idle":
-            parts.append(tr("Boss did not act. Nobody was frozen."))
-        elif view.status == "failed":
-            parts.append(tr("Boss could not freeze anyone. Nobody was frozen."))
-        elif view.status == "released":
-            parts.append(tr("The freeze was lifted."))
-        elif view.status in {"acted", "uncertain", "incomplete"}:
-            parts.append(tr("The log does not show who was frozen."))
+        if assessment.eliminated and view.status in {"acted", "uncertain", "unknown"}:
+            parts.append(tr("No active freeze candidates") + ".")
+        elif view.status == "acted":
+            parts.append(tr("The log does not show who was frozen.") if assessment.has_freeze else tr("The freeze is not yet confirmed") + ".")
+        elif view.status == "boss_turn":
+            parts.append(tr("The freeze summary will update after the boss turn."))
+        else:
+            parts.append(tr(BOSS_LABELS[view.status]) + ".")
     summary = ". ".join(part.rstrip(".") for part in parts[:-1])
     if parts:
         summary = f"{summary}. {parts[-1]}" if summary else parts[-1]
@@ -283,17 +299,17 @@ class FindFreezePage(QWidget):
         self.turn_picker.popup_closed.connect(lambda: QTimer.singleShot(0, self._follow_latest))
         self.auto_advance.toggled.connect(self._toggle_auto_advance)
 
-        status_row = QHBoxLayout()
+        status_row = ResponsiveRow()
         self.boss_status = QLabel()
         self.boss_status.setObjectName("freezeBossStatus")
         self.boss_status.setTextFormat(Qt.PlainText)
         self.boss_status.setWordWrap(True)
         self.stale_label = QLabel()
         self.stale_label.setObjectName("freezeStale")
-        status_row.addWidget(self.boss_status)
-        status_row.addStretch(1)
-        status_row.addWidget(self.stale_label)
-        layout.addLayout(status_row)
+        self.stale_label.setWordWrap(True)
+        status_row.row.addWidget(self.boss_status, 1)
+        status_row.row.addWidget(self.stale_label)
+        layout.addWidget(status_row)
         self.turn_notice = QLabel()
         self.turn_notice.setObjectName("freezeTurnNotice")
         self.turn_notice.setTextFormat(Qt.PlainText)
@@ -444,7 +460,7 @@ class FindFreezePage(QWidget):
                 picker.removeItem(picker.count() - 1)
             row = _turn_row(turns, selected)
             if row == -1 or self.auto_advance.isChecked() and not picker.popup_open:
-                row = latest
+                row = len(turns) - 1
             if picker.currentIndex() != row:
                 picker.setCurrentIndex(row)
             picker.setEnabled(bool(turns))
@@ -481,7 +497,7 @@ class FindFreezePage(QWidget):
         if not self.turn_picker.popup_open:
             if self.auto_advance.isChecked():
                 with QSignalBlocker(self.turn_picker):
-                    self.turn_picker.setCurrentIndex(self._latest_row())
+                    self.turn_picker.setCurrentIndex(self.turn_picker.count() - 1)
             self._render()
 
     def reset_selection_to_default(self):
@@ -509,25 +525,24 @@ class FindFreezePage(QWidget):
             latest = self._latest_row()
             view = choices[row].view if 0 <= row < len(choices) else self.timeline.current
             night = self.timeline.night_status
-            bold = night == "boss_turn" and row == latest
-            status = BOSS_LABELS[night if bold else view.status]
+            bold = night == "boss_turn" and row == latest and self.auto_advance.isChecked()
+            if bold:
+                view = FreezeView("boss_turn")
+            upcoming = self.timeline.upcoming
+            status = BOSS_LABELS[night if upcoming and row > latest else view.status]
             summary, results = _summary(view, self.timeline.players, tr)
-            shows_freeze = bool(results) or view.assessment.has_freeze
-            if upcoming := self.timeline.upcoming:
+            historical = 0 <= row < len(choices) and (row < len(choices) - 1 or night == "boss_turn" and not bold)
+            if historical:
+                summary = f"{_turn_title(choices[row], tr)}. {summary}"
+            if self._stale:
+                summary = f"{tr('Last known state')}. {summary}"
+            if upcoming:
                 if row > latest:
                     notice = tr("Turn {turn} is upcoming", turn=upcoming.first)
                 else:
-                    event = "Boss acted. A new freeze is possible" if night == "acted" else BOSS_LABELS[night]
-                    caption = "{event}. See turn {turn}."
-                    if shows_freeze:
-                        caption = "{event}. See turn {turn}. The displayed freeze is no longer active."
-                    notice = tr(
-                        caption,
-                        event=tr(event), turn=upcoming.first,
-                    )
-            elif night == "boss_turn" and latest >= 0:
-                if shows_freeze:
-                    notice = tr("Boss’s turn for the next freeze. The displayed freeze is no longer active.")
+                    notice = tr("Current freeze summary is under turn {turn}", turn=upcoming.first)
+            elif night == "boss_turn" and historical:
+                notice = tr("A new boss turn is in progress")
             elif 0 <= row < latest and not self.timeline.is_over:
                 notice = tr("Current turn: {turn}", turn=str(choices[latest].last))
         self.boss_status.setText(tr(status))

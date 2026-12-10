@@ -20,16 +20,19 @@ from selectolax.lexbor import LexborHTMLParser
 
 sys.path.insert(0, str(ROOT / "source"))
 from core.calc import TWILIGHT, calculate_day_lives
-from core.finish_off import read_day_phase
+from core.finish_off import phase_duration, read_turn_phase
 from core.freeze import BOSS_TIMEOUT_END, BOSS_TIMEOUT_START, FreezeTracker, _FreezeHistory, analyze_freeze, build_freeze_timeline
 from core.log_parser import SERVER_ZONE
 from core.parser import LogPageParser
 from core.turn_closures import timeout_candidates
+from core.turn_timing import turn_boundary
 
 
 RESULTS = {0: "stopped", 1: "draw", 2: "law", 3: "mafia", 4: "maniac", 5: "yakuza"}
 RARE = {"auto_night", "auto_omon", "day_omon", "night_omon", "automatic_jail", "acquittal", "role_change", "freeze_failed", "immunity", "thaw", "timeout", "saved", "duration"}
 FREEZE_CHECKPOINTS = {"phase", "turn", "close", "death", "jail", "automatic_jail", "timeout", "exit", "thaw", "end"} | RARE
+DAY_ACTIONS = {"vote", "day_hit"}
+NIGHT_ACTIONS = {"attack", "night_hit", "check", "heal", "guard", "freeze", "freeze_failed", "lawyer", "hooligan"}
 SHORT_ROWS = re.compile(r"<br\b[^>]*>", re.I)
 HTML_TAG = re.compile(r"<[^>]+>")
 
@@ -112,20 +115,53 @@ def _freeze_presenters():
 def _check_freeze_text(view, players):
     summary, languages = _freeze_presenters()
     a = view.assessment
-    exact = {p.name for p in (*a.confirmed, *a.eliminated) if p.confirmed}
-    possible = {p.name for p in (*a.possible, *a.eliminated) if not p.confirmed}
-    green = exact if len(exact) == 1 and not possible and not a.absence_possible else set()
+    exact = {p.name for p in a.confirmed}
+    historical = {p.name for p in a.eliminated if p.confirmed}
+    possible = {p.name for p in a.possible}
+    possible_deaths = {p.name for p in a.eliminated if not p.confirmed and p.reason == "death"}
+    possible.update(possible_deaths)
+    if view.departure_snapshot:
+        historical.update(exact)
+        exact.clear()
+    green = exact if len(exact) == 1 and not (historical or possible or a.absence_possible) else set()
     for language in languages:
         tr = language.text
         text, cards = summary(view, players, tr)
-        if set(cards) != exact | possible or any(f"[{name}]" not in text for name in cards):
-            yield f"{language.code}: summary or cards dropped a freeze candidate"
+        if set(cards) != exact | possible | historical or any(f"[{name}]" not in text for name in cards):
+            yield f"{language.code}: summary and cards disagree about who belongs in this turn"
         if {name for name, (state, _) in cards.items() if state == "confirmed"} != green:
             yield f"{language.code}: incorrect highlighted freeze"
-        if view.status != "uncertain" and tr("nobody (the boss may not have acted)") in text:
+        if {name for name, (state, _) in cards.items() if state == "historical"} != historical:
+            yield f"{language.code}: a concluded freeze looks active"
+        note = tr("may have died while frozen")
+        if any(f"({note}) [{name}]" not in text or cards.get(name) != ("possible", note) for name in possible_deaths):
+            yield f"{language.code}: a possible death is missing its qualification"
+        if view.status != "uncertain" and tr("Boss may not have acted") in text:
             yield f"{language.code}: boss timing contradicts the summary"
-        if view.status == "acted" and tr("Boss did not act. Nobody was frozen.") in text:
+        if view.status == "acted" and tr("No freeze this turn") in text:
             yield f"{language.code}: the summary denies an observed boss action"
+
+
+def _public_freeze_transitions(log):
+    # Derive the boundary from the parser's phase sequence, independently of
+    # the detector's activity cutoff and the archive's hidden freeze action.
+    return {
+        after.open_index: boss.open_index
+        for boss, after in zip(log.phases, log.phases[1:])
+        if boss.name == "boss" and after.turn == boss.turn and after.observed
+        and after.name in {"night", "commissioner", "yakuza", "lawyer"}
+    }
+
+
+def _shown_candidates(timeline, *, upcoming):
+    if upcoming:
+        view = timeline.upcoming.view if timeline.upcoming else None
+    else:
+        view = timeline.current
+    if view is None:
+        return set()
+    a = view.assessment
+    return {player.name for player in (*a.confirmed, *a.possible, *a.eliminated)}
 
 
 def _freeze_replay(log, *, check_turns=False):
@@ -142,6 +178,12 @@ def _freeze_replay(log, *, check_turns=False):
     disagreements = []
     freeze_examples = []
     observed = {event.index: event for event in log.events if event.kind == "phase" and "boss" in event.roles}
+    transitions = _public_freeze_transitions(log) if check_turns else {}
+    disordered = {index for index, reason in log.diagnostics if reason == "timestamp_out_of_order"}
+    public_moves = {"chat", "whisper", "vote", "day_hit"}
+    witnesses = {}
+    impossible = set()
+    transition = timeline = None
     for event in log.events:
         previous_archived, previous_public = archived.window, public.window
         if event.kind == "timeout" and previous_archived and event.target in previous_archived.targets.values():
@@ -152,6 +194,7 @@ def _freeze_replay(log, *, check_turns=False):
         if history is None:
             public.consume(event)
         else:
+            day = public.day
             vote_targets = previous_public.vote_targets if previous_public else None
             vote_excluded = len(previous_public.vote_excluded) if previous_public else 0
             history.consume(event, public)
@@ -161,10 +204,43 @@ def _freeze_replay(log, *, check_turns=False):
                     replay_checks[f"closure/{street}/early"] += 1
                 if len(previous_public.vote_excluded) > vote_excluded:
                     replay_checks[f"closure/{street}/timeout"] += 1
+                    if day is not None:
+                        ballots = Counter(action.target for action in day.actions.values())
+                        uncast = len(day.players - day.actions.keys())
+                        if day.could_close(ballots, uncast, twilight=log.street_code == TWILIGHT):
+                            replay_checks[f"closure/{street}/timeout_with_majority"] += 1
+                            freeze_examples.append(("timeout_with_majority", event.turn, event.clock))
         assessment = public.assessment()
-        if history is not None and (event.kind in FREEZE_CHECKPOINTS or assessment != last_prediction):
+        if event.index in transitions:
+            transition = event
+            witnesses.clear()
+        window = public.window
+        window_matches = (
+            transition is not None and window is not None and window.opening.index == transitions[transition.index]
+            and not (window.released or window.interrupted)
+        )
+        observed_activity = (
+            window_matches and event.kind in public_moves and event.actor in public.alive
+            and event.clock and transition.clock and event.at >= transition.at and event.index not in disordered
+        )
+        if observed_activity:
+            witnesses.setdefault(event.actor, event.at)
+            position = "same_second" if transition.at == event.at else event.phase
+            replay_checks[f"activity/{position}/{event.kind}"] += 1
+        changed = history is not None and (event.kind in FREEZE_CHECKPOINTS or assessment != last_prediction)
+        if changed:
             timeline = history.timeline(active_log, public)
             last_prediction = assessment
+        # Also check messages that did not trigger a refresh of the view.
+        if (changed or observed_activity) and window_matches and witnesses:
+            shown = _shown_candidates(timeline, upcoming=history.night_boss)
+            for name in shown & witnesses.keys():
+                departure = window.eliminated.get(name)
+                key = transition.index, name
+                if key not in impossible and (departure is None or departure.clock and witnesses[name] < departure.at):
+                    disagreements.append(f"turn {event.turn} at {event.clock}: active player {name!r} in the displayed freeze candidates")
+                    impossible.add(key)
+        if changed:
             if event.kind == "turn" and (timeline.turns[-1].last != event.value or timeline.upcoming is not None):
                 disagreements.append(f"turn {event.turn}: turn marker did not promote the current day")
             if upcoming := timeline.upcoming:
@@ -172,6 +248,14 @@ def _freeze_replay(log, *, check_turns=False):
                 if upcoming.first != timeline.turns[-1].last + 1 or upcoming.view.status == "boss_turn":
                     disagreements.append(f"turn {event.turn} at {event.clock}: premature or misnumbered upcoming turn")
             views = (timeline.current, upcoming.view) if upcoming else (timeline.current,)
+            if (
+                previous_public is not None and public.window is previous_public
+                and previous_public.opening.turn < event.turn and not history.night_boss
+                and history.day_departure is None
+            ):
+                replay_checks["current_window"] += 1
+                if timeline.current != public.view():
+                    disagreements.append(f"turn {event.turn} at {event.clock}: the current freeze stopped updating before the next boss turn")
             for view in views:
                 if view in presentation:
                     continue
@@ -215,6 +299,15 @@ def _freeze_replay(log, *, check_turns=False):
                 checks.append(("role", prediction.role, tuple(sorted(roles)), prediction.role in roles))
         if prediction.no_freeze or prediction.has_freeze:
             checks.append(("presence", prediction.has_freeze, bool(targets), prediction.has_freeze == bool(targets)))
+        if check_turns and not public.departure:
+            alive_targets = targets & public.alive
+            if alive_targets:
+                kept = alive_targets & {p.name for p in (*prediction.confirmed, *prediction.possible)}
+                checks.append(("candidate", tuple(sorted(kept)), tuple(sorted(alive_targets)), kept == alive_targets))
+            deaths = {name for name in targets if name in window.eliminated and window.eliminated[name].kind == "death"}
+            if deaths:
+                kept = deaths & {p.name for p in prediction.eliminated}
+                checks.append(("death", tuple(sorted(kept)), tuple(sorted(deaths)), kept == deaths))
         for category, predicted, recorded, match in checks:
             key = episode, category, predicted, recorded
             if key in comparisons:
@@ -368,48 +461,63 @@ def _verify_runtime(log):
     if len(rows) != len(entries):
         problems.append("duplicate timer candidate")
     occurrences = Counter()
-    for phase in log.phases:
+    for phase, next_phase in zip(log.phases, (*log.phases[1:], None)):
         key = phase.turn, phase.name
         occurrences[key] += 1
         if phase.name == "prepare" or not phase.turn or not phase.observed:
             continue
         opening = log.events[phase.open_index]
         row = rows.pop((*key, occurrences[key]), None)
-        active = read_day_phase(replace(replay, events=log.events[:phase.open_index + 1]))
-        expected = "day" if phase.name == "day" else "night"
+        active = read_turn_phase(replace(replay, events=log.events[:phase.open_index + 1]))
+        expected = phase.name
         counts[f"finishoff/{expected}_opens"] += 1
         if active.name != expected:
             problems.append(f"FinishOff shows {active.name} at the opening of {phase.name} in turn {phase.turn}, row {opening.index}")
-        if phase.close_index is not None and phase.name == "day":
-            counts["finishoff/day_closes"] += 1
-            ended = read_day_phase(replace(replay, events=log.events[:phase.close_index + 1]))
-            if ended.name == "day":
-                problems.append(f"FinishOff kept voting open after the warning in turn {phase.turn}, row {phase.close_index}")
-        duration = 60 if phase.name == "boss" else log.duration_seconds
-        if phase.close_index is not None and opening.clock:
-            warning = log.events[phase.close_index]
-            if warning.clock:
-                elapsed = warning.at - opening.at
+        boundary = turn_boundary(log, phase, next_phase)
+        duration = phase_duration(log, phase.name)
+        if boundary is not None and boundary.clock:
+            late_actions = []
+            if boundary.kind == "close":
+                counts[f"finishoff/{phase.name}_closes"] += 1
+                ended = read_turn_phase(replace(replay, events=log.events[:boundary.index + 1]))
+                if ended.is_open:
+                    problems.append(f"FinishOff kept voting open after the warning in turn {phase.turn}, row {boundary.index}")
+                end = next_phase.open_index if next_phase else len(log.events)
+                applied = phase.applied_index
+                if applied is not None and boundary.index < applied < end:
+                    end = applied
+                moves = DAY_ACTIONS if phase.name == "day" else NIGHT_ACTIONS
+                late_actions = [
+                    event for event in log.events[boundary.index + 1:end] if event.kind in moves and event.clock
+                ]
+                for event in late_actions:
+                    counts[f"finishoff/late/{phase.name}/{event.kind}/{event.at - boundary.at}"] += 1
+                    if (event.turn, event.phase) != key:
+                        problems.append(f"Action after the warning left its phase in turn {phase.turn}, row {event.index}")
+                    if read_turn_phase(replace(replay, events=log.events[:event.index + 1])).is_open:
+                        problems.append(f"FinishOff reopened after a late action in turn {phase.turn}, row {event.index}")
+            if opening.clock:
+                elapsed = boundary.at - opening.at
                 if elapsed < duration - 2:
                     counts[f"journal/early/{phase.name}"] += 1
                     if row is not None:
-                        problems.append(f"accepted early warning at {warning.index}")
-                elif phase.name in {"day", "night", "yakuza"}:
-                    between = log.events[phase.open_index + 1:phase.close_index]
+                        problems.append(f"accepted early boundary at {boundary.index}")
+                elif boundary.kind == "close" and phase.name in {"day", "night", "yakuza"}:
+                    between = log.events[phase.open_index + 1:boundary.index]
                     no_play = all(event.kind in {"chat", "private_chat", "whisper", "notice"} for event in between)
-                    following = log.events[phase.close_index + 1:phase.close_index + 5]
+                    following = log.events[boundary.index + 1:boundary.index + 5]
                     clean_boundary = any(event.kind == "phase" or event.kind == "turn" for event in following) and not any(
                         event.kind in {"end", "exit", "timeout", "day_hit", "vote", "attack", "night_hit", "check", "heal", "guard", "freeze", "freeze_failed", "lawyer", "hooligan"}
-                        and event.at is not None and event.at <= warning.at
+                        and event.at is not None and event.at <= boundary.at
                         for event in following
                     )
-                    if no_play and clean_boundary:
+                    if no_play and clean_boundary and not late_actions:
                         counts[f"journal/no_actions/{phase.name}"] += 1
                         if row is None:
-                            problems.append(f"omitted timed-out {phase.name} without actions in turn {phase.turn}, row {warning.index}")
+                            problems.append(f"omitted timed-out {phase.name} without actions in turn {phase.turn}, row {boundary.index}")
         if row is not None:
             counts[f"journal/eligible/{phase.name}"] += 1
-            if phase.name == "auto_night" or row.opening is not opening or row.duration != duration or row.warning.index != phase.close_index:
+            if phase.name == "auto_night" or row.opening is not opening or row.duration != duration or row.warning is not boundary:
                 problems.append(f"inconsistent timer candidate in turn {phase.turn}, row {opening.index}")
     if rows:
         problems.append(f"timer candidates without matching phases: {list(rows)}")
@@ -714,7 +822,7 @@ if __name__ == "__main__":
     parser.add_argument("--jobs", type=int, default=4)
     parser.add_argument("--calc", action="store_true", help="verify Calc lives, roles and statuses against the archive")
     parser.add_argument("--turns", action="store_true", help="verify FindFreeze's turn history and summaries during public replay")
-    parser.add_argument("--runtime", action="store_true", help="verify FinishOff day boundaries and eligibility for the live timer journal")
+    parser.add_argument("--runtime", action="store_true", help="verify FinishOff turn boundaries and eligibility for the live timer journal")
     parser.add_argument("--extra-calc-log", action="append", type=Path, default=[], help="also verify a standalone Twilight HTML or HTML.GZ log")
     arguments = parser.parse_args()
     if arguments.extra_calc_log:

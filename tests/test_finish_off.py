@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 
 import requests
 
+from test_freeze_evidence import screenshot_game
 from test_log_integration import game_state, response
 from test_log_parser import page, system
 
@@ -20,7 +21,7 @@ from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication
 
 from core.client import MafiaClient
-from core.finish_off import DayTiming, DayTracker, LogReceipt, read_day_phase
+from core.finish_off import TurnTiming, TurnTracker, LogReceipt, phase_duration, read_turn_phase
 from core.log_parser import LogPageParser, SERVER_ZONE
 from core.workers import FinishOffWorker
 from ui.finish_off_page import FinishOffPage
@@ -48,12 +49,13 @@ def snapshot(rows):
 
 
 def with_timing(timing, **fields):
-    return dict(game_state(timing.party_id), day_timing=timing, ping_ms=42, log_ping_ms=20, **fields)
+    state = dict(game_state(timing.party_id), turn_timing=timing, ping_ms=42, log_ping_ms=20, finish_off_targets=("Анна",))
+    return dict(state, **fields)
 
 
-class DayTrackerTests(unittest.TestCase):
+class TurnTrackerTests(unittest.TestCase):
     def setUp(self):
-        self.tracker = DayTracker()
+        self.tracker = TurnTracker()
 
     def observe(self, rows, wall_elapsed, received, rtt_ms=40):
         receipt = LogReceipt(received - rtt_ms / 2000, rtt_ms, received_at=received, wall_time=WALL_START + wall_elapsed)
@@ -150,11 +152,71 @@ class DayTrackerTests(unittest.TestCase):
 
     def test_auto_night_closure_and_chat_spoof(self):
         spoofed = snapshot(["59:59 <span class='chat_text'>[ОМОНОВЕЦ] День начался.</span>"])
-        self.assertEqual(read_day_phase(spoofed).name, "before_day")
+        self.assertEqual(read_turn_phase(spoofed).name, "before_day")
         closed = snapshot([*DAY_1, CLOSE])
-        self.assertEqual(read_day_phase(closed).name, "closed")
+        self.assertEqual(read_turn_phase(closed).name, "closed")
         auto_night = snapshot([*DAY_1, CLOSE, "Ход № 2.", system("01:07", "Сферы влияния проснуться не успели.")])
-        self.assertEqual(read_day_phase(auto_night).name, "night")
+        self.assertEqual(read_turn_phase(auto_night).name, "auto_night")
+
+    def test_vote_recorded_after_the_day_warning_cannot_reopen_finish_off(self):
+        for street, kind, message in (
+            ("Улица Ожидания", "vote", "Борис хочет отправить в тюрьму Анна"),
+            ("Сумеречный переулок", "day_hit", "Борис нанёс удар по репутации жителя города Анна −3"),
+        ):
+            for clock in ("01:00", "01:01", "01:03"):
+                with self.subTest(street=street, clock=clock):
+                    rows = [*DAY_1, CLOSE, system(clock, message)]
+                    waiting = LogPageParser.parse(page(rows, street=street))
+                    move = waiting.events[-1]
+                    self.assertEqual((move.kind, move.turn, move.phase), (kind, 1, "day"))
+                    self.assertEqual(read_turn_phase(waiting).name, "closed")
+
+                    next_day = LogPageParser.parse(page([*rows, NIGHT, *DAY_2], street=street))
+                    timing = TurnTracker().observe(next_day, LogReceipt(100, 40), 200)
+                    self.assertTrue(timing.phase.is_open)
+                    self.assertEqual(timing.phase.number, 2)
+                    self.assertFalse(timing.actors)
+
+    def test_night_turns_are_distinct_within_one_day_and_ignore_the_day_duration(self):
+        rows = [system("58:01", "Внимание! Длительность хода в данной партии — 3 минуты."), *DAY_1, CLOSE]
+        self.observe(rows, 189, 10)
+        stages = (
+            ("boss", 60, "Наступила ночь. Ход босса."),
+            ("commissioner", 120, "Ход комиссара."),
+            ("yakuza", 120, "Ход ниндзя и самурая."),
+            ("night", 120, "Ход мафии, врача, маньяка."),
+            ("lawyer", 120, "Ход адвоката."),
+            ("night", 120, "Ход мафии, телохранителя."),
+        )
+        keys = set()
+        for i, (name, duration, announcement) in enumerate(stages):
+            rows.append(system(f"01:{10 + i:02d}", announcement))
+            timing = self.observe(rows, 190 + i / 5, 10.2 + i / 5)
+            self.assertEqual((timing.phase.name, timing.phase.number, timing.duration_seconds), (name, 1, duration))
+            self.assertTrue(timing.observed_live)
+            self.assertNotIn(timing.key, keys)
+            keys.add(timing.key)
+
+        closed = self.observe([*rows, system("01:16", "Внимание! Сейчас будет следующий ход.")], 191.2, 11.4)
+        self.assertFalse(closed.phase.is_open)
+        self.assertEqual(self.observe(rows, 191.4, 11.6), closed)
+
+    def test_actor_evidence_survives_an_older_snapshot_until_the_phase_changes(self):
+        boss = [*DAY_1, CLOSE, system("01:07", "Ход босса.")]
+        act = system("01:08", "Босс Анна морозит Борис.")
+        self.observe(boss, 187.1, 10)
+        self.assertEqual(self.observe([*boss, act], 188.1, 11).actors, {"анна"})
+        self.assertEqual(self.observe(boss, 188.2, 11.1).actors, {"анна"})
+        self.assertFalse(self.observe([*boss, act, system("01:08", "Ход мафии.")], 188.3, 11.2).actors)
+
+    def test_boss_can_use_the_mafia_turn_after_a_late_freeze_row(self):
+        rows = [*DAY_1, CLOSE, system("01:07", "Ход босса."),
+                system("01:08", "Ход мафии."), system("01:08", "Босс Анна морозит Борис.")]
+        timing = self.observe(rows, 188.3, 11)
+        self.assertEqual(timing.phase.name, "night")
+        self.assertNotIn("анна", timing.actors)
+        rows.append(system("01:09", "Мафиози Анна покушается на Егор."))
+        self.assertIn("анна", self.observe(rows, 189, 12).actors)
 
     def test_incomplete_cached_out_of_order_or_missed_opening_in_240_schedules(self):
         waiting, heading, opened = (snapshot(rows) for rows in ([], DAY_1[:1], DAY_1))
@@ -165,7 +227,7 @@ class DayTrackerTests(unittest.TestCase):
             (40, 100, 200, 320), (0.014, 0.057, 0.112, 0.241, 0.390), (0, 94.8),
         ):
             with self.subTest(case=case, interval=interval, jitter=jitter, rtt=rtt):
-                tracker = DayTracker()
+                tracker = TurnTracker()
                 if case != "midday":
                     tracker.observe(waiting, LogReceipt(20, rtt), interval)
                 if case == "gap":
@@ -187,7 +249,7 @@ class DayTrackerTests(unittest.TestCase):
             (60, 120, 180, 240), (1.25, 3.125, 6.5, 10.75, 20.25, 30.875), (0, 2, 7, 13, 30, 43, 62, 89, 160, 286),
         ):
             with self.subTest(duration=duration, age=elapsed, rtt=rtt):
-                tracker = DayTracker()
+                tracker = TurnTracker()
                 log = replace(opened, duration_seconds=duration)
                 timing = tracker.observe(log, LogReceipt(100, rtt, wall_time=WALL_START + 120 + elapsed), 200)
                 self.assertTrue(timing.estimated)
@@ -203,7 +265,7 @@ class FinishOffPingTests(unittest.TestCase):
     def prepare(self, rtt, duration, offset, *, expected):
         log = snapshot(DAY_1)
         log = replace(log, duration_seconds=duration)
-        day = DayTiming("101", read_day_phase(log), duration, 20.013)
+        day = TurnTiming("101", read_turn_phase(log), duration, 20.013)
         client = Mock()
         client.fetch_vote_state.return_value = {
             "ok": True, "game_id": "101", "can_vote": True, "options": [{"name": "Анна", "value": "7"}],
@@ -276,16 +338,17 @@ class FinishOffWorkerTests(unittest.TestCase):
     def arm(self, offset_ms=-1043, remaining=0.35, *, start_thread=True, rows=DAY_1, estimated=False):
         click_at = time.monotonic() + remaining
         log = snapshot(rows)
-        day = DayTiming("101", read_day_phase(log), log.duration_seconds, estimated=estimated)
-        active_offset = day.default_offset_ms if offset_ms is None else offset_ms
-        started_at = click_at - log.duration_seconds - (active_offset - 21) / 1000
+        phase = read_turn_phase(log)
+        timing = TurnTiming("101", phase, phase_duration(log, phase.name), estimated=estimated)
+        active_offset = timing.default_offset_ms if offset_ms is None else offset_ms
+        started_at = click_at - timing.duration_seconds - (active_offset - 21) / 1000
         if len(rows) > 1:
-            day = replace(day, started_at=started_at)
-        self.worker.update_game_state(with_timing(day))
-        self.assertIsNotNone(self.worker.start_voting(day, "анна", offset_ms))
+            timing = replace(timing, started_at=started_at)
+        self.worker.update_game_state(with_timing(timing))
+        self.assertIsNotNone(self.worker.start_voting(timing, "анна", offset_ms))
         if start_thread:
             self.worker.start()
-        return day, click_at
+        return timing, click_at
 
     def test_posts_once_at_the_compensated_time_after_a_fresh_form_and_log(self):
         posted_at = []
@@ -295,7 +358,7 @@ class FinishOffWorkerTests(unittest.TestCase):
             return response(200, "")
 
         self.client.session.post.side_effect = post
-        _, click_at = self.arm()
+        timing, click_at = self.arm()
         self.assertTrue(self.finished.wait(2))
         self.assertEqual(len(self.results), 1)
         message, is_error = self.results[0]
@@ -308,6 +371,51 @@ class FinishOffWorkerTests(unittest.TestCase):
         self.client.log_session.get.assert_called_once()
         self.client.session.post.assert_called_once()
         self.assertEqual(self.client.session.post.call_args.kwargs["data"], {"id_game": "101", "vote": "7"})
+        self.assertEqual(self.client.finish_off_turn, timing.key)
+        self.finished.clear()
+        self.worker.start_voting(timing, "анна", -1043)
+        self.assertTrue(self.finished.wait(2))
+        self.assertEqual(self.results[-1], (FinishOffWorker.ALREADY_VOTED, True))
+        self.client.session.post.assert_called_once()
+
+    def test_night_roles_use_the_same_offset_scheduler_and_their_own_form(self):
+        roles = (
+            ("Босс", "Ход босса.", 60), ("Комиссар", "Ход комиссара.", 120),
+            ("Ниндзя", "Ход ниндзя и самурая.", 120), ("Самурай", "Ход ниндзя и самурая.", 120),
+            ("Бандит", "Ход мафии, врача, маньяка.", 120), ("Врач", "Ход мафии, врача, маньяка.", 120),
+            ("Маньяк", "Ход мафии, врача, маньяка.", 120), ("Адвокат", "Ход адвоката.", 120),
+            ("Телохранитель", "Ход мафии, телохранителя.", 120), ("Шериф", "Ход мафии, шерифа.", 120),
+        )
+        duration = system("58:02", "Внимание! Длительность хода в данной партии — 3 минуты.")
+        for index, (role, announcement, night_seconds) in enumerate(roles, 1):
+            with self.subTest(role=role):
+                self.finished.clear()
+                form = VOTE_FORM + f'<table class="unselectable"><tr><td>Чей ход:</td><td>{announcement}</td>' \
+                    f'<td></td><td></td><td>Роль</td><td><span class="game2">{role}</span></td></tr></table>'
+                reply = response(200, form)
+                rtt_ms = 25 * index
+                reply.elapsed = timedelta(milliseconds=rtt_ms)
+                self.client.session.get.return_value = reply
+                rows = [duration, f"Ход {index}", system("01:07", announcement)]
+                self.client.log_session.get.return_value = response(200, page(rows))
+                timing, click_at = self.arm(rows=rows, start_thread=index == 1)
+                self.assertEqual(timing.duration_seconds, night_seconds)
+                self.assertTrue(self.finished.wait(2))
+                message, is_error = self.results[-1]
+                self.assertFalse(is_error, message)
+                self.assertEqual(Language().text(message), "Night action sent to Анна.")
+                self.assertAlmostEqual(self.plans[-1], click_at + (42 - rtt_ms) / 2000)
+                self.assertEqual(self.client.session.post.call_count, index)
+
+    def test_form_for_the_next_night_phase_cannot_send_the_boss_action(self):
+        boss = [*DAY_1, CLOSE, system("01:07", "Ход босса.")]
+        form = VOTE_FORM + '<table><tr><td>Чей ход:</td><td>Ход мафии.</td></tr></table>'
+        self.client.session.get.return_value = response(200, form)
+        self.client.log_session.get.return_value = response(200, page(boss))
+        self.arm(rows=boss)
+        self.assertTrue(self.finished.wait(2))
+        self.assertEqual(self.results[-1], (FinishOffWorker.FORM_CHANGED, True))
+        self.client.session.post.assert_not_called()
 
     def test_positive_offset_can_send_while_the_day_is_still_open(self):
         self.arm(offset_ms=1337)
@@ -385,7 +493,7 @@ class FinishOffWorkerTests(unittest.TestCase):
             with self.client.lock:
                 self.assertTrue(blocked.wait(2))
                 next_day = snapshot([*DAY_1, CLOSE, NIGHT, *DAY_2])
-                self.worker.update_game_state(with_timing(DayTiming("101", read_day_phase(next_day), 120, time.monotonic())))
+                self.worker.update_game_state(with_timing(TurnTiming("101", read_turn_phase(next_day), 120, time.monotonic())))
             self.assertTrue(self.finished.wait(2))
         self.assertEqual(self.results, [(FinishOffWorker.DAY_ENDED, True)])
         self.client.session.post.assert_not_called()
@@ -414,7 +522,7 @@ class FinishOffWorkerTests(unittest.TestCase):
 
     def test_heading_does_not_arm_a_vote_that_can_fire_when_the_announcement_arrives(self):
         day, _ = self.arm(start_thread=False, rows=DAY_1[:1])
-        updated = replace(day, phase=read_day_phase(snapshot(DAY_1)), started_at=time.monotonic())
+        updated = replace(day, phase=read_turn_phase(snapshot(DAY_1)), started_at=time.monotonic())
         self.worker.update_game_state(with_timing(updated))
         self.worker.start()
         self.assertTrue(self.finished.wait(2))
@@ -436,12 +544,27 @@ class FinishOffUiTests(unittest.TestCase):
             QTest.qWait(5)
         self.assertTrue(predicate())
 
+    def test_screenshot_day_vote_disables_selection_until_the_next_day(self):
+        log = screenshot_game(4719816)
+        acted = next(event for event in log.events if event.turn == 4 and event.kind == "day_hit" and event.actor == "Fatality")
+        tracker = TurnTracker()
+        widget = FinishOffPage({})
+        self.addCleanup(widget.close)
+        for end, time_now, available in ((acted.index, 100, True), (acted.index + 1, 100.2, False), (len(log.events), 197.2, True)):
+            prefix = screenshot_game(4719816, end)
+            timing = tracker.observe(prefix, LogReceipt(time_now, 26, wall_time=10049 + time_now), 200)
+            action_seen = "fatality" in timing.actors
+            widget.set_presence_state(with_timing(timing, finish_off_acted=action_seen, finish_off_targets=("A La Magnifique",)))
+            widget.targets_combo.setCurrentIndex(0)
+            self.assertEqual(not widget.targets_block.isHidden(), available)
+            self.assertEqual(widget.start_button.isEnabled(), available)
+
     def test_offsets_follow_automatic_defaults_until_the_user_edits_and_resets(self):
         widget = FinishOffPage({})
         requests = []
         widget.start_requested.connect(requests.append)
-        phase = read_day_phase(snapshot(DAY_1))
-        missed = DayTiming("101", phase, 120, 10, estimated=True)
+        phase = read_turn_phase(snapshot(DAY_1))
+        missed = TurnTiming("101", phase, 120, 10, estimated=True)
         live = replace(missed, estimated=False)
         widget.set_presence_state(with_timing(missed))
         offset = widget.offset_spin
@@ -487,6 +610,65 @@ class FinishOffUiTests(unittest.TestCase):
         self.assertEqual(requests[-1], {"target": "Анна", "offset_ms": None})
 
     @patch("core.workers.TurnClosureLog")
+    def test_manual_day_hit_closes_the_controls_even_when_the_form_still_has_targets(self, _closure_log):
+        with tempfile.TemporaryDirectory() as workspace:
+            with patch("ui.main_window.get_user_data_path", side_effect=lambda name: Path(workspace) / name):
+                window = MainWindow()
+            client = window.client
+            client.session, client.log_session = Mock(), Mock()
+            archive = Mock()
+            archive.fetch_display_name_for.return_value = {"ok": True, "nickname": "Борис"}
+            client.calc_reader = Mock(return_value=archive)
+            rows, wall = DAY_1, 120.5
+
+            def authenticated(url, **kwargs):
+                if url == client.ajax_url:
+                    return response(200, '{"n":101,"u":[]}')
+                caption = "Ход босса." if rows[-1].endswith("Ход босса.") else "Ход честных. Ищем мафию."
+                return response(200, VOTE_FORM + f"<table><tr><td>Чей ход:</td><td>{caption}</td></tr></table>")
+
+            def public_log(*args, **kwargs):
+                reply = response(200, page(rows, street="Сумеречный переулок"))
+                reply.headers["Date"] = formatdate(WALL_START + wall, usegmt=True)
+                return reply
+
+            client.session.get.side_effect = authenticated
+            client.log_session.get.side_effect = public_log
+            window.show()
+            window._set_session_shell(True)
+            window.on_interval_changed(40)
+            try:
+                window.start_workers()
+                window.finish_off_action.trigger()
+                finish = window.finish_off_page
+                self.wait_for(lambda: not finish.targets_block.isHidden())
+                finish.targets_combo.setCurrentIndex(0)
+                self.assertTrue(finish.start_button.isEnabled())
+                finish.start_button.click()
+                self.wait_for(lambda: not finish.schedule_label.isHidden())
+
+                rows = [*DAY_1, system("00:02", "Борис нанёс удар по репутации жителя города Анна −4")]
+                wall = 122.5
+                self.wait_for(lambda: window.last_game_state.get("finish_off_acted") is True)
+                self.wait_for(lambda: window._finish_off_vote is None)
+                self.assertTrue(window.last_game_state["can_vote"])
+                self.assertTrue(finish.targets_block.isHidden())
+                self.assertTrue(finish.start_button.isHidden())
+                self.assertFalse(finish.start_button.isEnabled())
+                self.assertIn("Already acted", finish.phase_label.text())
+                finish.start_button.click()
+                client.session.post.assert_not_called()
+
+                rows, wall = [*rows, CLOSE, system("01:07", "Ход босса.")], 187.5
+                self.wait_for(lambda: finish.phase_label.text() == "Boss turn · 1 min" and not finish.targets_block.isHidden())
+                finish.targets_combo.setCurrentIndex(0)
+                self.assertTrue(finish.start_button.isEnabled())
+                client.session.post.assert_not_called()
+            finally:
+                window.close()
+                self.wait_for(lambda: not window.isVisible())
+
+    @patch("core.workers.TurnClosureLog")
     def test_monitor_tracks_day_while_another_mode_is_open_and_cancels_from_the_ui(self, _closure_log):
         with tempfile.TemporaryDirectory() as workspace:
             with patch("ui.main_window.get_user_data_path", side_effect=lambda name: Path(workspace) / name):
@@ -494,6 +676,8 @@ class FinishOffUiTests(unittest.TestCase):
             client = window.client
             client.session = Mock()
             client.log_session = Mock()
+            client.calc_reader = Mock()
+            client.calc_reader.return_value.fetch_display_name_for.return_value = {"ok": True, "nickname": "Борис"}
             current = [], 119.9
 
             def authenticated(url, **kwargs):
@@ -517,19 +701,19 @@ class FinishOffUiTests(unittest.TestCase):
                 window.start_workers()
                 window.finish_off_action.trigger()
                 finish = window.finish_off_page
-                self.wait_for(lambda: finish.day_timing is not None)
+                self.wait_for(lambda: finish.turn_timing is not None)
                 self.assertIn("first game day", finish.phase_label.text())
                 self.assertTrue(finish.targets_block.isHidden())
 
                 window.anti_afk_action.trigger()
                 current = DAY_1[:1], 120.0
-                self.wait_for(lambda: finish.day_timing.phase.name == "day")
-                self.assertTrue(finish.day_timing.estimated)
+                self.wait_for(lambda: finish.turn_timing.phase.name == "day")
+                self.assertTrue(finish.turn_timing.estimated)
                 current = DAY_1, 120.2
-                self.wait_for(lambda: finish.day_timing.observed_live)
+                self.wait_for(lambda: finish.turn_timing.observed_live)
                 window.finish_off_action.trigger()
                 self.assertIs(window.stack.currentWidget(), finish)
-                self.assertFalse(finish.targets_block.isHidden())
+                self.wait_for(lambda: not finish.targets_block.isHidden())
                 self.assertEqual(finish.offset_spin.value(), -2000)
                 for mode in ("prefire", "finishoff", "antiafk", "antifreeze", "findfreeze"):
                     self.assertEqual(window._page_for_app_mode(mode).in_game_label.text(), "In game · Ping 42 ms")
@@ -538,7 +722,7 @@ class FinishOffUiTests(unittest.TestCase):
                 self.wait_for(lambda: bool(finish.schedule_label.text()))
                 self.assertRegex(finish.schedule_label.text(), r"^Click will be performed at \d\d:\d\d:\d\d\.\d{3}$")
                 current = [*DAY_1, CLOSE, NIGHT], 187
-                self.wait_for(lambda: finish.status_label.text() == FinishOffWorker.DAY_ENDED and finish.phase_label.text() == "It is night.")
+                self.wait_for(lambda: finish.status_label.text() == FinishOffWorker.DAY_ENDED and finish.phase_label.text() == "Night · 2 min")
                 self.assertTrue(finish.targets_block.isHidden())
                 self.assertTrue(finish.schedule_label.isHidden())
                 client.session.post.assert_not_called()

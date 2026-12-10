@@ -1,6 +1,9 @@
 from dataclasses import dataclass
 
 
+NIGHT_END_MARKERS = {"night_result", "night_omon", "phase_done"}
+
+
 @dataclass(frozen=True)
 class LogReceipt:
     # Estimated time at which the server took the snapshot. All monotonic
@@ -57,10 +60,26 @@ def _opening(log, phase):
     return None
 
 
+def turn_boundary(log, phase, next_phase):
+    if phase.close_index is not None:
+        return log.events[phase.close_index]
+    if phase.name in {"day", "prepare", "auto_night"}:
+        return None
+    end = next_phase.open_index if next_phase is not None else len(log.events)
+    for event in log.events[phase.open_index + 1:end]:
+        if event.kind in NIGHT_END_MARKERS and event.clock:
+            return event
+    if next_phase is not None and next_phase.observed:
+        event = log.events[end]
+        if event.kind == "phase" and event.clock:
+            return event
+    return None
+
+
 def _boundaries(log):
-    for phase in log.phases:
+    for phase, next_phase in zip(log.phases, (*log.phases[1:], None)):
         if (key := _opening(log, phase)) is not None:
-            close = log.events[phase.close_index] if phase.close_index is not None else None
+            close = turn_boundary(log, phase, next_phase)
             yield key, event_key(close) if close is not None and close.clock else None
 
 

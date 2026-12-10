@@ -5,7 +5,7 @@ SnakePit is a PyQt5 desktop application for Mafia Online helper workflows, inclu
 ### Features
 
 - Prefire mode
-- FinishOff mode for a single vote near the end of the current day
+- FinishOff mode for one action near the end of the current day or night turn
 - AntiAFK mode
 - AntiFreeze mode
 - FindFreeze mode with live boss status, freeze candidates and turn history
@@ -76,9 +76,9 @@ AntiFreeze pauses message sending on the square and resumes in your next party. 
 
 ### FinishOff
 
-Open **Mode → FinishOff** during a game day, choose a target, and press **Start** to schedule a vote. If the tracker misses the opening, it estimates the start from the log and marks the scheduled time as approximate. The offset ranges from −5000 to +5000 ms in 20 ms scroll steps. **Reset offset** or reopening the mode restores −2000 ms for an observed start and −3000 ms for an estimated start.
+Open **Mode → FinishOff** when a game action is available, choose a target, and press **Start**. The app takes the day length from the log, uses 60 seconds for the boss turn and uses 120 seconds for other night turns. Once you act, the controls close until your next available turn. If the tracker misses the opening, it estimates the start from the log and marks the scheduled time as approximate. The offset ranges from −5000 to +5000 ms in 20 ms scroll steps. **Reset offset** or reopening the mode restores −2000 ms for an observed start and −3000 ms for an estimated start.
 
-The game status shows the round-trip time of the presence request through the response headers. FinishOff measures the start between the last poll without the announcement and the first poll with it, using a monotonic clock. It adds the turn length and selected offset, then subtracts half the round-trip time of the fresh vote form to estimate outbound latency. The polling interval and asymmetric network delays limit the precision of the server-side event time. The scheduled time is shown in the local time zone. The log and form must confirm the same open day before the vote is sent.
+The game status shows the round-trip time of the presence request through the response headers. FinishOff measures the start between the last poll without the announcement and the first poll with it, using a monotonic clock. It adds the turn length and selected offset, then subtracts half the round-trip time of the fresh form to estimate outbound latency. The polling interval and asymmetric network delays limit the precision of the server-side event time. The scheduled time is shown in the local time zone. The log and a fresh action form must confirm the same open turn before sending.
 
 ### Calc
 
@@ -109,9 +109,9 @@ These files are created automatically and are intentionally ignored by git.
 
 When running the portable exe, the same `AppData/` folder is created next to `SnakePit.exe`.
 
-`turn_timeouts_live.csv` records timer expiries where both the opening announcement and the closing warning were observed during play. `offset_ms` is the estimated start plus the turn length minus the estimated warning time. A positive offset means the warning arrived ahead of the nominal deadline. Both estimates use the midpoint between adjacent HTTP polls after correcting for half their round-trip time. `offset_min_ms` and `offset_max_ms` show the range allowed by the polling and response times. The recorded precision is one millisecond, with uncertainty determined by the actual poll gap and the network.
+`turn_timeouts_live.csv` records timer expiries where the app observed both the opening and closing during play. Closing time comes from the warning or, for night turns that end directly, from the transition in the log. `offset_ms` is the estimated start plus the turn length minus the estimated closing time. A positive offset means the closing event arrived ahead of the nominal deadline. Both estimates use the midpoint between adjacent HTTP polls after correcting for half their round-trip time. `offset_min_ms` and `offset_max_ms` show the range allowed by the polling and response times. The recorded precision is one millisecond, with uncertainty determined by the actual poll gap and the network.
 
-Early endings, automatic nights, and closures that coincide with a potentially decisive action are skipped. The app writes daytime rows after the closure is confirmed. The full final log validates live night measurements against night actions that were hidden during play.
+The app writes daytime rows after it confirms the timer expired. It writes night rows after the final log reveals actions hidden during play. If the mafia closes the turn early, a doctor or maniac who missed the turn does not produce a timeout row.
 
 ### AntiAFK messages
 

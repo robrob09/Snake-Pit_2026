@@ -1,4 +1,5 @@
 import csv
+from dataclasses import replace
 from itertools import product
 from pathlib import Path
 import tempfile
@@ -6,10 +7,10 @@ import unittest
 from unittest.mock import Mock, patch
 
 from test_log_integration import finish_archive_refresh, game_state
-from test_log_parser import page, system
+from test_log_parser import PLAYERS, page, system
 
-from core.finish_off import DayTracker
-from core.log_parser import LogPageParser
+from core.finish_off import TurnTracker
+from core.log_parser import LogPageParser, LogPlayer
 from core.turn_closures import FILENAME, TurnClosureLog, timeout_candidates, timeout_rows
 from core.turn_timing import LiveTurnTracker, LogReceipt
 from core.workers import CalcWorker, LogMonitorWorker
@@ -67,7 +68,7 @@ class TurnClosureTests(unittest.TestCase):
             state = worker._party_state(game_state(), i)
             worker._record_current(state)
             if i == 1:
-                self.assertAlmostEqual(state["day_timing"].started_at, 100.121)
+                self.assertAlmostEqual(state["turn_timing"].started_at, 100.121)
             if i < 5:
                 self.assertFalse(self.path.exists())
         worker._record_current(state)
@@ -76,6 +77,34 @@ class TurnClosureTests(unittest.TestCase):
         self.assertEqual((row["start_seen_monotonic_ms"], row["warning_seen_monotonic_ms"]), ("100231", "218480"))
         self.assertLess(int(row["offset_min_ms"]), 1759)
         self.assertGreater(int(row["offset_max_ms"]), 1759)
+
+    def test_chat_after_warning_does_not_commit_a_day_before_late_votes_arrive(self):
+        turns = LiveTurnTracker()
+        capture_day(turns)
+        earlier = [system("59:15", f"{name} хочет отправить в тюрьму {target}") for name, target in (
+            ("Борис", "Анна"), ("Вера", "Анна"), ("Анна", "Егор"), ("Глеб", "Егор"),
+        )]
+        after_warning = [*DAY, *earlier, WARNING, "00:59 [Егор] переход"]
+        late_votes = [
+            system("00:59", "Даша хочет отправить в тюрьму Анна"),
+            system("01:00", "Егор хочет отправить в тюрьму Анна"),
+        ]
+        journal = TurnClosureLog(turns)
+        for rows in (after_warning, [*after_warning, *late_votes, NIGHT]):
+            self.assertTrue(journal.record(game_log(rows)))
+            self.assertFalse(self.path.exists())
+
+    def test_late_nondecisive_votes_still_allow_a_timer_row_once_the_day_settles(self):
+        for street, action in (
+            ("Улица Ожидания", "Борис хочет отправить в тюрьму Анна"),
+            ("Сумеречный переулок", "Борис нанёс удар по репутации жителя города Анна −3"),
+        ):
+            for clock in ("00:58", "00:59", "01:01"):
+                with self.subTest(street=street, clock=clock):
+                    pending = [*DAY, WARNING, system(clock, action)]
+                    self.assertFalse(list(timeout_candidates(game_log(pending, street=street))))
+                    confirmed = game_log([*pending, NIGHT], street=street)
+                    self.assertEqual([(entry.turn, entry.warning.clock) for entry in timeout_candidates(confirmed)], [(1, "00:58")])
 
     def test_monitor_records_twilight_when_late_hits_cannot_close_the_day(self):
         client = Mock()
@@ -145,6 +174,30 @@ class TurnClosureTests(unittest.TestCase):
         row, = self.read_rows()
         self.assertEqual((row["phase"], row["elapsed_ms"], row["offset_ms"]), ("night", "118957", "1043"))
 
+    def test_boss_and_commissioner_timeouts_reach_the_existing_csv_without_a_warning(self):
+        client = Mock()
+        before = [system("58:01", "Внимание! Длительность хода в данной партии — 3 минуты."), *DAY, WARNING]
+        boss = [*before, system("01:04", "Ход босса.")]
+        commissioner = [*boss, system("02:03", "Ход комиссара.")]
+        mafia = [*commissioner, system("04:02", "Ход мафии.")]
+        client.fetch_log_state.side_effect = [
+            log_state(game_log(rows), sample)
+            for rows, sample in ((before, 99.8), (boss, 100), (boss, 159.5), (commissioner, 159.7),
+                                 (commissioner, 278.6), (mafia, 278.8))
+        ] + [log_state(game_log(mafia, finished=True), 360)]
+        worker = LogMonitorWorker(client)
+        for now in range(6):
+            worker._record_current(worker._party_state(game_state(), now))
+        self.assertFalse(self.path.exists())
+        worker._record_current(worker._party_state(game_state(""), 6))
+        finish_archive_refresh(worker, 6)
+        rows = self.read_rows()
+        self.assertEqual([(row["phase"], row["timer_s"], row["offset_ms"]) for row in rows],
+                         [("boss", "60", "300"), ("commissioner", "120", "900")])
+        for row in rows:
+            self.assertLess(int(row["offset_min_ms"]), int(row["offset_ms"]))
+            self.assertGreater(int(row["offset_max_ms"]), int(row["offset_ms"]))
+
     def test_public_party_opened_in_calc_does_not_create_a_log(self):
         client = Mock()
         client.fetch_current_parties.return_value = {"ok": True, "parties": ()}
@@ -158,7 +211,7 @@ class TurnClosureTests(unittest.TestCase):
         client.fetch_log_state.assert_called_once_with("202")
         self.assertFalse(self.path.exists())
 
-    def test_no_millisecond_rows_from_archive_or_phase_transition_alone(self):
+    def test_no_millisecond_rows_from_archive_or_a_transition_after_a_poll_gap(self):
         self.assertTrue(TurnClosureLog().record(game_log([*DAY, WARNING, NIGHT], finished=True)))
         self.assertFalse(self.path.exists())
         turns = LiveTurnTracker()
@@ -166,7 +219,7 @@ class TurnClosureTests(unittest.TestCase):
         opening = [*DAY, WARNING, system("01:04", boss)]
         before_close = [*opening]
         closing = [*opening, system("02:02", "Ход мафии.")]
-        for rows, sample in (([*DAY, WARNING], 99.8), (opening, 100), (before_close, 157.9), (closing, 158.1)):
+        for rows, sample in (([*DAY, WARNING], 99.8), (opening, 100), (before_close, 157.1), (closing, 158.1)):
             turns.observe(game_log(rows), receipt(sample), 200)
         TurnClosureLog(turns).record(game_log(closing, finished=True))
         self.assertFalse(self.path.exists())
@@ -181,6 +234,30 @@ class TurnClosureTests(unittest.TestCase):
         final = game_log([*night, system("03:03", "Бандит Борис покушается на Анна."), night_warning], finished=True)
         self.assertEqual(list(timeout_rows(final, turns)), [])
         self.assertEqual(len(list(timeout_rows(game_log([*night, night_warning], finished=True), turns))), 1)
+
+    def test_mafia_timeout_can_include_late_optional_actions_or_one_of_two_mafia_votes(self):
+        night = [*DAY, WARNING, system("01:04", "Ход мафии, врача, маньяка, шерифа, телохранителя.")]
+        warning = system("03:03", CLOSE_WARNING)
+        turns = LiveTurnTracker()
+        for rows, sample in (([*DAY, WARNING], 99.8), (night, 100), (night, 118.75 + 100), ([*night, warning], 118.95 + 100)):
+            turns.observe(game_log(rows), receipt(sample), 200)
+        portraits = tuple(LogPlayer(name, role) for name, role in zip(
+            PLAYERS, ("doctor", "mafia", "mafia", "maniac", "sheriff", "guard"),
+        ))
+        optional = [system("03:03", text) for text in (
+            "Врач Анна лечит Вера.", "Маньяк Глеб нападает на Вера.", "Шериф Даша стреляет в Борис.",
+            "Егор воспользовался правом выйти из партии.",
+        )]
+        first = system("03:03", "Бандит Борис покушается на Анна.")
+        cases = (
+            (optional, True), ([*optional, first], True),
+            ([first, system("03:03", "Бандит Вера покушается на Анна.")], False),
+            ([first, system("03:03", "Бандитка Вера вышла из партии по таймауту.")], False),
+        )
+        for hidden, expected in cases:
+            with self.subTest(hidden=hidden):
+                final = replace(game_log([*night, warning, *hidden], finished=True), picture_players=portraits)
+                self.assertEqual(bool(list(timeout_rows(final, turns))), expected)
 
     def test_retries_writing_after_a_file_error(self):
         turns = LiveTurnTracker()
@@ -207,9 +284,33 @@ class TurnClosureTests(unittest.TestCase):
 
 
 class LiveTimerMatrix(unittest.TestCase):
+    def test_fixed_night_timers_use_live_receipts_across_day_lengths_and_round_trips(self):
+        phases = (
+            ("boss", "Ход босса.", 60, False), ("commissioner", "Ход комиссара.", 120, False),
+            ("yakuza", "Ход ниндзя и самурая.", 120, False), ("lawyer", "Ход адвоката.", 120, False),
+            ("night", "Ход мафии, врача, маньяка.", 120, True),
+        )
+        durations = ("1 минута", "2 минуты", "3 минуты", "4 минуты", "5 минут")
+        for (name, announcement, timer, with_warning), day_length, rtt, gap in product(
+                phases, durations, (0, 28.5, 283), (0.057, 0.215)):
+            with self.subTest(phase=name, day_length=day_length, rtt=rtt, gap=gap):
+                configured = system("58:05", f"Внимание! Длительность хода в данной партии — {day_length}.")
+                before = [configured, *DAY, WARNING]
+                opened = [*before, system("01:04", announcement)]
+                boundary = CLOSE_WARNING if with_warning else "Ход врача."
+                closed = [*opened, system("02:03" if timer == 60 else "03:03", boundary)]
+                turns = LiveTurnTracker()
+                elapsed = timer - 1.075
+                for rows, sample in ((before, 100 - gap), (opened, 100), (opened, 100 + elapsed - gap), (closed, 100 + elapsed)):
+                    turns.observe(game_log(rows), receipt(sample, rtt=rtt, body=0.023), 200)
+                row, = timeout_rows(game_log(closed, finished=True), turns)
+                self.assertEqual((row[2], row[4], row[5], row[6]), (name, timer, round(elapsed * 1000), 1075))
+                self.assertLess(row[7], row[6])
+                self.assertGreater(row[8], row[6])
+
     def test_finish_off_can_recover_a_missed_start_without_creating_a_journal_measurement(self):
         opened = game_log(DAY)
-        timing = DayTracker()
+        timing = TurnTracker()
         wall_at = opened.started_at.timestamp() + 70
         recovered = timing.observe(opened, LogReceipt(100.013, 40, wall_time=wall_at), 200)
         self.assertTrue(recovered.estimated)
@@ -257,7 +358,7 @@ class LiveTimerMatrix(unittest.TestCase):
             (34, 79, 156, 207, 435), (83, 149, 250, 403, 501), (17, 68, 173), (22, 111, 240, 460),
         ):
             with self.subTest(open_gap=open_gap, close_gap=close_gap, open_rtt=open_rtt, warning_rtt=warning_rtt):
-                day = DayTracker()
+                day = TurnTracker()
                 start_at, warning_at = 80000.017, 80118.3372
                 day.observe(waiting, receipt(start_at - open_gap / 1000), 200)
                 timing = day.observe(opened, receipt(start_at, rtt=open_rtt, body=0.024), 200)

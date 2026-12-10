@@ -18,6 +18,7 @@ REQUEST_ERRORS = {
     "transport": "Could not connect to the game server.",
     "backoff": "Retrying after a short pause.",
     "auth": "Sign in again.",
+    "older_log": "The site returned an older version of the log.",
 }
 
 

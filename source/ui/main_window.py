@@ -626,6 +626,7 @@ class MainWindow(QMainWindow):
             QMenuBar {
                 height: 40px;
                 background: #f6f9fd;
+                padding-left: 4px;
             }
             QMenuBar::item {
                 height: 40px;
@@ -814,8 +815,11 @@ class MainWindow(QMainWindow):
             self.session_page.set_presence_state(self.last_game_state)
             self.session_page.set_available_players(self.last_game_state.get("players", []))
         elif mode == "finishoff":
-            self.finish_off_page.reset_selection_to_default()
-            self.finish_off_page.set_presence_state(self.last_game_state)
+            page = self.finish_off_page
+            page.reset_selection_to_default()
+            page.set_presence_state(self.last_game_state)
+            if page.turn_key and page.turn_key == self.client.finish_off_turn:
+                page.lock_turn()
         elif mode == "antiafk":
             self.anti_afk_page.reset_selection_to_default()
             self.anti_afk_page.set_presence_state(self.last_game_state)
@@ -1197,7 +1201,6 @@ class MainWindow(QMainWindow):
         self.anti_freeze_page.set_presence_state(self.last_game_state)
         self.find_freeze_page.set_presence_state(self.last_game_state)
         self.session_page.set_available_players([])
-        self.finish_off_page.set_available_players([])
         self.session_page.set_fast_status("")
         self.anti_afk_page.set_status("")
         self.anti_freeze_page.set_status("")
@@ -1293,11 +1296,12 @@ class MainWindow(QMainWindow):
         if self.finish_off_worker is None:
             page.set_status("FinishOff is unavailable.", is_error=True)
             return
-        day = page.day_timing
-        if day is None or day.phase.name != "day" or day.started_at is None:
-            page.set_status(FinishOffWorker.UNVERIFIED, is_error=True)
+        if not page._can_start():
             return
-        vote = self.finish_off_worker.start_voting(day, payload["target"], payload["offset_ms"])
+        if page.turn_key == self.client.finish_off_turn:
+            page.lock_turn()
+            return
+        vote = self.finish_off_worker.start_voting(page.turn_timing, payload["target"], payload["offset_ms"])
         if vote is not None:
             self._finish_off_vote = vote
             page.set_status("")
@@ -1305,15 +1309,18 @@ class MainWindow(QMainWindow):
             self._sync_emergency_shortcut_enabled()
 
     def on_finish_off_plan_changed(self, vote, click_at):
-        if self._finish_off_vote is vote and self.finish_off_page.day_key == (vote.party_id, vote.day):
+        if self._finish_off_vote is vote and self.finish_off_page.turn_key == vote.turn_key:
             self.finish_off_page.set_schedule(click_at)
 
     def on_finish_off_vote_finished(self, vote, message, is_error):
         if self._finish_off_vote is vote:
             self._finish_off_vote = None
             self.finish_off_page.set_running(False)
-            if self.finish_off_page.day_key == (vote.party_id, vote.day):
-                self.finish_off_page.set_status(message, is_error=is_error)
+            page = self.finish_off_page
+            if page.turn_key == vote.turn_key:
+                if not is_error or message == FinishOffWorker.ALREADY_VOTED or page.turn_key == self.client.finish_off_turn:
+                    page.lock_turn()
+                page.set_status(message, is_error=is_error)
             self._sync_emergency_shortcut_enabled()
 
     def on_anti_afk_start_requested(self, payload):
@@ -1524,7 +1531,6 @@ class MainWindow(QMainWindow):
             self._clear_transient_error()
         if changed_party or players != previous.get("players", []):
             self.session_page.set_available_players(players)
-            self.finish_off_page.set_available_players(players)
         self.last_game_state = state
         if changed_party and self.app_mode == "antifreeze":
             self._show_anti_freeze_runtime_status()
@@ -1542,13 +1548,19 @@ class MainWindow(QMainWindow):
             self.find_freeze_page.set_presence_state(state)
             if self.app_mode == "calc":
                 self.calc_page.set_presence_state(state)
-        if presence_changed or state.get("day_timing") != previous.get("day_timing") or state.get("stale") != previous.get("stale"):
+        if presence_changed or any(
+            state.get(key) != previous.get(key) for key in ("turn_timing", "stale", "finish_off_acted", "finish_off_targets")
+        ):
             self.finish_off_page.set_presence_state(state)
         elif ping_changed:
             set_game_status(self.finish_off_page.in_game_label, state.get("in_game", False), latest_ping)
         vote = self._finish_off_vote
-        if vote is not None and self.finish_off_page.day_key != (vote.party_id, vote.day):
-            self._stop_process_for_mode("finishoff", "")
+        if vote is not None and self.finish_off_page.turn_key != vote.turn_key:
+            message = ""
+            timing = self.finish_off_page.turn_timing
+            if timing and timing.key[:2] == vote.turn_key[:2] and not state.get("finish_off_targets"):
+                message = FinishOffWorker.DAY_ENDED if vote.is_day else FinishOffWorker.TURN_ENDED
+            self._stop_process_for_mode("finishoff", message)
             self._sync_emergency_shortcut_enabled()
         self._sync_freeze_timeline(state)
 

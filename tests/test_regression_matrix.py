@@ -16,7 +16,7 @@ from test_log_integration import game_state
 from test_log_parser import PLAYERS, page, system
 
 from core.calc import calculate_day_lives
-from core.finish_off import DayPhase, DayTiming, LogReceipt, read_day_phase
+from core.finish_off import TurnPhase, TurnTiming, LogReceipt, read_turn_phase
 from core.freeze import build_freeze_timeline
 from core.messages import Message
 from core.parser import GamePageParser, LogPageParser
@@ -74,6 +74,7 @@ class FinishOffValidationMatrix(unittest.TestCase):
                 ("no form", active, blocked_form, FinishOffWorker.VOTE_UNAVAILABLE),
                 ("someone else acted", log(other_acted), blocked_form, FinishOffWorker.VOTE_UNAVAILABLE),
                 ("already acted", log(acted), blocked_form, FinishOffWorker.ALREADY_VOTED),
+                ("already acted with stale form", log(acted), vote_form, FinishOffWorker.ALREADY_VOTED),
                 ("target left", active, dict(vote_form, options=[]), FinishOffWorker.TARGET_UNAVAILABLE),
                 ("closed", log(closing), vote_form, FinishOffWorker.DAY_ENDED),
                 ("new day", log(*next_day), vote_form, FinishOffWorker.DAY_ENDED),
@@ -84,7 +85,7 @@ class FinishOffValidationMatrix(unittest.TestCase):
             )
             for name, snapshot, form, expected in cases:
                 with self.subTest(street=street, minutes=minutes, clock=start, reverse=reverse, outcome=name):
-                    day = DayTiming("101", read_day_phase(active), minutes * 60, 22 - minutes * 60)
+                    day = TurnTiming("101", read_turn_phase(active), minutes * 60, 22 - minutes * 60)
                     client = Mock()
                     client.fetch_vote_state.return_value = form
                     client.fetch_log_state.return_value = {"ok": True, "log": snapshot, "receipt": LogReceipt(20, 34)}
@@ -92,7 +93,7 @@ class FinishOffValidationMatrix(unittest.TestCase):
                     worker = FinishOffWorker(client)
                     messages = []
                     worker.vote_finished.connect(lambda _, message, error: messages.append((message, error)))
-                    worker.update_game_state(dict(game_state(), day_timing=day))
+                    worker.update_game_state(dict(game_state(), turn_timing=day, nickname="аННА"))
                     vote = worker.start_voting(day, "борис", None)
                     with patch("core.workers.time.monotonic", return_value=19.8):
                         prepared = worker._prepare_vote(vote, day, -2000, 0.3)
@@ -134,7 +135,7 @@ class TurnJournalMatrix(unittest.TestCase):
             day_rows = [announcement(minutes), *opens(start, reverse)]
             phases = (("day", None, None, True), *night_stages)
             for phase, opening, action, warned in phases:
-                timer = 60 if phase == "boss" else duration
+                timer = duration if phase == "day" else (60 if phase == "boss" else 120)
                 rows = day_rows if phase == "day" else [announcement(minutes), "Ход 1", system(clock(start), opening)]
                 for case, elapsed in (("timeout", timer - 2), ("early", timer - 3), ("decisive action", timer - 1), ("interrupted", timer)):
                     with self.subTest(street=street, minutes=minutes, start=start, reverse=reverse, phase=phase, case=case):
@@ -158,10 +159,11 @@ class TurnJournalMatrix(unittest.TestCase):
                         if phase != "day":
                             self.assertEqual(list(timeout_candidates(active)), [])
                         final = replace(active, state="stopped" if case == "interrupted" else "finished")
-                        if case == "timeout" and warned:
+                        if case == "timeout":
                             entry, = timeout_candidates(final)
+                            boundary = close if warned else clock(start + elapsed)
                             self.assertEqual((entry.turn, entry.name, entry.occurrence, entry.opening.clock, entry.warning.clock, entry.duration),
-                                             (1, phase, 1, clock(start), close, timer))
+                                             (1, phase, 1, clock(start), boundary, timer))
                         else:
                             self.assertEqual(list(timeout_candidates(final)), [])
 
@@ -204,12 +206,12 @@ class AnalysisMatrix(unittest.TestCase):
                 rows.append(system(clock(start + 28 + elapsed), "Ход мафии."))
                 timeline = build_freeze_timeline(LogPageParser.parse(page(rows, street=street)), public_only=True)
                 self.assertEqual([turn.key for turn in timeline.turns], [("day", 1)])
-                expected = "acted" if elapsed < 57 else "uncertain" if elapsed <= 60 else "incomplete"
+                expected = "acted" if elapsed < 57 else "uncertain" if elapsed <= 60 else "unknown"
                 self.assertEqual(timeline.upcoming.view.status, expected)
                 widget.set_timeline(timeline)
                 self.assertEqual(widget.turn_picker.count(), 2)
-                self.assertEqual(widget.turn_picker.currentIndex(), 0)
-                self.assertIn("See turn 2", widget.turn_notice.text())
+                self.assertEqual(widget.turn_picker.currentIndex(), 1)
+                self.assertEqual(widget.turn_notice.text(), "Turn 2 is upcoming")
                 self.assertNotIn("no longer active", widget.turn_notice.text())
 
     def test_calc_decimal_marks_in_names_and_damage_boundaries_in_272_cases(self):
@@ -269,20 +271,20 @@ class FinishOffCaptionMatrix(unittest.TestCase):
                 with self.subTest(language=language, turn=turn, message=message, transition=transition):
                     window.language.select(language)
                     party = str(index + 1)
-                    old = DayTiming(party, DayPhase(turn, "day"), 120, 10)
-                    window.on_game_state(dict(game_state(party), day_timing=old))
-                    vote = window._finish_off_vote = SimpleNamespace(party_id=party, day=turn)
+                    old = TurnTiming(party, TurnPhase(turn, "day"), 120, 10)
+                    window.on_game_state(dict(game_state(party), turn_timing=old))
+                    vote = window._finish_off_vote = SimpleNamespace(turn_key=old.key, is_day=True)
                     window.on_finish_off_plan_changed(vote, 25)
                     if transition != "late queued result":
                         window.on_finish_off_vote_finished(vote, message, True)
                         self.assertEqual(page.status_label.text(), window.language.text(message))
                     if transition == "same night then new day":
-                        night = replace(old, phase=DayPhase(turn, "night"), started_at=None)
-                        window.on_game_state(dict(game_state(party), day_timing=night))
-                        self.assertEqual(page.status_label.text(), window.language.text(message))
+                        night = replace(old, phase=TurnPhase(turn, "night"), started_at=None)
+                        window.on_game_state(dict(game_state(party), turn_timing=night))
+                        self.assertEqual(page.status_label.text(), "")
                     next_party = "998" if transition == "new party" else party
-                    following = replace(old, party_id=next_party, phase=DayPhase(turn + 1, "day"))
-                    window.on_game_state(dict(game_state(next_party), day_timing=following))
+                    following = replace(old, party_id=next_party, phase=TurnPhase(turn + 1, "day"))
+                    window.on_game_state(dict(game_state(next_party), turn_timing=following))
                     window.on_finish_off_plan_changed(vote, 25)
                     window.on_finish_off_vote_finished(vote, message, True)
                     self.assertEqual(page.status_label.text(), "")

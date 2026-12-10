@@ -1,7 +1,8 @@
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, field
 
 from .log_parser import LogSnapshot
-from .turn_timing import LiveTurnTracker, LogReceipt, event_key
+from .turn_timing import NIGHT_END_MARKERS, LiveTurnTracker, LogReceipt, event_key
 
 
 LIVE_OFFSET_MS = -2000
@@ -10,23 +11,44 @@ MIN_OFFSET_MS = -5000
 MAX_OFFSET_MS = 5000
 
 _DAY_ENDS = {"close", "no_jail", "day_omon", "auto_omon", "automatic_jail", "acquittal"}
+_NIGHT_ENDS = NIGHT_END_MARKERS | {"close"}
+_PHASE_MOVES = {
+    "day": {"vote", "day_hit"},
+    "boss": {"freeze", "freeze_failed"},
+    "commissioner": {"check"},
+    "yakuza": {"attack", "night_hit"},
+    "lawyer": {"lawyer"},
+    "night": {"attack", "guard", "heal", "hooligan", "lawyer", "night_hit"},
+}
+_OPEN_PHASES = _PHASE_MOVES.keys()
 
 
 @dataclass(frozen=True)
-class DayPhase:
+class TurnPhase:
     number: int = 0
     name: str = "waiting"
     opening_key: tuple[int, str] | None = None
     server_second: int | None = None
+    occurrence: int = 1
+    open_index: int = field(default=0, compare=False)
+
+    @property
+    def is_open(self):
+        return self.name in _OPEN_PHASES
 
 
 @dataclass(frozen=True)
-class DayTiming:
+class TurnTiming:
     party_id: str
-    phase: DayPhase
+    phase: TurnPhase
     duration_seconds: int
     started_at: float | None = None
     estimated: bool = False
+    actors: frozenset[str] = field(default_factory=frozenset, compare=False)
+
+    @property
+    def key(self):
+        return self.party_id, self.phase.number, self.phase.name, self.phase.occurrence
 
     @property
     def observed_live(self):
@@ -44,23 +66,35 @@ def is_day_end(event):
     return event.kind in _DAY_ENDS or (event.kind == "jail" and event.reason != "reputation")
 
 
-def day_voters(log, number):
-    opening = next((phase for phase in reversed(log.phases) if phase.name == "day"), None)
-    if opening is None or opening.turn != number:
-        return set()
-    return {
-        event.actor.casefold() for event in log.events[opening.open_index:]
-        if event.kind in ("vote", "day_hit") and event.phase == "day" and not event.unresolved
-    }
+def phase_duration(log, name):
+    if name == "day":
+        return log.duration_seconds
+    return 60 if name == "boss" else 120
 
 
-def read_day_phase(log: LogSnapshot) -> DayPhase:
+def turn_actors(log, phase):
+    moves = _PHASE_MOVES.get(phase.name, ())
+    return frozenset(
+        event.actor.casefold() for event in log.events[phase.open_index:]
+        if event.kind in moves and event.actor
+    )
+
+
+def form_matches_turn(timing, phase, request_at):
+    return (
+        timing.phase.is_open and (not phase or phase == timing.phase.name)
+        and (request_at is None or timing.started_at is None or request_at >= timing.started_at)
+    )
+
+
+def read_turn_phase(log: LogSnapshot) -> TurnPhase:
     number = 0
     phase = "before_day"
     announcement = heading = None
     if not log.complete and not log.is_over:
-        return DayPhase()
+        return TurnPhase()
 
+    occurrences = Counter()
     for event in log.events:
         kind = event.kind
         if kind == "turn":
@@ -76,18 +110,28 @@ def read_day_phase(log: LogSnapshot) -> DayPhase:
                 announcement = heading = None
             if announcement is None and event.clock:
                 announcement = event
-        elif kind in ("phase", "auto_night"):
-            phase = "before_day" if event.reason == "prepare" else "night"
+        elif kind == "phase":
+            if announcement and announcement.clock and event_key(announcement) == event_key(event):
+                continue
+            phase = "before_day" if event.reason == "prepare" else event.reason
+            occurrences[number, phase] += 1
+            announcement = event
+        elif kind == "auto_night":
+            phase = "auto_night"
         elif phase == "day" and is_day_end(event):
             phase = "closed"
+        elif phase in _OPEN_PHASES and phase != "day" and kind in _NIGHT_ENDS:
+            phase = "night_closed"
 
     if log.is_over:
-        return DayPhase(number, "over")
-    if phase != "day":
-        return DayPhase(number, phase)
-    if announcement is not None:
-        return DayPhase(number, phase, event_key(announcement), announcement.at)
-    return DayPhase(number, phase, server_second=heading.at if heading is not None else None)
+        return TurnPhase(number, "over")
+    if phase not in _OPEN_PHASES:
+        return TurnPhase(number, phase)
+    opening = announcement if announcement is not None else heading
+    if opening is None:
+        return TurnPhase(number, phase)
+    key = event_key(opening) if announcement is not None and opening.clock else None
+    return TurnPhase(number, phase, key, opening.at, occurrences[number, phase] or 1, opening.index)
 
 
 def _estimate_start(log, phase, receipt):
@@ -107,13 +151,14 @@ def _estimate_start(log, phase, receipt):
     return receipt.sampled_at - max(0, age) if age >= -1 else None
 
 
-class DayTracker:
-    """Track the current day across all modes using successful log reads."""
+class TurnTracker:
+    """Track the open turn across all modes using successful log reads."""
 
     def __init__(self):
         self.turns = LiveTurnTracker()
         self._log = None
         self._phase = None
+        self._actors = frozenset()
         self._timing = None
 
     def mark_gap(self):
@@ -125,12 +170,14 @@ class DayTracker:
             previous = None
         accepted = self.turns.observe(log, receipt, interval_ms)
         if not accepted and (receipt.cached or not log.is_over):
-            return previous or DayTiming(log.game_id, DayPhase(), log.duration_seconds)
+            return previous or TurnTiming(log.game_id, TurnPhase(), log.duration_seconds)
         if self._log is not log:
-            self._phase = read_day_phase(log)
+            self._phase = read_turn_phase(log)
+            self._actors = turn_actors(log, self._phase) if self._phase.is_open else frozenset()
             self._log = log
         phase = self._phase
-        timing = DayTiming(log.game_id, phase, log.duration_seconds)
+        duration = phase_duration(log, phase.name)
+        timing = TurnTiming(log.game_id, phase, duration)
         if previous and previous.phase.name == "over":
             return previous
         if phase.name == "over":
@@ -138,22 +185,24 @@ class DayTracker:
             return timing
         if previous and phase.number < previous.phase.number:
             self.mark_gap()
-            return DayTiming(log.game_id, DayPhase(), log.duration_seconds)
+            return TurnTiming(log.game_id, TurnPhase(), log.duration_seconds)
         same_day = previous is not None and previous.phase.number == phase.number
-        if same_day and phase.name == "day" and previous.phase.name in ("night", "closed"):
+        if same_day and phase.name == "day" and previous.phase.name not in ("day", "waiting", "before_day"):
             # An earlier snapshot cannot reopen a day whose closure we observed.
             return previous
-        if phase.name != "day":
+        if not phase.is_open:
             self._timing = timing
             return timing
 
+        same_turn = previous is not None and previous.key == timing.key
+        actors = self._actors | previous.actors if same_turn else self._actors
         measured = self.turns.opening(log.game_id, phase.opening_key)
         if measured is not None:
-            self._timing = DayTiming(log.game_id, phase, log.duration_seconds, measured.at)
-        elif same_day and previous.estimated and previous.phase.server_second == phase.server_second:
+            self._timing = TurnTiming(log.game_id, phase, duration, measured.at, actors=actors)
+        elif same_turn and previous.estimated and previous.phase.server_second == phase.server_second:
             # Later polls may have a different HTTP Date or round-trip time.
-            self._timing = DayTiming(log.game_id, phase, log.duration_seconds, previous.started_at, estimated=True)
+            self._timing = TurnTiming(log.game_id, phase, duration, previous.started_at, estimated=True, actors=actors)
         else:
             estimate = _estimate_start(log, phase, receipt)
-            self._timing = DayTiming(log.game_id, phase, log.duration_seconds, estimate, estimated=estimate is not None)
+            self._timing = TurnTiming(log.game_id, phase, duration, estimate, estimated=estimate is not None, actors=actors)
         return self._timing

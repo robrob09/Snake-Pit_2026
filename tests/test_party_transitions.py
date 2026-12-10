@@ -92,10 +92,10 @@ class ArchivedTransitionTests(unittest.TestCase):
             state["receipt"] = LogReceipt(sampled_at, 20)
         return state
 
-    def poll(self, game_id, now, snapshot=None):
+    def poll(self, game_id, now, snapshot=None, **presence):
         if snapshot is not None:
             self.logs[game_id] = snapshot
-        self.worker._publish(self.worker._party_state(game_state(game_id), now))
+        self.worker._publish(self.worker._party_state(dict(game_state(game_id), **presence), now))
         self.app.processEvents()
 
     def pick_turn(self, row):
@@ -269,19 +269,19 @@ class ArchivedTransitionTests(unittest.TestCase):
 
         self.client.fetch_log_state.side_effect = replay
         self.poll(a.game_id, 0, before)
-        self.poll(a.game_id, 0.3, preview)
+        self.poll(a.game_id, 0.3, preview, can_vote=True, options=[{"name": preview.players[0], "value": "1"}])
         self.assertTrue(page.phase_label.text().startswith("Day 2"))
         page.targets_combo.setCurrentIndex(0)
         self.assertTrue(page.start_button.isEnabled())
         page.targets_combo.showPopup()
 
         self.poll(b.game_id, 1)
-        self.assertIsNone(page.day_timing)
+        self.assertIsNone(page.turn_timing)
         self.assertEqual(page.targets_combo.currentIndex(), -1)
         self.assertFalse(page.targets_combo.view().isVisible())
         self.assertFalse(page.start_button.isEnabled())
         self.poll(b.game_id, 2, self.prefix(b, 4))
-        self.assertEqual(page.day_timing.party_id, b.game_id)
+        self.assertEqual(page.turn_timing.party_id, b.game_id)
         self.assertTrue(page.phase_label.text().startswith("Day 4"))
         self.assertEqual(page.targets_combo.currentIndex(), -1)
         self.poll("", 3)

@@ -12,13 +12,14 @@ HELP_CONTENT = {
             "To change targets, stop voting with Stop or the emergency key."
         ),
         "finishoff": (
-            "During the day, choose a target and press Start. The app schedules one vote "
-            "near the end of the day and shows the time on your computer’s clock. If the tracker missed the opening, "
+            "When you can act, choose a target and press Start. The app schedules one action "
+            "near the end of the current turn and shows the time on your computer’s clock. The boss turn lasts one minute. "
+            "Other night turns last two minutes. If the tracker missed the opening, "
             "it estimates the start from the log and marks the send time as approximate.\n\n"
-            "Set a negative offset to vote earlier or a positive one to vote later. "
+            "Set a negative offset to act earlier or a positive one to act later. "
             "Scroll in 20 ms steps. Reset offset restores −2000 ms for an observed start and −3000 ms for "
             "an estimated start. A manual offset lasts until you leave this mode.\n\n"
-            "The app cancels the vote if it can’t confirm that voting is still open. "
+            "The app cancels the action if the turn closes. Once you act, the controls reopen on your next available turn. "
             "You can also cancel with Stop or the emergency key."
         ),
         "antiafk": (
@@ -34,9 +35,10 @@ HELP_CONTENT = {
             "Reset clears the message."
         ),
         "findfreeze": (
-            "Choose a turn to see who the boss may have frozen. The upcoming turn appears as soon as the boss phase ends. "
-            "Auto-follow opens it when it starts. Choosing a different turn pauses Auto-follow until you reopen FindFreeze.\n\n"
-            "Players disappear from the list as their activity rules them out. Green marks a single confirmed freeze. "
+            "Choose a turn to see its freeze summary. Auto-follow waits for the boss turn to end and opens the new summary as soon "
+            "as it is available. Choosing a different turn pauses Auto-follow until you reopen FindFreeze.\n\n"
+            "The candidate list updates through the commissioner turn. A player who may have died while frozen is marked in the summary. "
+            "The turn in which the boss is jailed preserves its last candidates. Green marks a single confirmed active freeze. "
             "Hover over the summary to scroll through long text. The copy button copies the full summary."
         ),
         "calc": (
@@ -59,15 +61,16 @@ HELP_CONTENT = {
             "Чтобы сменить цели, нажмите «Стоп» или клавишу остановки."
         ),
         "finishoff": (
-            "Днём выберите цель и нажмите «Старт». Приложение запланирует один голос ближе к концу дня "
-            "и покажет время по часам компьютера. Если трекер пропустил начало дня, он оценит его по логу "
+            "Когда ход доступен, выберите цель и нажмите «Старт». Приложение запланирует одно действие ближе к концу "
+            "текущего хода и покажет время по часам компьютера. Ход босса длится минуту, остальные ночные ходы — две минуты. "
+            "Если трекер пропустил начало хода, он оценит его по логу "
             "и пометит время отправки как приблизительное.\n\n"
-            "Отрицательное смещение сдвигает голос раньше, положительное — позже. "
-            "Прокрутка меняет смещение на 20 мс за шаг. Кнопка «Вернуть» установит −2000 мс при замере начала дня "
+            "Отрицательное смещение сдвигает ход раньше, положительное — позже. "
+            "Прокрутка меняет смещение на 20 мс за шаг. Кнопка «Вернуть» установит −2000 мс при замере начала хода "
             "и −3000 мс при расчёте по логу. "
             "Ручное смещение действует до выхода из режима.\n\n"
-            "Если приложение не сможет проверить, что голосование ещё открыто, оно отменит голос. "
-            "Отменить голос также можно кнопкой «Стоп» или клавишей остановки."
+            "При досрочном закрытии хода запланированная отправка отменяется. После отправки кнопки появятся на следующем доступном ходу. "
+            "Отменить отправку также можно кнопкой «Стоп» или клавишей остановки."
         ),
         "antiafk": (
             "Отметьте нужные сообщения, задайте интервал и нажмите «Старт». "
@@ -81,9 +84,10 @@ HELP_CONTENT = {
             "Кнопка «Стоп» и клавиша остановки сохраняют введённый текст. «Сбросить» очищает поле."
         ),
         "findfreeze": (
-            "Выберите ход, чтобы посмотреть, кого мог заморозить босс. Предстоящий ход появится в списке сразу после хода босса. "
-            "Автопереход откроет его с началом хода. Ручной выбор отключает автопереход до повторного открытия режима.\n\n"
-            "После реплики или действия игрок исчезает из списка кандидатов. Зелёным отмечается единственный подтверждённый мороз. "
+            "Выберите ход, чтобы посмотреть его сводку. Автопереход открывает новую сводку сразу по окончании хода босса. "
+            "Ручной выбор отключает автопереход до повторного открытия режима.\n\n"
+            "Список кандидатов обновляется и на ходе комиссара. В сводке отмечаются игроки, которые могли погибнуть в морозе. "
+            "В ходе, на котором посадили босса, остаётся его последний список кандидатов. Зелёным отмечается единственный подтверждённый действующий мороз. "
             "Наведите курсор на сводку, чтобы прокрутить длинный текст. Кнопка копирования сохраняет всю строку."
         ),
         "calc": (

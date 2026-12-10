@@ -48,6 +48,7 @@ class MafiaClient:
         self._presence_party_id = None
         self._vote_revision = 0
         self._vote_sample = None
+        self.finish_off_turn = None
 
     def _new_session(self):
         session = requests.Session()
@@ -378,12 +379,14 @@ class MafiaClient:
             "role": vote_state.get("role", ""),
             "options": vote_state.get("options", []),
             "can_vote": vote_state.get("can_vote", False),
+            "vote_phase": vote_state.get("vote_phase", ""),
+            "vote_request_at": vote_state.get("request_at"),
             "ping_ms": presence_state["ping_ms"],
             "vote_ping_ms": vote_state.get("ping_ms"),
             "session_lost": False,
         }
 
-    def send_vote(self, game_id, vote_value, can_send=None, *, form_revision=None, deadline=None):
+    def send_vote(self, game_id, vote_value, can_send=None, *, form_revision=None, deadline=None, finish_off_turn=None):
         if deadline is None:
             self.lock.acquire()
         elif not self.lock.acquire(timeout=max(0, deadline - time.monotonic())):
@@ -393,6 +396,8 @@ class MafiaClient:
                 return self._error("vote cancelled")
             if self._presence_party_id != game_id:
                 return self._error("party changed before vote")
+            if finish_off_turn is not None and self.finish_off_turn == finish_off_turn:
+                return self._error("finish-off turn already used")
             if form_revision is not None and form_revision != self._vote_revision:
                 return self._error("vote form changed")
             self._vote_revision += 1
@@ -401,9 +406,12 @@ class MafiaClient:
                 data={"id_game": game_id, "vote": vote_value},
                 headers={"Referer": self.vote_url, "Origin": self.site_url},
             )
+            result = error or self._action_result(reply)
+            if finish_off_turn is not None and (result["ok"] or result.get("uncertain")):
+                self.finish_off_turn = finish_off_turn
+            return result
         finally:
             self.lock.release()
-        return error or self._action_result(reply)
 
     def send_chat_message(self, text, expected_party=None, can_send=None):
         message = str(text or "")[:255]
@@ -434,6 +442,30 @@ class MafiaClient:
             return self._error(f"response_error: {response_error}")
 
         return {"ok": True, "session_lost": False}
+
+    @staticmethod
+    def _older_active_log(log, previous):
+        if log.is_over or not (previous.complete and log.complete):
+            return False
+        if log.events[-1].turn < previous.events[-1].turn:
+            return True
+        if len(log.events) < len(previous.events) and log.events == previous.events[:len(log.events)]:
+            return True
+        # Delayed rows can make an older snapshot longer than a newer one.
+        latest = max((event.at for event in log.events if event.clock), default=-1)
+        previous_latest = max((event.at for event in previous.events if event.clock), default=-1)
+        if latest != previous_latest:
+            return latest < previous_latest
+
+        def latest_activity(snapshot):
+            return {
+                (event.actor, event.turn, event.phase) for event in snapshot.events
+                if event.at == latest and event.kind in {"chat", "whisper", "vote", "day_hit"}
+            }
+
+        # A replica with the same clock can still lack activity already seen
+        # in this phase. Keep the seen activity until the clock advances.
+        return not latest_activity(previous).issubset(latest_activity(log))
 
     def fetch_log_state(self, game_id):
         game_id = str(game_id)
@@ -469,6 +501,8 @@ class MafiaClient:
                         return self._error("log no longer contains the full transcript")
                     if previous.is_over and not log.is_over:
                         return self._error("log reverted to an active party")
+                    if self._older_active_log(log, previous):
+                        return self._error("server returned an older log", error_kind="older_log")
                 timeline = build_freeze_timeline(log)
             if cached is None or cached[3] < sequence:
                 self._log_cache[game_id] = digest, log, timeline, sequence, receipt
