@@ -95,6 +95,28 @@ class TurnTrackerTests(unittest.TestCase):
         self.assertTrue(second.observed_live)
         self.assertAlmostEqual(second.started_at, 10.030)
 
+    def test_live_label_supplies_an_estimate_until_a_delayed_announcement(self):
+        self.observe([], 119.9, 10)
+        rows = ['<span class="label label-success">Ход №&nbsp;1.</span>']
+        provisional = self.observe(rows, 120, 10.1)
+        self.assertTrue(provisional.estimated)
+        self.assertAlmostEqual(provisional.started_at, 10.030)
+        self.assertAlmostEqual(provisional.click_at(provisional.default_offset_ms, 40), 127.010)
+        confirmed = self.observe([*rows, DAY_1[1]], 120.2, 10.3)
+        self.assertTrue(confirmed.observed_live)
+        self.assertAlmostEqual(confirmed.started_at, 10.180)
+        self.assertEqual(self.tracker.day_label_opening.announcement, "absent_at_label")
+
+    def test_label_records_an_announcement_that_arrived_in_an_earlier_poll(self):
+        self.observe([], 119.9, 10)
+        with_announcement = self.observe(DAY_1[1:], 120, 10.1)
+        label = '<span class="label label-success">Ход №&nbsp;1.</span>'
+        with_label = self.observe([DAY_1[1], label], 120.2, 10.3)
+        self.assertEqual(with_label, with_announcement)
+        opening = self.tracker.day_label_opening
+        self.assertEqual(opening.announcement, "before_label")
+        self.assertAlmostEqual(opening.appearance.at, 10.180)
+
     def test_joining_midday_estimates_start_across_hour_rollover(self):
         duration = system("58:01", "Внимание! Длительность хода в данной партии — 3 минуты.")
         day = self.observe([duration, *DAY_1], 221, 15)
@@ -311,10 +333,10 @@ class FinishOffWorkerTests(unittest.TestCase):
         self.client = MafiaClient()
         self.addCleanup(self.client.close)
         self.client.session = Mock()
+        self.client.presence_session = Mock()
         self.client.log_session = Mock()
-        self.client.session.get.return_value = response(200, '{"n":101,"u":[]}')
+        self.client.presence_session.get.return_value = response(200, '{"n":101,"u":[]}')
         self.client.fetch_presence_state()
-        self.client.session.get.reset_mock()
         self.client.session.get.return_value = response(200, VOTE_FORM)
         self.client.log_session.get.return_value = response(200, page(DAY_1))
         self.client.session.post.return_value = response(200, "")
@@ -616,6 +638,7 @@ class FinishOffUiTests(unittest.TestCase):
                 window = MainWindow()
             client = window.client
             client.session, client.log_session = Mock(), Mock()
+            client.presence_session, client.vote_session = Mock(), Mock()
             archive = Mock()
             archive.fetch_display_name_for.return_value = {"ok": True, "nickname": "Борис"}
             client.calc_reader = Mock(return_value=archive)
@@ -632,7 +655,7 @@ class FinishOffUiTests(unittest.TestCase):
                 reply.headers["Date"] = formatdate(WALL_START + wall, usegmt=True)
                 return reply
 
-            client.session.get.side_effect = authenticated
+            client.presence_session.get.side_effect = client.vote_session.get.side_effect = authenticated
             client.log_session.get.side_effect = public_log
             window.show()
             window._set_session_shell(True)
@@ -676,6 +699,7 @@ class FinishOffUiTests(unittest.TestCase):
             client = window.client
             client.session = Mock()
             client.log_session = Mock()
+            client.presence_session, client.vote_session = Mock(), Mock()
             client.calc_reader = Mock()
             client.calc_reader.return_value.fetch_display_name_for.return_value = {"ok": True, "nickname": "Борис"}
             current = [], 119.9
@@ -692,7 +716,7 @@ class FinishOffUiTests(unittest.TestCase):
                 reply.headers["Date"] = formatdate(WALL_START + time_elapsed, usegmt=True)
                 return reply
 
-            client.session.get.side_effect = authenticated
+            client.presence_session.get.side_effect = client.vote_session.get.side_effect = authenticated
             client.log_session.get.side_effect = public_log
             window.show()
             window._set_session_shell(True)

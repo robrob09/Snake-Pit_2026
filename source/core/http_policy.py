@@ -73,6 +73,8 @@ class RequestBackoff:
                 self._site_until = max(self._site_until, now + delay)
             return max(delay, self._site_until - now)
 
-    def success(self, endpoint):
+    def success(self, endpoint, started_at):
         with self._lock:
-            self._failures.pop(endpoint, None)
+            _, until = self._failures.get(endpoint, (0, 0.0))
+            if started_at >= until:
+                self._failures.pop(endpoint, None)

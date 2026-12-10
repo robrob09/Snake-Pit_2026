@@ -1588,7 +1588,12 @@ class MainWindow(QMainWindow):
 
     def _show_freeze_view(self):
         party_id, timeline, stale = self._freeze_view
-        self.find_freeze_page.set_timeline(timeline, party_id=party_id, stale=stale)
+        state = self.last_game_state
+        belongs = bool(party_id and state.get("party_id") == party_id and not state.get("stale"))
+        self.find_freeze_page.set_timeline(
+            timeline, party_id=party_id, stale=stale,
+            own_name=state.get("nickname", "") if belongs else "", own_status=state.get("own_status") if belongs else None,
+        )
 
     def on_log_finalized(self, log, timeline):
         if timeline is not None and log.game_id == timeline.game_id == self._freeze_view[0]:

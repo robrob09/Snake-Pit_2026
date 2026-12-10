@@ -48,6 +48,14 @@ class LogParserTests(unittest.TestCase):
         self.assertEqual((vote.kind, vote.actor, vote.target, vote.turn, vote.at), ("vote", "Анна", "A La Magnifique", 1, 3601))
         self.assertEqual(log.phases[-1].opened_at, 3598)
 
+    def test_day_label_requires_numbered_success_markup_in_the_transcript(self):
+        fake = '<span class="chat_text">[ОМОНОВЕЦ] <span class="label-success">Ход № 99.</span></span>'
+        label = '<span class="label label-success">Ход №&nbsp;1.</span>'
+        missing_class = '<span class="label">Ход № 2.</span>'
+        log = LogPageParser.parse(page([label, system("59:00", "Внимание, день начался!"), fake, missing_class]))
+        self.assertEqual(log.day_label, 1)
+        self.assertIn(("phase", "day"), [(event.kind, event.reason) for event in log.events])
+
     def test_late_row_from_previous_hour_does_not_add_a_second_rollover(self):
         log = LogPageParser.parse(page([
             "Ход № 1.",

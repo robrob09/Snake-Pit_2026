@@ -1,6 +1,6 @@
 from html import escape
 
-from PyQt5.QtCore import QElapsedTimer, QEvent, QSignalBlocker, QSize, QTimer, Qt
+from PyQt5.QtCore import QElapsedTimer, QEvent, QRect, QSignalBlocker, QSize, QTimer, Qt
 from PyQt5.QtGui import QIcon
 from PyQt5.QtWidgets import (
     QApplication,
@@ -56,6 +56,7 @@ STATE_LABELS = {
     "known": "Confirmed freeze",
     "confirmed": "Confirmed freeze",
     "historical": "Previous freeze",
+    "quiet": "No activity",
 }
 
 
@@ -85,7 +86,7 @@ def _turn_row(turns, key):
     return fallback
 
 
-def _summary(view, players, tr):
+def _summary(view, players, tr, *, own_name="", own_status=None):
     assessment = view.assessment
     confirmed = {p.name for p in assessment.confirmed}
     departed = {p.name: p.reason for p in assessment.eliminated if p.confirmed}
@@ -95,28 +96,55 @@ def _summary(view, players, tr):
     if view.departure_snapshot:
         past.update(confirmed)
         confirmed.clear()
+    own = next((name for name in players if name.casefold() == own_name.casefold()), "") if own_name else ""
+    personal_frozen = bool(own and own_status == "frozen" and own not in past and own not in possible_deaths)
+    personally_clear = bool(own and own_status == "alive" and own in (confirmed | pending) and own not in possible_deaths)
+    if personal_frozen:
+        confirmed.add(own)
+        pending.discard(own)
+    elif personally_clear:
+        own_was_candidate = own in pending
+        confirmed.discard(own)
+        pending.discard(own)
+        if own_was_candidate and len(pending) == 1 and not (confirmed or past or possible_deaths or assessment.absence_possible):
+            confirmed.update(pending)
+            pending.clear()
     unique = len(confirmed) == 1 and not (past or pending or assessment.absence_possible)
     cards = {}
     exact, possible, previous = [], [], []
     for name in players:
         if name in confirmed:
-            cards[name] = "confirmed" if unique else "known", ""
-            exact.append(f"[{name}]")
+            if name == own and personal_frozen:
+                note = tr("You · role icon")
+                cards[name] = "confirmed", note, True
+                exact.append(f"[{name}] ({note})")
+            else:
+                cards[name] = "confirmed" if unique else "known", ""
+                exact.append(f"[{name}]")
         elif name in pending:
             note = tr("may have died while frozen") if name in possible_deaths else ""
-            cards[name] = "possible", note
-            possible.append(f"({note}) [{name}]" if note else f"[{name}]")
+            if not note and personal_frozen:
+                note = tr("No activity")
+                cards[name] = "possible", note, True
+                possible.append(f"[{name}] ({note})")
+            else:
+                cards[name] = "possible", note
+                possible.append(f"({note}) [{name}]" if note else f"[{name}]")
         elif name in past:
             note = tr(DEPARTURE_REASONS[departed[name]]) if name in departed else tr("The freeze was lifted")
             cards[name] = "historical", note
             previous.append(f"[{name}] ({note})" if name in departed else f"[{name}]")
+    if personal_frozen:
+        cards = {own: cards.pop(own), **cards}
+    elif personally_clear:
+        cards[own] = "quiet", tr("No activity"), True
 
     parts = []
     if view.status in ("jailed", "dead", "timeout", "left"):
         parts.append(tr(BOSS_LABELS[view.status]) + ".")
         if view.released_on_departure:
             parts.append(tr("The freeze was lifted."))
-    role = ROLE_NAMES.get(assessment.role)
+    role = None if personal_frozen else ROLE_NAMES.get(assessment.role)
     if role and (exact or possible):
         heading = "{role} was frozen" if view.departure_snapshot else "{role} is frozen"
         parts.append(tr(heading, role=tr(role)) + ": " + tr(" or ").join(exact or possible))
@@ -127,7 +155,7 @@ def _summary(view, players, tr):
         if possible:
             heading = tr("Possible freeze" if len(possible) == 1 else "Possible freezes")
             parts.append(heading + ": " + ", ".join(possible))
-            if assessment.absence_possible and not view.departure_snapshot:
+            if assessment.absence_possible and not (view.departure_snapshot or personal_frozen):
                 reason = "Boss may not have acted" if view.status == "uncertain" else "The freeze is not yet confirmed"
                 parts.append(tr(reason) + ".")
     if possible and view.departure_snapshot:
@@ -149,6 +177,8 @@ def _summary(view, players, tr):
             parts.append(tr("The freeze summary will update after the boss turn."))
         else:
             parts.append(tr(BOSS_LABELS[view.status]) + ".")
+    if personally_clear:
+        parts.append(f"[{own}] ({tr('No activity')})")
     summary = ". ".join(part.rstrip(".") for part in parts[:-1])
     if parts:
         summary = f"{summary}. {parts[-1]}" if summary else parts[-1]
@@ -160,29 +190,49 @@ class _PlayerCard(QLabel):
         super().__init__(parent)
         self.language = language
         self.nickname = name
+        self._caption_note = ""
         self.setObjectName("freezePlayer")
         self.setTextFormat(Qt.PlainText)
+        self.setWordWrap(True)
         self.setAlignment(Qt.AlignCenter)
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.setMinimumHeight(self.fontMetrics().height() + 18)
         self.setAccessibleName(name)
         self.hide()
 
-    def set_result(self, state, note):
+    def set_result(self, state, note, show_note=False):
         if self.property("freezeState") != state:
             self.setProperty("freezeState", state)
             self.style().unpolish(self)
             self.style().polish(self)
             self.update()
         label = self.language.text(STATE_LABELS[state])
-        description = f"{label}. {note}" if note else label
+        description = f"{label}. {note}" if note and note != label else label
         if self.accessibleDescription() != description:
             self.setAccessibleDescription(description)
             self.setToolTip(f"<qt>{escape(self.nickname)}<br>{escape(description)}</qt>")
+        caption = note if show_note else ""
+        if caption != self._caption_note:
+            self._caption_note = caption
+            self._set_caption()
+
+    def _set_caption(self):
+        metrics = self.fontMetrics()
+        width = max(1, self.width() - 20)
+        name = metrics.elidedText(self.nickname, Qt.ElideRight, width)
+        height = metrics.height() + 18
+        if self._caption_note:
+            caption = f"({self._caption_note})"
+            height += metrics.boundingRect(QRect(0, 0, width, 0), Qt.TextWordWrap, caption).height()
+            name += "\n" + caption
+        if self.minimumHeight() != height:
+            self.setMinimumHeight(height)
+        if self.text() != name:
+            self.setText(name)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self.setText(self.fontMetrics().elidedText(self.nickname, Qt.ElideRight, max(0, self.width() - 20)))
+        self._set_caption()
 
 
 class _SummaryLine(QPlainTextEdit):
@@ -257,6 +307,7 @@ class FindFreezePage(QWidget):
         self._manual_turn = None
         self._manual_selection_locked = False
         self._stale = False
+        self._own_freeze = "", None
         self._cards = {}
         self._visible_cards = ()
         self._columns = 0
@@ -399,11 +450,15 @@ class FindFreezePage(QWidget):
     def set_presence_state(self, state):
         set_game_status(self.in_game_label, state.get("in_game", False), state.get("ping_ms"))
 
-    def set_timeline(self, timeline, *, party_id=None, stale=False):
+    def set_timeline(self, timeline, *, party_id=None, stale=False, own_name="", own_status=None):
         if party_id is None:
             party_id = timeline.game_id if timeline else ""
         same_game = party_id == self.party_id
+        own_freeze = own_name, own_status
         if same_game and timeline is self.timeline and stale == self._stale:
+            if own_freeze != self._own_freeze:
+                self._own_freeze = own_freeze
+                self._render()
             return
         if not same_game:
             self.turn_picker.hidePopup()
@@ -413,6 +468,7 @@ class FindFreezePage(QWidget):
             self.party_label.set_message(Message("Party №{party}", party=party_id) if party_id else "")
         self.timeline = timeline
         self._stale = stale
+        self._own_freeze = own_freeze
         self._update_turns(same_game)
         players = timeline.players if timeline else ()
         if tuple(self._cards) != players:
@@ -530,8 +586,9 @@ class FindFreezePage(QWidget):
                 view = FreezeView("boss_turn")
             upcoming = self.timeline.upcoming
             status = BOSS_LABELS[night if upcoming and row > latest else view.status]
-            summary, results = _summary(view, self.timeline.players, tr)
             historical = 0 <= row < len(choices) and (row < len(choices) - 1 or night == "boss_turn" and not bold)
+            own_name, own_status = ("", None) if historical or self._stale or self.timeline.is_over else self._own_freeze
+            summary, results = _summary(view, self.timeline.players, tr, own_name=own_name, own_status=own_status)
             if historical:
                 summary = f"{_turn_title(choices[row], tr)}. {summary}"
             if self._stale:

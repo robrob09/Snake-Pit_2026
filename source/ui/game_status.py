@@ -36,7 +36,7 @@ LOCATIONS = {
 }
 
 
-def set_game_status(label, in_game, ping_ms=None, *, separator=" · ", show_missing_ping=True):
+def set_game_status(label, in_game, ping_ms=None, *, show_missing_ping=True):
     color = "#1b5e20" if in_game else "#8a6d00"
     stylesheet = f"color: {color}; font-weight: 600;"
     if label.styleSheet() != stylesheet:
@@ -44,9 +44,9 @@ def set_game_status(label, in_game, ping_ms=None, *, separator=" · ", show_miss
     status = "In game" if in_game else "Not in game"
     message = status
     if ping_ms is not None:
-        message = Message("{status}{separator}Ping {ping} ms", status=Message(status), separator=separator, ping=round(ping_ms))
+        message = Message("{status} · Ping {ping} ms", status=Message(status), ping=round(ping_ms))
     elif in_game and show_missing_ping:
-        message = Message("{status}{separator}Ping —", status=Message(status), separator=separator)
+        message = Message("{status} · Ping —", status=Message(status))
     label.set_message(message)
 
 

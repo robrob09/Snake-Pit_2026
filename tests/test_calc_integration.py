@@ -261,7 +261,7 @@ class CalcUiTests(unittest.TestCase):
         self.assertEqual(picker.currentText(), "№101")
         self.assertEqual(emitted, [])
         self.widget.set_presence_state({"in_game": True, "ping_ms": 28})
-        self.assertEqual(self.widget.in_game_label.text(), "В игре  Пинг 28 мс")
+        self.assertEqual(self.widget.in_game_label.text(), "В игре · Пинг 28 мс")
         self.widget.set_presence_state({"in_game": True})
         self.assertEqual(self.widget.in_game_label.text(), "В игре")
 

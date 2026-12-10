@@ -118,6 +118,7 @@ class LogSnapshot:
     phases: tuple[LogPhase, ...]
     outcome: str
     diagnostics: tuple[tuple[int, str], ...]
+    day_label: int = 0
 
     @property
     def is_over(self):
@@ -215,6 +216,17 @@ def _summary(tree):
 
 def _marked_chat(nodes):
     return any(not node.tag.startswith("-") and _class(node, "chat_text") for node in nodes)
+
+
+def _has_turn_label(nodes, number):
+    for node in nodes:
+        if node.tag.startswith("-") or _class(node, "chat_text") or node.css_first(".chat_text") is not None:
+            continue
+        label = node if _class(node, "label-success") else node.css_first(".label-success")
+        if label is not None and (match := TURN_MARKER.fullmatch(clean(_node_text(label)))):
+            if int(match[1]) == number:
+                return True
+    return False
 
 
 def _names(nodes):
@@ -334,7 +346,9 @@ def _system(text, player_names):
         return {"kind": "duration", "value": int(duration[1]) * 60}
     if lower.startswith("дадим мафии время договориться"):
         return {"kind": "phase", "reason": "prepare"}
-    if lower.startswith(("наступил день", "день начался", "честные продолжают поиск")):
+    if lower.startswith(("наступил день", "день начался", "честные продолжают поиск")) or re.match(
+        r"внимание\s*[,!:—-]\s*день начался\b", lower,
+    ):
         return {"kind": "phase", "reason": "day"}
     if lower.startswith(("итоги ночи", "результаты ночи")):
         return {"kind": "night_result"}
@@ -498,13 +512,17 @@ class LogPageParser:
         outcome = ""
         events = []
         eliminated = set()
+        day_label = 0
         for nodes in _rows(root):
             text = clean("".join(_node_text(node) for node in nodes))
             if not text:
                 continue
             index = len(events)
             if (turn := TURN_MARKER.fullmatch(text)) and not _marked_chat(nodes):
-                events.append(phases.consume(LogEvent(index, "turn", text, latest_at, value=int(turn[1]))))
+                number = int(turn[1])
+                if number > day_label and _has_turn_label(nodes, number):
+                    day_label = number
+                events.append(phases.consume(LogEvent(index, "turn", text, latest_at, value=number)))
                 continue
             at = None
             match = TIMESTAMP.fullmatch(text)
@@ -536,7 +554,10 @@ class LogPageParser:
                 text = speaker[2]
             if turn := TURN_MARKER.fullmatch(text):
                 if not _marked_chat(nodes):
-                    events.append(phases.consume(LogEvent(index, "turn", text, at, clock if match else "", value=int(turn[1]))))
+                    number = int(turn[1])
+                    if number > day_label and _has_turn_label(nodes, number):
+                        day_label = number
+                    events.append(phases.consume(LogEvent(index, "turn", text, at, clock if match else "", value=number)))
                     continue
             if not speaker and chat is not None:
                 diagnostics.append((index, "unstructured_chat_row"))
@@ -626,4 +647,5 @@ class LogPageParser:
             phases=phases.snapshot(),
             outcome=outcome,
             diagnostics=tuple(diagnostics),
+            day_label=day_label,
         )

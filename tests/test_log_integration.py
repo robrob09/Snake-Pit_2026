@@ -42,6 +42,7 @@ class ClientTests(unittest.TestCase):
         self.client = MafiaClient()
         self.addCleanup(self.client.close)
         self.client.session = Mock()
+        self.client.presence_session = Mock()
         self.client.log_session = Mock()
 
     def test_cached_log_replays_inserted_past_events_after_finish(self):
@@ -148,17 +149,17 @@ class ClientTests(unittest.TestCase):
         self.assertEqual([player.name for player in latest["freeze"].possible], ["Анна", "Вера", "Глеб", "Егор"])
 
     def test_presence_checks_auth_and_rejects_bad_shape(self):
-        self.client.session.get.side_effect = [response(503, "down"), response(200, '{"error":"server"}'), response(200, "<input name='login'><input name='pass'>")]
+        self.client.presence_session.get.side_effect = [response(503, "down"), response(200, '{"error":"server"}'), response(200, "<input name='login'><input name='pass'>")]
         with patch("core.http_policy.time.monotonic", return_value=100.0) as clock:
             self.assertFalse(self.client.fetch_presence_state()["session_lost"])
             self.assertEqual(self.client.fetch_presence_state()["error_kind"], "backoff")
-            self.assertEqual(self.client.session.get.call_count, 1)
+            self.assertEqual(self.client.presence_session.get.call_count, 1)
             clock.return_value += 0.5
             self.assertFalse(self.client.fetch_presence_state()["ok"])
             self.assertTrue(self.client.fetch_presence_state()["session_lost"])
 
     def test_action_guard_prevents_cross_party_and_cancelled_post(self):
-        self.client.session.get.return_value = response(200, '{"n":101,"ul":"test","u":[]}')
+        self.client.presence_session.get.return_value = response(200, '{"n":101,"ul":"test","u":[]}')
         self.assertTrue(self.client.fetch_presence_state()["ok"])
         self.assertFalse(self.client.send_vote("201", "7")["ok"])
         self.assertFalse(self.client.send_chat_message("x", "101", lambda: False)["ok"])
@@ -168,7 +169,8 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(self.client.session.post.call_count, 1)
 
     def test_signin_rejects_unavailable_server(self):
-        self.client.session.get.side_effect = [response(200, "login"), response(503, "unavailable")]
+        self.client.session.get.return_value = response(200, "login")
+        self.client.presence_session.get.return_value = response(503, "unavailable")
         self.client.session.post.return_value = response(200, "")
         self.assertFalse(self.client.signin("test", "fake")["ok"])
 

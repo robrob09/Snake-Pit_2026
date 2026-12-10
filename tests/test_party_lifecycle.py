@@ -55,6 +55,7 @@ class PartyLifecycleTests(unittest.TestCase):
         with patch.object(MainWindow, "_ensure_user_json_defaults"), patch.object(MainWindow, "_load_auth"):
             self.window = MainWindow()
         self.window.client.session = Mock()
+        self.window.client.presence_session = Mock()
         self.window.client.session.post.return_value = response(200, "")
         self.window.setAttribute(Qt.WA_DontShowOnScreen)
         self.window.stack.fade_in = lambda: None
@@ -72,7 +73,7 @@ class PartyLifecycleTests(unittest.TestCase):
         self.addCleanup(self.window.hide)
 
     def set_payload(self, n, street):
-        self.client.session.get.return_value = response(200, json.dumps({"n": n, "ul": SQUARE, "ul_or": street}))
+        self.client.presence_session.get.return_value = response(200, json.dumps({"n": n, "ul": SQUARE, "ul_or": street}))
 
     def presence(self, n, street=SQUARE):
         self.set_payload(n, street)
@@ -166,7 +167,7 @@ class PartyLifecycleTests(unittest.TestCase):
                 reply = response(200, json.dumps(payload))
                 if cached:
                     reply.headers["Age"] = "15"
-                self.client.session.get.return_value = reply
+                self.client.presence_session.get.return_value = reply
                 self.assertFalse(self.client.fetch_presence_state()["ok"])
                 self.assertEqual(self.window.last_game_state["party_id"], "")
                 self.sound.assert_not_called()

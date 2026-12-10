@@ -433,7 +433,7 @@ class CalcPage(QWidget):
     def set_presence_state(self, state):
         set_game_status(
             self.in_game_label, state.get("in_game", False), state.get("ping_ms"),
-            separator="  ", show_missing_ping=False,
+            show_missing_ping=False,
         )
 
     def set_status(self, text, is_error=False):

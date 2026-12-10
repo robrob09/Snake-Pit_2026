@@ -349,6 +349,42 @@ class FindFreezePageTests(unittest.TestCase):
         self.assertEqual(widget.copy_line.text(), "Doctor is frozen: [Вера]")
         self.assertEqual(widget._cards["Вера"].property("freezeState"), "confirmed")
 
+    def test_own_role_icon_updates_live_cards_and_keeps_public_candidates(self):
+        widget = self.widget
+        rows = [*DAY_1, BOSS, system("58:45", "Ход мафии."), *DAY_2]
+        rows.extend(f"00:20 [{name}] тут" for name in PLAYERS if name not in {"Вера", "Даша"})
+        timeline = history(rows)
+        self.assertEqual(names(timeline.current.assessment.possible), ("Вера", "Даша"))
+        widget.set_timeline(timeline, own_name="вера", own_status="frozen")
+        self.app.processEvents()
+        self.assertEqual(widget._cards["Вера"].property("freezeState"), "confirmed")
+        self.assertIn("(You · role icon)", widget._cards["Вера"].text())
+        self.assertEqual(widget._cards["Даша"].property("freezeState"), "possible")
+        self.assertIn("(No activity)", widget._cards["Даша"].text())
+
+        widget.set_timeline(timeline, own_name="Вера", own_status="alive")
+        self.app.processEvents()
+        self.assertEqual(widget._visible_cards, ("Даша", "Вера"))
+        self.assertEqual(widget._cards["Даша"].property("freezeState"), "confirmed")
+        self.assertEqual(widget._cards["Вера"].property("freezeState"), "quiet")
+        self.assertIn("(No activity)", widget._cards["Вера"].text())
+        self.assertNotIn("Possible freeze", widget.copy_line.text())
+        self.assertEqual(names(timeline.current.assessment.possible), ("Вера", "Даша"))
+
+        widget.turn_picker.setCurrentIndex(0)
+        self.assertNotIn("(No activity)", widget.copy_line.text())
+        widget.set_timeline(timeline, stale=True, own_name="Вера", own_status="frozen")
+        widget.reset_selection_to_default()
+        self.assertEqual(widget._cards["Вера"].property("freezeState"), "possible")
+
+    def test_last_quiet_candidate_is_not_proven_if_the_boss_might_not_have_frozen_anyone(self):
+        rows = [*DAY_1, BOSS, system("59:39", "Ход мафии."), *DAY_2]
+        rows.extend(f"00:20 [{name}] тут" for name in PLAYERS if name not in {"Вера", "Даша"})
+        self.widget.set_timeline(history(rows), own_name="Вера", own_status="alive")
+        self.assertEqual(self.widget._visible_cards, ("Даша", "Вера"))
+        self.assertEqual(self.widget._cards["Даша"].property("freezeState"), "possible")
+        self.assertEqual(self.widget._cards["Вера"].property("freezeState"), "quiet")
+
     def test_only_candidates_are_visible_when_opening_a_page_updated_in_the_background(self):
         widget = self.widget
         widget.hide()
