@@ -191,6 +191,7 @@ class PartyLifecycleTests(unittest.TestCase):
         self.client.fetch_vote_state = Mock(return_value={"ok": True, "game_id": "", "options": []})
         archive = self.client.calc_reader = Mock()
         archive.return_value.fetch_log_state.return_value = {"ok": False, "error_kind": "backoff"}
+        archive.return_value.fetch_current_parties.return_value = {"ok": True, "parties": ()}
         self.window._switch_app_mode("findfreeze")
         self.window.on_interval_changed(40)
         self.set_payload(101, TWILIGHT)

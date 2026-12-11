@@ -7,10 +7,12 @@ from math import isfinite
 
 from PyQt5.QtCore import QThread, pyqtSignal
 
-from .calc import CATALOGUE_INTERVAL, CalcMonitor
+from .calc import CalcMonitor
 from .messages import Message, request_error
 from .finish_off import TurnTiming, TurnTracker, form_matches_turn, phase_duration, read_turn_phase, turn_actors
 from .freeze import REMOVALS
+from .freeze_monitor import FreezeMonitor, FreezeRequest
+from .parties import CATALOGUE_INTERVAL
 from .refresh import DEFAULT_REFRESH_MS, REFRESH_STEP_MS
 from .turn_closures import TimingCsv, TurnClosureLog
 from .vote_openings import FIELDS as OPENING_FIELDS, FILENAME as OPENING_FILENAME, match_buttons, opening_row
@@ -941,6 +943,7 @@ class CalcWorker(QThread):
         self._lock = threading.Lock()
         self._requests = {}
         self._presence = {}
+        self._recent_own_id = ""
         self._finals = {}
         self._monitors = {}
         self._published = {}
@@ -964,16 +967,17 @@ class CalcWorker(QThread):
                 self._requests[window_id] = request
         self._wake.set()
 
-    def update_game_state(self, state):
+    def update_game_state(self, state, *, recent_own_id=""):
         with self._lock:
             changed_party = state.get("party_id") != self._presence.get("party_id")
             self._presence = state
+            self._recent_own_id = state.get("party_id") or recent_own_id or self._recent_own_id
         if changed_party:
             self._wake.set()
 
-    def remember_final(self, log, _timeline=None):
+    def remember_final(self, log, timeline=None):
         with self._lock:
-            self._finals[log.game_id] = log
+            self._finals[log.game_id] = log, timeline
             if len(self._finals) > 8:
                 del self._finals[next(iter(self._finals))]
         self._wake.set()
@@ -1005,6 +1009,7 @@ class CalcWorker(QThread):
     def _poll(self, now):
         with self._lock:
             requests, presence, finals = self._requests.copy(), self._presence, self._finals.copy()
+            recent_own_id = self._recent_own_id
         self._reads.clear()
         self._poll_at = now
         for window_id in self._monitors.keys() - requests.keys():
@@ -1017,12 +1022,17 @@ class CalcWorker(QThread):
 
             if not still_open():
                 continue
+            monitor_type = FreezeMonitor if isinstance(request, FreezeRequest) else CalcMonitor
             monitor = self._monitors.get(window_id)
-            if monitor is None:
-                monitor = self._monitors[window_id] = CalcMonitor(self)
-            final = finals.get(request[1] or monitor.selected)
-            view = monitor.poll(request, presence, final, now, still_open=still_open)
-            result = request[0], view
+            if not isinstance(monitor, monitor_type):
+                monitor = self._monitors[window_id] = monitor_type(self)
+            if isinstance(request, FreezeRequest):
+                view = monitor.poll(request, presence, recent_own_id, finals, now, still_open=still_open)
+                result = request.generation, view
+            else:
+                final, _ = finals.get(request[1] or monitor.selected, (None, None))
+                view = monitor.poll(request, presence, final, now, still_open=still_open)
+                result = request[0], view
             if view is not None and still_open() and self._published.get(window_id) != result:
                 self._published[window_id] = result
                 self.view_changed.emit(window_id, *result)
@@ -1392,7 +1402,8 @@ class LogMonitorWorker(QThread):
                         next_identity = now + max(15, result.get("retry_after", 0))
                         identity_job = None
                     timing = self._turn_timing
-                    if (identity_job is None and self._party and not self._party_finished and timing is not None
+                    if (identity_job is None and self._party and not self._party_finished
+                            and (timing is not None or state is not None and state.get("own_status"))
                             and self._identity[0] != self._party and (identity_party != self._party or now >= next_identity)):
                         if archive_client is None:
                             archive_client = self.client.calc_reader()

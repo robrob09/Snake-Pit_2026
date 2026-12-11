@@ -72,7 +72,7 @@ Choose a mode on the start screen after signing in. The **Mode** menu switches d
 
 The bell to the left of the language flag plays one sound when your next party starts. It starts muted on each sign-in and applies to all open windows and modes. SnakePit creates `AppData/party-start.mp3` with a quiet default chime. Replace that file with your own MP3 to use it for the next alert.
 
-AntiFreeze pauses message sending on the square and resumes in your next party. FindFreeze looks for the boss in each new party. In automatic mode, Calc switches to your next Twilight party and can keep displaying the previous one while it is still listed.
+AntiFreeze pauses message sending on the square and resumes in your next party. FindFreeze follows your current party or, outside a party, the newest running game with a boss, prioritizing games that list your nickname. Use the party list or enter a party number to open a live or archived log and choose a turn. A manual party or turn selection pauses Auto-follow until you reopen FindFreeze. In automatic mode, Calc switches to your next Twilight party and can keep displaying the previous one while it is still listed.
 
 ### FinishOff
 

@@ -19,6 +19,7 @@ from PyQt5.QtWidgets import (
 
 from core.auth_store import AuthStore
 from core.client import MafiaClient
+from core.freeze_monitor import FreezePartyView, FreezeRequest
 from core.messages import Message, request_error
 from core.paths import ensure_user_json_file, get_resource_path, get_user_data_path
 from core.refresh import DEFAULT_REFRESH_MS
@@ -97,6 +98,7 @@ class MainWindow(QMainWindow):
         self._refresh_interval_value = DEFAULT_REFRESH_MS if owner is None else owner._refresh_interval_value
         self._calc_manual_id = ""
         self._calc_generation = 0
+        self._freeze_generation = 0
         self._freeze_view = "", None, False
         self.fast_worker = None
         self.finish_off_worker = None
@@ -249,6 +251,8 @@ class MainWindow(QMainWindow):
         self.anti_freeze_page.stop_requested.connect(self.on_stop_requested)
         self.anti_freeze_page.emergency_setup_requested.connect(self.on_setup_emergency_key)
         self.calc_page.party_selected.connect(self._select_calc_party)
+        self.find_freeze_page.party_selected.connect(self._select_freeze_party)
+        self.find_freeze_page.follow_changed.connect(self._set_freeze_follow)
 
         self._build_menu_shell()
         self._set_session_shell(False)
@@ -445,7 +449,7 @@ class MainWindow(QMainWindow):
             QPushButton#secondaryButton {
                 background: #f4f7fb;
             }
-            QPushButton#calcOpenLog {
+            QPushButton#partyOpenLog {
                 padding: 2px 8px;
             }
             QPushButton#dangerButton {
@@ -829,9 +833,11 @@ class MainWindow(QMainWindow):
             self.anti_freeze_page.set_presence_state(self.last_game_state)
             self.anti_freeze_page.set_status("")
         elif mode == "findfreeze":
-            self._show_freeze_view()
             self.find_freeze_page.reset_selection_to_default()
+            if self.last_game_state.get("party_id"):
+                self._show_freeze_view(*self._freeze_view)
             self.find_freeze_page.set_status("")
+            self._request_freeze_party()
         elif mode == "calc":
             self.calc_page.set_presence_state(self.last_game_state)
             self._request_calc_party("")
@@ -864,6 +870,45 @@ class MainWindow(QMainWindow):
         ):
             self.calc_page.present(view)
 
+    def _select_freeze_party(self, game_id):
+        if self.app_mode == "findfreeze":
+            page = self.find_freeze_page
+            if game_id == self._freeze_view[0]:
+                self._show_freeze_view(*self._freeze_view)
+            elif game_id != page.party_id or page.timeline is None:
+                page.set_timeline(None, party_id=game_id)
+            self._request_freeze_party()
+
+    def _set_freeze_follow(self, checked):
+        if self.app_mode == "findfreeze":
+            if checked and self.last_game_state.get("party_id"):
+                self._show_freeze_view(*self._freeze_view)
+            self._request_freeze_party()
+
+    def _request_freeze_party(self):
+        page = self.find_freeze_page
+        self._freeze_generation += 1
+        follow = page.auto_advance.isChecked()
+        request = FreezeRequest(self._freeze_generation, "" if follow else page.party_id, follow)
+        worker = self._owner.calc_worker
+        if worker is None and self._workers_enabled:
+            worker = self._owner._start_calc_worker()
+        if worker is not None:
+            worker.set_request(self._window_id, request)
+
+    def _on_freeze_state(self, generation, view):
+        if self.app_mode != "findfreeze" or generation != self._freeze_generation or self._closing:
+            return
+        page = self.find_freeze_page
+        page.set_parties(view.parties, catalogue_stale=view.catalogue_stale)
+        if self._freeze_view[1] and view.game_id == self.last_game_state.get("party_id") == self._freeze_view[0]:
+            self._show_freeze_view(*self._freeze_view, status=view.status)
+        elif page.party_id == view.game_id and page.timeline and view.timeline is None and view.stale:
+            self._show_freeze_view(view.game_id, page.timeline, not page.timeline.is_over)
+        elif not (page.party_id == view.game_id and page.timeline and page.timeline.is_over
+                  and (view.timeline is None or not view.timeline.is_over)):
+            self._show_freeze_view(view.game_id, view.timeline, view.stale, status=view.status)
+
     def _stop_process_for_mode(self, mode, status_text):
         if mode == "calc":
             self._calc_manual_id = ""
@@ -891,7 +936,9 @@ class MainWindow(QMainWindow):
             return
 
         if mode == "findfreeze":
-            self.find_freeze_page.turn_picker.hidePopup()
+            self.find_freeze_page.reset()
+            if self._owner.calc_worker is not None:
+                self._owner.calc_worker.set_request(self._window_id, None)
             return
 
         if mode == "antiafk":
@@ -1040,7 +1087,7 @@ class MainWindow(QMainWindow):
 
     def _start_calc_worker(self):
         worker = CalcWorker(self.client, self.client.calc_reader(), self._refresh_interval_value)
-        worker.update_game_state(self.last_game_state)
+        worker.update_game_state(self.last_game_state, recent_own_id=self._freeze_view[0])
         if self._session_final is not None:
             worker.remember_final(*self._session_final)
         self._start_worker("calc_worker", worker, ((worker.view_changed, self._publish_calc_state),))
@@ -1048,7 +1095,11 @@ class MainWindow(QMainWindow):
 
     def _publish_calc_state(self, window_id, generation, view):
         window = self._windows.get(window_id)
-        if window is not None:
+        if window is None:
+            return
+        if isinstance(view, FreezePartyView):
+            window._on_freeze_state(generation, view)
+        else:
             window.on_calc_state(generation, view)
 
     def _publish_game_state(self, state):
@@ -1175,10 +1226,9 @@ class MainWindow(QMainWindow):
         self._calc_manual_id = ""
         self._calc_generation += 1
         self.calc_page.reset()
+        self._freeze_generation += 1
         self._freeze_view = "", None, False
-        self.find_freeze_page.set_timeline(None)
-        self.find_freeze_page.set_status("")
-        self.find_freeze_page.reset_selection_to_default()
+        self.find_freeze_page.reset()
         self.last_game_state = {
             "in_game": False,
             "in_party": False,
@@ -1562,7 +1612,7 @@ class MainWindow(QMainWindow):
                 message = FinishOffWorker.DAY_ENDED if vote.is_day else FinishOffWorker.TURN_ENDED
             self._stop_process_for_mode("finishoff", message)
             self._sync_emergency_shortcut_enabled()
-        self._sync_freeze_timeline(state)
+        self._sync_freeze_timeline(state, changed_party=changed_party)
 
         log = state.get("log")
         if changed_party and was_in_party and not state.get("in_party") and log and log.is_over and log.game_id == previous.get("party_id"):
@@ -1572,7 +1622,7 @@ class MainWindow(QMainWindow):
         elif self.anti_afk_active and was_in_game and (changed_party or not state.get("in_game", False)):
             self._stop_active_process("The game location changed. Messages stopped.", preserve_targets=True)
 
-    def _sync_freeze_timeline(self, state):
+    def _sync_freeze_timeline(self, state, *, changed_party):
         timeline = state.get("freeze_timeline")
         active_id = state.get("party_id") or ""
         known_party, previous, _ = self._freeze_view
@@ -1583,23 +1633,34 @@ class MainWindow(QMainWindow):
             timeline = previous
         stale = bool(timeline and not timeline.is_over and (state.get("stale") or not active_id))
         self._freeze_view = party_id, timeline, stale
-        if self.app_mode == "findfreeze":
-            self._show_freeze_view()
+        if self.app_mode != "findfreeze":
+            return
+        page = self.find_freeze_page
+        follow = page.auto_advance.isChecked()
+        watching_live_party = bool(active_id and (follow or page.party_id == active_id))
+        left_watched_party = changed_party and not active_id and page.party_id == party_id
+        if watching_live_party or left_watched_party:
+            self._show_freeze_view(*self._freeze_view)
+        elif changed_party and page.timeline:
+            page.clear_own_status()
+        if changed_party and follow:
+            self._request_freeze_party()
 
-    def _show_freeze_view(self):
-        party_id, timeline, stale = self._freeze_view
+    def _show_freeze_view(self, party_id, timeline, stale, *, status=""):
         state = self.last_game_state
         belongs = bool(party_id and state.get("party_id") == party_id and not state.get("stale"))
         self.find_freeze_page.set_timeline(
-            timeline, party_id=party_id, stale=stale,
+            timeline, party_id=party_id, stale=stale, status=status,
             own_name=state.get("nickname", "") if belongs else "", own_status=state.get("own_status") if belongs else None,
         )
 
     def on_log_finalized(self, log, timeline):
-        if timeline is not None and log.game_id == timeline.game_id == self._freeze_view[0]:
+        if timeline is None or log.game_id != timeline.game_id:
+            return
+        if log.game_id == self._freeze_view[0]:
             self._freeze_view = log.game_id, timeline, False
-            if self.app_mode == "findfreeze":
-                self._show_freeze_view()
+        if self.app_mode == "findfreeze" and self.find_freeze_page.party_id == log.game_id:
+            self._show_freeze_view(log.game_id, timeline, False)
 
     def on_game_over(self):
         if self.app_mode not in _ACTION_WORKERS or self.app_mode == "antifreeze" and self.anti_freeze_active:

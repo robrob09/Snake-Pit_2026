@@ -68,6 +68,9 @@ class OwnVotingEvidenceTests(unittest.TestCase):
         without_form = GamePageParser.parse(day_form(False, "frozen", include_form=False).decode())
         self.assertEqual(without_form["own_status"], "frozen")
         self.assertFalse(without_form["can_vote"])
+        without_form = GamePageParser.parse(day_form(False, "alive", include_form=False).decode())
+        self.assertEqual(without_form["own_status"], "alive")
+        self.assertFalse(without_form["can_vote"])
 
     def test_delayed_recovery_is_excluded_and_a_later_day_can_be_measured(self):
         label = Appearance(LogReceipt(19.98, 4), LogReceipt(20.02, 4))

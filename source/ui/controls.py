@@ -1,7 +1,8 @@
-from PyQt5.QtCore import QEasingCurve, QEvent, Qt, QVariantAnimation, pyqtSignal
-from PyQt5.QtGui import QPainter
+from PyQt5.QtCore import QEasingCurve, QEvent, QRegularExpression, QSignalBlocker, QTimer, Qt, QVariantAnimation, pyqtSignal
+from PyQt5.QtGui import QPainter, QRegularExpressionValidator
 from PyQt5.QtWidgets import (
-    QApplication, QBoxLayout, QComboBox, QFrame, QScrollArea, QSizePolicy, QStackedWidget, QStyle, QVBoxLayout, QWidget,
+    QApplication, QBoxLayout, QComboBox, QFrame, QHBoxLayout, QLineEdit, QPushButton, QScrollArea, QSizePolicy,
+    QStackedWidget, QStyle, QVBoxLayout, QWidget,
 )
 
 
@@ -97,6 +98,95 @@ class ResponsiveRow(QWidget):
             if direction != self.row.direction():
                 self.row.setDirection(direction)
         return super().event(event)
+
+
+class PartySelector(ResponsiveRow):
+    party_selected = pyqtSignal(str)
+
+    def __init__(self, language, picker_name):
+        super().__init__()
+        self.language = language
+        self._picker_name = picker_name
+        self._parties = ()
+        self._selected = ""
+        self._items = ()
+
+        self.picker = PopupComboBox()
+        self.picker.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.picker.setMinimumContentsLength(8)
+        self.picker.setMaxVisibleItems(10)
+        self.picker.activated[int].connect(self._select_party)
+        self.picker.popup_closed.connect(lambda: QTimer.singleShot(0, self._update_picker))
+        self.row.addWidget(self.picker)
+
+        form = QHBoxLayout()
+        self.field = QLineEdit()
+        self.field.setValidator(QRegularExpressionValidator(QRegularExpression("[0-9]{1,20}"), self.field))
+        self.submit = QPushButton("✓")
+        self.submit.setObjectName("partyOpenLog")
+        self.submit.setFixedWidth(42)
+        self.submit.setEnabled(False)
+        self.field.textChanged.connect(self._update_submit)
+        self.field.returnPressed.connect(self._submit_party)
+        self.submit.clicked.connect(self._submit_party)
+        form.addWidget(self.field)
+        form.addWidget(self.submit)
+        self.row.addLayout(form)
+        self.language.changed.connect(self._retranslate)
+        self._retranslate()
+
+    def _retranslate(self):
+        tr = self.language.text
+        self.picker.setAccessibleName(tr(self._picker_name))
+        party_number = tr("Party number")
+        self.field.setPlaceholderText(party_number)
+        self.field.setAccessibleName(party_number)
+        minimum_width = self.field.fontMetrics().horizontalAdvance(party_number) + 24
+        self.field.setMaximumWidth(max(164, minimum_width))
+        self.field.setMinimumWidth(minimum_width)
+        self.submit.setAccessibleName(tr("Open log"))
+        self.submit.setToolTip(tr("Open log"))
+        self._update_picker()
+
+    def present(self, parties, selected):
+        self._parties, self._selected = parties, selected
+        self._update_picker()
+
+    def reset(self):
+        self.picker.hidePopup()
+        self.field.clear()
+        self.present((), "")
+
+    def _select_party(self, index):
+        if value := self.picker.itemData(index):
+            self.party_selected.emit(value)
+
+    def _entered_id(self):
+        return self.field.text().lstrip("0") if self.field.hasAcceptableInput() else ""
+
+    def _update_submit(self):
+        self.submit.setEnabled(bool(self._entered_id()))
+
+    def _submit_party(self):
+        if game_id := self._entered_id():
+            self.field.clear()
+            self.party_selected.emit(game_id)
+
+    def _update_picker(self):
+        if self.picker.popup_open:
+            return
+        vip = " " + self.language.text("VIP")
+        items = [(f"№{party.game_id}{vip if party.vip else ''}", party.game_id) for party in self._parties]
+        if self._selected and all(value != self._selected for _, value in items):
+            items.append((f"№{self._selected}", self._selected))
+        with QSignalBlocker(self.picker):
+            if items != self._items:
+                self.picker.clear()
+                for text, value in items:
+                    self.picker.addItem(text, value)
+                self._items = items
+            self.picker.setCurrentIndex(self.picker.findData(self._selected))
+            self.picker.setEnabled(bool(items))
 
 
 class _FormBody(QWidget):

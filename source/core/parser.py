@@ -39,7 +39,7 @@ class GamePageParser:
             "in_game": in_game,
             "game_id": game_id,
             "role": role if in_game else "",
-            "own_status": own_status if game_id or own_status != "alive" else None,
+            "own_status": own_status,
             "options": options,
             "can_vote": bool(options),
             "vote_phase": GamePageParser.extract_vote_phase(soup) if in_game else "",

@@ -242,7 +242,7 @@ class AnalysisMatrix(unittest.TestCase):
             with self.subTest(party=party):
                 widget.party_input.setText(f"{party}.0")
                 self.assertFalse(widget.party_submit.isEnabled())
-                widget._submit_party()
+                widget.party_controls._submit_party()
                 self.assertEqual(len(selections), party - 4718800)
                 widget.party_input.setText(str(party))
                 widget.party_submit.click()

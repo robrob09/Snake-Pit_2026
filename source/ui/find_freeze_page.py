@@ -1,6 +1,6 @@
 from html import escape
 
-from PyQt5.QtCore import QElapsedTimer, QEvent, QRect, QSignalBlocker, QSize, QTimer, Qt
+from PyQt5.QtCore import QElapsedTimer, QEvent, QRect, QSignalBlocker, QSize, QTimer, Qt, pyqtSignal
 from PyQt5.QtGui import QIcon
 from PyQt5.QtWidgets import (
     QApplication,
@@ -19,9 +19,8 @@ from PyQt5.QtWidgets import (
 )
 
 from core.freeze import FreezeView
-from core.messages import Message
 
-from .controls import PopupComboBox, ResponsiveRow, scrollable_form
+from .controls import PartySelector, PopupComboBox, ResponsiveRow, scrollable_form
 from .game_status import ROLE_NAMES, set_game_status
 from .language import Language, MessageLabel
 
@@ -299,11 +298,17 @@ class _SummaryLine(QPlainTextEdit):
 
 
 class FindFreezePage(QWidget):
+    party_selected = pyqtSignal(str)
+    follow_changed = pyqtSignal(bool)
+
     def __init__(self, copy_icon, language=None):
         super().__init__()
         self.language = language if language is not None else Language()
         self.party_id = ""
         self.timeline = None
+        self._parties = ()
+        self._catalogue_stale = False
+        self._party_status = ""
         self._manual_turn = None
         self._manual_selection_locked = False
         self._stale = False
@@ -319,16 +324,14 @@ class FindFreezePage(QWidget):
     def _build_ui(self, copy_icon):
         root = scrollable_form(self)
         root.setContentsMargins(18, 18, 18, 18)
-        header = QHBoxLayout()
+        header = self.party_controls = PartySelector(self.language, "Current parties")
+        self.party_picker, self.party_input, self.party_submit = header.picker, header.field, header.submit
+        header.party_selected.connect(self._party_selected)
         self.in_game_label = MessageLabel(self.language)
-        self.party_label = MessageLabel(self.language)
         self.in_game_label.setWordWrap(True)
-        self.party_label.setWordWrap(True)
-        self.party_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        header.addWidget(self.in_game_label)
-        header.addStretch(1)
-        header.addWidget(self.party_label)
-        root.addLayout(header)
+        header.row.addStretch(1)
+        header.row.addWidget(self.in_game_label)
+        root.addWidget(header)
         frame = QFrame()
         frame.setObjectName("sessionBlock")
         root.addWidget(frame)
@@ -429,6 +432,7 @@ class FindFreezePage(QWidget):
     def _retranslate(self):
         tr = self.language.text
         self.in_game_label.setToolTip(tr("Round-trip time to the game server"))
+        self.party_picker.setToolTip(tr("The party list is out of date.") if self._catalogue_stale else "")
         self.turn_picker.setAccessibleName(tr("Turn"))
         self.turn_picker.setPlaceholderText(tr("Turn"))
         self.auto_advance.setText(tr("Auto-follow"))
@@ -450,14 +454,26 @@ class FindFreezePage(QWidget):
     def set_presence_state(self, state):
         set_game_status(self.in_game_label, state.get("in_game", False), state.get("ping_ms"))
 
-    def set_timeline(self, timeline, *, party_id=None, stale=False, own_name="", own_status=None):
+    def set_parties(self, parties, *, catalogue_stale=False):
+        self._parties = parties
+        self._catalogue_stale = catalogue_stale
+        self.party_picker.setToolTip(self.language.text("The party list is out of date.") if catalogue_stale else "")
+        self.party_controls.present(parties, self.party_id)
+
+    def clear_own_status(self):
+        if self._own_freeze != ("", None):
+            self._own_freeze = "", None
+            self._render()
+
+    def set_timeline(self, timeline, *, party_id=None, stale=False, own_name="", own_status=None, status=""):
         if party_id is None:
             party_id = timeline.game_id if timeline else ""
         same_game = party_id == self.party_id
         own_freeze = own_name, own_status
         if same_game and timeline is self.timeline and stale == self._stale:
-            if own_freeze != self._own_freeze:
+            if own_freeze != self._own_freeze or status != self._party_status:
                 self._own_freeze = own_freeze
+                self._party_status = status
                 self._render()
             return
         if not same_game:
@@ -465,10 +481,11 @@ class FindFreezePage(QWidget):
             self.scroll.verticalScrollBar().setValue(0)
             self._manual_turn = None
             self.party_id = party_id
-            self.party_label.set_message(Message("Party №{party}", party=party_id) if party_id else "")
+            self.party_controls.present(self._parties, party_id)
         self.timeline = timeline
         self._stale = stale
         self._own_freeze = own_freeze
+        self._party_status = status
         self._update_turns(same_game)
         players = timeline.players if timeline else ()
         if tuple(self._cards) != players:
@@ -529,16 +546,27 @@ class FindFreezePage(QWidget):
     def _turn_selected(self, row):
         if row < 0:
             return
+        was_following = self.auto_advance.isChecked()
+        self._lock_selection()
+        self._manual_turn = self.turn_picker.itemData(row)
+        if was_following:
+            self.follow_changed.emit(False)
+        self._render()
+
+    def _party_selected(self, party_id):
+        self._lock_selection()
+        self.party_selected.emit(party_id)
+
+    def _lock_selection(self):
         with QSignalBlocker(self.auto_advance):
             self.auto_advance.setChecked(False)
         self._manual_selection_locked = True
-        self._manual_turn = self.turn_picker.itemData(row)
         self.auto_advance.setEnabled(False)
         self._update_auto_follow_tooltip()
-        self._render()
 
     def _update_auto_follow_tooltip(self):
-        hint = "Auto-follow resumes when you reopen FindFreeze" if self._manual_selection_locked else "Open new turns automatically"
+        hint = ("Auto-follow resumes when you reopen FindFreeze" if self._manual_selection_locked
+                else "Follow current parties and turns automatically")
         self.auto_advance.setToolTip(self.language.text(hint))
 
     def _toggle_auto_advance(self, checked):
@@ -548,6 +576,7 @@ class FindFreezePage(QWidget):
             return
         self._manual_turn = None if checked else self.turn_picker.currentData()
         self._follow_latest()
+        self.follow_changed.emit(checked)
 
     def _follow_latest(self):
         if not self.turn_picker.popup_open:
@@ -567,13 +596,20 @@ class FindFreezePage(QWidget):
         self._manual_turn = None
         self._follow_latest()
 
+    def reset(self):
+        self.party_controls.reset()
+        self.set_parties(())
+        self.set_timeline(None)
+        self.set_status("")
+        self.reset_selection_to_default()
+
     def _render(self):
         tr = self.language.text
         self.stale_label.setVisible(self._stale and self.timeline is not None)
         notice = ""
         bold = False
         if self.timeline is None:
-            status = "Waiting for game log" if self.party_id else ""
+            status = self._party_status or ("Waiting for game log" if self.party_id else "")
             summary, results = "", {}
         else:
             row = self.turn_picker.currentIndex()

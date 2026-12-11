@@ -35,8 +35,10 @@ HELP_CONTENT = {
             "Reset clears the message."
         ),
         "findfreeze": (
-            "Choose a turn to see its freeze summary. Auto-follow waits for the boss turn to end and opens the new summary as soon "
-            "as it is available. Choosing a different turn pauses Auto-follow until you reopen FindFreeze.\n\n"
+            "Auto-follow opens your current party first. Outside a party, it looks for your displayed nickname in the latest "
+            "active parties with a boss, then picks the newest eligible party if you are not listed.\n\n"
+            "Choose a party from the list or enter its number and press Enter or ✓. Choose a turn to see its freeze summary. "
+            "Manually choosing a party or turn pauses Auto-follow until you reopen FindFreeze.\n\n"
             "The candidate list updates through the commissioner turn. A player who may have died while frozen is marked in the summary. "
             "The turn in which the boss is jailed preserves its last candidates. Green marks a single confirmed active freeze. "
             "Hover over the summary to scroll through long text. The copy button copies the full summary."
@@ -84,8 +86,11 @@ HELP_CONTENT = {
             "Кнопка «Стоп» и клавиша остановки сохраняют введённый текст. «Сбросить» очищает поле."
         ),
         "findfreeze": (
-            "Выберите ход, чтобы посмотреть его сводку. Автопереход открывает новую сводку сразу по окончании хода босса. "
-            "Ручной выбор отключает автопереход до повторного открытия режима.\n\n"
+            "Автопереход в первую очередь открывает вашу текущую партию. Вне партии он выбирает самую свежую из идущих "
+            "партий с боссом, в составе которых есть ваш игровой ник. Если вас нет в списках, открывается самая свежая "
+            "партия с боссом.\n\n"
+            "Выберите партию из списка или введите её номер и нажмите Enter или ✓. Выберите ход, чтобы посмотреть сводку мороза. "
+            "Ручной выбор партии или хода отключает автопереход до повторного открытия режима.\n\n"
             "Список кандидатов обновляется и на ходе комиссара. В сводке отмечаются игроки, которые могли погибнуть в морозе. "
             "В ходе, на котором посадили босса, остаётся его последний список кандидатов. Зелёным отмечается единственный подтверждённый действующий мороз. "
             "Наведите курсор на сводку, чтобы прокрутить длинный текст. Кнопка копирования сохраняет всю строку."

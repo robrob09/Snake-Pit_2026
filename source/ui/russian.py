@@ -165,6 +165,7 @@ RUSSIAN = {
     "Daytime lives of players": "Дневные жизни игроков",
     "Twilight Alley party": "Партия Сумеречного переулка",
     "Party number": "Номер партии",
+    "Current parties": "Текущие партии",
     "Open log": "Открыть лог",
     "VIP": "ВИП",
     "Jailed": "Посажен",
@@ -202,7 +203,7 @@ RUSSIAN = {
     # Freeze history
     "Turn": "Ход партии",
     "Auto-follow": "Автопереход",
-    "Open new turns automatically": "Открывать новый ход автоматически",
+    "Follow current parties and turns automatically": "Автоматически переключать партии и ходы",
     "Auto-follow resumes when you reopen FindFreeze": "Автопереход снова включится при открытии режима",
     "Last known state": "Последние данные",
     "Freeze summary": "Сводка о морозе",

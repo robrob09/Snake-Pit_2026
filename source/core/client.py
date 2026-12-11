@@ -12,6 +12,7 @@ import requests
 from requests.adapters import HTTPAdapter
 
 from .calc import current_twilight_parties
+from .parties import TWILIGHT, current_parties
 from .freeze import build_freeze_timeline
 from .http_policy import RequestBackoff, retry_after_seconds, transport_error
 from .parser import GamePageParser, LogPageParser
@@ -285,10 +286,20 @@ class MafiaClient:
         if error:
             return error
         try:
-            parties = current_twilight_parties(response.json())
+            payload = response.json()
         except ValueError as exc:
             return self._error(str(exc))
-        return {"ok": True, "parties": parties}
+        try:
+            all_parties = current_parties(payload)
+        except ValueError:
+            # A malformed roster on another street should not take Calc down.
+            try:
+                parties = current_twilight_parties(payload)
+            except ValueError as exc:
+                return self._error(str(exc))
+            return {"ok": True, "parties": parties, "all_parties": None}
+        return {"ok": True, "parties": tuple(p for p in all_parties if p.street_code == TWILIGHT),
+                "all_parties": all_parties}
 
     def fetch_vote_state(self, *, reader=None, party_id=None, max_age_ms=DEFAULT_REFRESH_MS, reuse=False, for_action=False):
         # A FinishOff verification warms the connection that will send the POST.
@@ -450,7 +461,7 @@ class MafiaClient:
             "players": presence_state.get("players", []) if in_party else [],
             "game_id": party_id,
             "role": vote_state.get("role", ""),
-            "own_status": vote_state.get("own_status"),
+            "own_status": vote_state.get("own_status") if party_id else None,
             "options": vote_state.get("options", []),
             "can_vote": vote_state.get("can_vote", False),
             "vote_phase": vote_state.get("vote_phase", ""),
