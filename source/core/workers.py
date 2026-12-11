@@ -10,15 +10,10 @@ from PyQt5.QtCore import QThread, pyqtSignal
 from .calc import CalcMonitor
 from .messages import Message, request_error
 from .finish_off import TurnTiming, TurnTracker, form_matches_turn, phase_duration, read_turn_phase, turn_actors
-from .freeze import REMOVALS
 from .freeze_monitor import FreezeMonitor, FreezeRequest
 from .parties import CATALOGUE_INTERVAL
 from .refresh import DEFAULT_REFRESH_MS, REFRESH_STEP_MS
-from .turn_closures import TimingCsv, TurnClosureLog
-from .vote_openings import FIELDS as OPENING_FIELDS, FILENAME as OPENING_FILENAME, match_buttons, opening_row
-
-
-_POSSIBLE_VOTING_RESTRICTIONS = REMOVALS | {"acquittal"}
+from .turn_closures import TurnClosureLog
 
 
 def _report_chat_failure(result, generation, stop_sending, worker_error):
@@ -1054,6 +1049,7 @@ class CalcWorker(QThread):
 
 
 class LogMonitorWorker(QThread):
+    FORM_REFRESH_SECONDS = 1.0
     SESSION_EXPIRED_TEXT = "Connection lost. Please sign in again."
     CONNECTION_FAILURES = {"connect_timeout", "disconnected", "dns", "proxy", "refused", "tls", "transport"}
 
@@ -1082,10 +1078,6 @@ class LogMonitorWorker(QThread):
         self._turn_tracker = TurnTracker()
         self._turn_timing = None
         self._turn_closures = TurnClosureLog(self._turn_tracker.turns)
-        self._day_openings = TimingCsv(OPENING_FILENAME, OPENING_FIELDS, 2)
-        self._recorded_day = None
-        self._matched_buttons = "", float("-inf")
-        self._opening_context = None
         self._identity = "", ""
         self._log_failures = 0
         self._log_stale = False
@@ -1104,7 +1096,6 @@ class LogMonitorWorker(QThread):
         self._interval_ms = max(REFRESH_STEP_MS, value)
         self._wake.set()
         self._presence_wake.set()
-        self._vote_wake.set()
 
     @staticmethod
     def _backoff(failures):
@@ -1221,47 +1212,14 @@ class LogMonitorWorker(QThread):
             timing = self._turn_timing
             acted = nickname.casefold() in timing.actors or self.client.finish_off_turn == timing.key
             state["finish_off_acted"] = acted
-            if (not acted and not state.get("stale") and state.get("can_vote")
+            if (timing.started_at is not None and not acted and not state.get("stale") and state.get("can_vote")
                     and form_matches_turn(timing, state.get("vote_phase"), state.get("vote_request_at"))):
                 state["finish_off_targets"] = tuple(option["name"] for option in state["options"])
         return state
 
-    def _opening_requires_own_role(self, log, nickname):
-        if log is None or not log.complete:
-            return True
-        name = nickname.casefold()
-        cached = self._opening_context
-        if cached is not None and cached[0] is log and cached[1] == name:
-            return cached[2]
-        require_role = (
-            (log.day_label > 1 and any(role == "boss" for role, _ in log.announced_roles))
-            or any("boss" in phase.roles for phase in log.phases)
-            or any(event.kind in {"freeze", "thaw"} or (
-                event.kind in _POSSIBLE_VOTING_RESTRICTIONS and (not name or event.target.casefold() == name)
-            ) for event in log.events)
-        )
-        self._opening_context = log, name, require_role
-        return require_role
-
     def _record_current(self, state, journal=None):
-        fresh = not state.get("stale")
-        self._turn_closures.record(state.get("log") if fresh else None, journal)
-        rows = ()
-        label = self._turn_tracker.day_label_opening
-        timing = state.get("turn_timing")
-        if fresh and label is not None and timing and timing.key[:2] == (label.party_id, label.number):
-            key = label.party_id, label.number
-            if self._recorded_day != key:
-                party, last_buttons = self._matched_buttons
-                openings = self.client.day_vote_openings(label.party_id)
-                candidates = (item for item in openings if party != label.party_id or item.appearance.at > last_buttons)
-                if openings and (buttons := match_buttons(
-                    label.appearance, candidates, require_role=self._opening_requires_own_role(state.get("log"), state.get("nickname", "")),
-                )):
-                    rows = (opening_row(label, buttons),)
-                    self._recorded_day = key
-                    self._matched_buttons = label.party_id, buttons.at
-        self._day_openings.record(rows, journal)
+        log = state.get("log") if not state.get("stale") else None
+        self._turn_closures.record(log, journal)
 
     def _publish_presence(self, state):
         # Publish membership changes even when a log request is still in flight.
@@ -1324,7 +1282,9 @@ class LogMonitorWorker(QThread):
                 continue
 
             cycle_start = time.monotonic()
-            sample = self.client.fetch_vote_state(reader="monitor", party_id=party, max_age_ms=self._interval_ms, reuse=True)
+            sample = self.client.fetch_vote_state(
+                reader="monitor", party_id=party, max_age_ms=int(self.FORM_REFRESH_SECONDS * 1000), reuse=True,
+            )
             if self._stopped.is_set():
                 break
             if sample.get("session_lost"):
@@ -1350,10 +1310,10 @@ class LogMonitorWorker(QThread):
                     self._publish_presence(self.client.game_state_from_presence(self._raw_presence, self._form))
             if state_error is not None:
                 self._update_presence_error(state_error)
-            period = max(self._interval_ms / 1000, self._backoff(failures) if failures else 0)
+            period = max(self.FORM_REFRESH_SECONDS, self._backoff(failures) if failures else 0)
             base = sample.get("poll_started_at", cycle_start)
             delay = max(0, base + period - time.monotonic(), sample.get("retry_after", 0))
-            _wait_for_poll(self._vote_wake, delay)
+            self._vote_wake.wait(min(delay, threading.TIMEOUT_MAX))
 
     def run(self):
         presence_thread = threading.Thread(target=self._poll_presence, name="game-presence")

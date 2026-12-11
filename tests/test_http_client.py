@@ -1,12 +1,9 @@
 from concurrent.futures import ThreadPoolExecutor
-import csv
 from dataclasses import replace
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-from pathlib import Path
 import socket
-from tempfile import TemporaryDirectory
 import threading
 import time
 import unittest
@@ -24,9 +21,6 @@ from test_calc import game_html, hit, jail, listed
 from core.client import MafiaClient
 from core.http_policy import RequestBackoff, retry_after_seconds, transport_error
 from core.parser import GamePageParser, LogPageParser
-from core.turn_closures import TimingCsv
-from core.turn_timing import Appearance, LogReceipt
-from core.vote_openings import FILENAME as OPENINGS_CSV, VoteOpenings, match_buttons
 from core.workers import FastVoteWorker, FinishOffWorker, LogMonitorWorker
 from ui.main_window import MainWindow
 
@@ -71,37 +65,6 @@ class OwnVotingEvidenceTests(unittest.TestCase):
         without_form = GamePageParser.parse(day_form(False, "alive", include_form=False).decode())
         self.assertEqual(without_form["own_status"], "alive")
         self.assertFalse(without_form["can_vote"])
-
-    def test_delayed_recovery_is_excluded_and_a_later_day_can_be_measured(self):
-        label = Appearance(LogReceipt(19.98, 4), LogReceipt(20.02, 4))
-        next_day = Appearance(LogReceipt(139.98, 4), LogReceipt(140.02, 4))
-        for status in ("frozen", "dead", "jailed"):
-            with self.subTest(status=status):
-                observed = VoteOpenings()
-                def sample(at, own_status, can_vote=False, phase="day"):
-                    observed.observe({"vote_phase": phase, "can_vote": can_vote, "own_status": own_status}, LogReceipt(at, 4), 50)
-
-                sample(19.95, status, phase="night")
-                sample(20.04, status)
-                sample(25.02, "alive")
-                sample(26.95, "alive")
-                sample(27.02, "alive", True)
-                self.assertEqual(len(observed.recent()), 1)
-                self.assertIsNone(match_buttons(label, observed.recent(), require_role=False))
-                late_label = Appearance(LogReceipt(27.45, 4), LogReceipt(27.50, 4))
-                self.assertIsNone(match_buttons(late_label, observed.recent(), require_role=False))
-                sample(139.93, "alive", phase="night")
-                sample(139.97, "alive", phase="night")
-                sample(140.01, "alive", True)
-                self.assertIsNotNone(match_buttons(next_day, observed.recent(), require_role=True))
-
-    def test_when_a_freeze_is_possible_the_role_must_show_liveness_before_the_label(self):
-        label = Appearance(LogReceipt(19.98, 4), LogReceipt(20.02, 4))
-        observed = VoteOpenings()
-        for at, status, enabled in ((19.95, None, False), (20.04, "alive", False), (20.09, "alive", True)):
-            observed.observe({"vote_phase": "day", "can_vote": enabled, "own_status": status}, LogReceipt(at, 4), 100)
-        self.assertIsNone(match_buttons(label, observed.recent(), require_role=True))
-        self.assertIsNotNone(match_buttons(label, observed.recent(), require_role=False))
 
 
 class HttpPolicyTests(unittest.TestCase):
@@ -183,24 +146,21 @@ class SharedPollTests(unittest.TestCase):
             self.client.fetch_vote_state(reader="prefire", party_id="101")
         self.assertEqual(self.client.vote_session.get.call_count, 2)
 
-    def test_cached_form_breaks_the_observation_and_identical_html_is_parsed_once(self):
+    def test_cached_form_is_rejected_and_identical_html_is_parsed_once(self):
         self.client.presence_session.get.return_value = response(200, '{"n":101,"u":[]}')
         self.client.fetch_presence_state()
         closed = response(200, day_form(False).decode())
         opened = response(200, day_form(True).decode())
         cached = response(200, day_form(True).decode())
         cached.headers["Age"] = "0"
-        self.client.vote_session.get.side_effect = [closed, closed, cached, opened, closed, opened]
+        self.client.vote_session.get.side_effect = [closed, closed, cached, opened]
         with patch.object(GamePageParser, "parse", wraps=GamePageParser.parse) as parse:
             self.client.fetch_vote_state()
             self.client.fetch_vote_state()
             self.assertEqual(parse.call_count, 1)
             self.assertFalse(self.client.fetch_vote_state()["ok"])
-            self.client.fetch_vote_state()
-            self.assertEqual(self.client.day_vote_openings("101"), ())
-            self.client.fetch_vote_state()
-            self.client.fetch_vote_state()
-        _, = self.client.day_vote_openings("101")
+            self.assertTrue(self.client.fetch_vote_state()["can_vote"])
+            self.assertEqual(parse.call_count, 2)
 
     def test_vote_form_cache_checks_expiry_after_waiting_for_the_session(self):
         clock = [50.0]
@@ -453,157 +413,38 @@ class LoopbackTests(unittest.TestCase):
         self.assertTrue(self.client.send_vote("101", "7")["session_lost"])
         self.assertEqual([path for path, _, _ in self.posts], ["/auth"])
 
-    def check_opening_order(self, *, buttons_first):
-        workspace = TemporaryDirectory()
-        self.addCleanup(workspace.cleanup)
-        root = Path(workspace.name)
-        location = patch("core.paths.get_portable_root", return_value=root)
-        location.start()
-        self.addCleanup(location.stop)
-        output = root / "AppData" / OPENINGS_CSV
-        label, buttons = threading.Event(), threading.Event()
-        writing, release_writer = threading.Event(), threading.Event()
-        if not buttons_first:
-            append = TimingCsv._append
-
-            def slow_append(journal, rows):
-                if journal.filename == OPENINGS_CSV:
-                    writing.set()
-                    release_writer.wait(2)
-                return append(journal, rows)
-
-            writer = patch.object(TimingCsv, "_append", slow_append)
-            writer.start()
-            self.addCleanup(writer.stop)
-
+    def test_prefire_can_use_an_open_form_while_finish_off_waits_for_the_announcement(self):
         def get(path):
             if path == "/log/101":
-                rows = ['<span class="label label-success">Ход №&nbsp;1.</span>'] if label.is_set() else []
-                if rows and buttons_first:
-                    rows.append(system("59:00", "Внимание, день начался!"))
-                return 200, page(rows).encode(), {}
+                heading = '<span class="label label-success">Ход №&nbsp;1.</span>'
+                return 200, page([heading]).encode(), {}
             if path == "/vote":
-                return 200, day_form(buttons.is_set() and not self.posts), {"Content-Type": "text/html; charset=utf-8"}
-            if path == "/chat":
-                return 200, b'<script>const myName = "Local player";</script>', {}
-            return 200, b'{"n":101,"u":[]}', {}
-
-        self.get_result = get
-        _, states = self.start_log_monitor(55)
-        self.addCleanup(release_writer.set)
-        self.await_sample(lambda: self.requests.count(("GET", "/vote")) >= 3
-                          and self.requests.count(("GET", "/log/101")) >= 3)
-        if buttons_first:
-            prefire = FastVoteWorker(self.client)
-            prefire.set_interval_ms(55)
-            prefire.start_voting("A", ["Анна"], "101")
-            prefire.start()
-
-            def stop_prefire():
-                prefire.stop_thread()
-                self.assertTrue(prefire.wait(3000))
-
-            self.addCleanup(stop_prefire)
-            buttons_at = time.monotonic()
-            buttons.set()
-            self.await_sample(lambda: bool(self.posts))
-            self.assertEqual(self.posts[0][2], {"id_game": ["101"], "vote": ["7"]})
-            self.assertLess(self.posts[0][1] - buttons_at, 0.25)
-            count = self.requests.count(("GET", "/log/101"))
-            self.await_sample(lambda: self.requests.count(("GET", "/log/101")) >= count + 4)
-            label_at = time.monotonic()
-            label.set()
-        else:
-            label_at = time.monotonic()
-            label.set()
-            self.await_sample(lambda: any(state.get("turn_timing") and state["turn_timing"].phase.number == 1 for state in states))
-            count = self.requests.count(("GET", "/vote"))
-            self.await_sample(lambda: self.requests.count(("GET", "/vote")) >= count + 4)
-            self.assertFalse(output.exists())
-            buttons_at = time.monotonic()
-            buttons.set()
-            try:
-                self.assertTrue(writing.wait(1))
-                forms = self.requests.count(("GET", "/vote"))
-                logs = self.requests.count(("GET", "/log/101"))
-                self.await_sample(lambda: self.requests.count(("GET", "/vote")) >= forms + 3
-                                  and self.requests.count(("GET", "/log/101")) >= logs + 3)
-                self.assertFalse(output.exists())
-            finally:
-                release_writer.set()
-
-        self.await_sample(output.exists)
-        count = self.requests.count(("GET", "/vote"))
-        self.await_sample(lambda: self.requests.count(("GET", "/vote")) >= count + 3)
-        with output.open(encoding="utf-8", newline="") as file:
-            row, = csv.DictReader(file)
-        self.assertEqual((row["party_id"], row["turn"]), ("101", "1"))
-        self.assertEqual(row["announcement_at_label"], "same_poll" if buttons_first else "absent_at_label")
-        self.assertEqual(int(row["buttons_minus_label_ms"]) < 0, buttons_first)
-        actual_delta = (buttons_at - label_at) * 1000
-        self.assertLessEqual(int(row["delta_min_ms"]), actual_delta)
-        self.assertGreaterEqual(int(row["delta_max_ms"]), actual_delta)
-        self.assertEqual(len(self.posts), int(buttons_first))
-
-    def test_buttons_open_first_and_prefire_uses_them_before_the_log_label(self):
-        self.check_opening_order(buttons_first=True)
-
-    def test_log_label_opens_first_without_a_day_announcement(self):
-        self.check_opening_order(buttons_first=False)
-
-    def check_opening_after_boss_turn(self, initial_status):
-        workspace = TemporaryDirectory()
-        self.addCleanup(workspace.cleanup)
-        root = Path(workspace.name)
-        location = patch("core.paths.get_portable_root", return_value=root)
-        location.start()
-        self.addCleanup(location.stop)
-        output = root / "AppData" / OPENINGS_CSV
-        first_day = ['<span class="label label-success">Ход №&nbsp;1.</span>', system("58:10", "День начался."),
-                     system("58:35", "Внимание! Сейчас будет следующий ход."),
-                     system("58:40", "Ход босса."), system("58:45", "Ход мафии.")]
-        second_day = [*first_day, '<span class="label label-success">Ход №&nbsp;2.</span>', system("59:00", "День начался.")]
-        rows, status, enabled = first_day, initial_status, False
-
-        def get(path):
-            if path == "/log/101":
-                return 200, page(rows).encode(), {}
-            if path == "/vote":
-                return 200, day_form(enabled, status, include_form=status != "frozen"), {"Content-Type": "text/html; charset=utf-8"}
+                return 200, day_form(not self.posts, "alive"), {"Content-Type": "text/html; charset=utf-8"}
             if path == "/chat":
                 return 200, '<script>const myName = "Анна";</script>'.encode(), {}
             return 200, b'{"n":101,"u":[]}', {}
 
         self.get_result = get
-        monitor, states = self.start_log_monitor(55)
-        self.await_sample(lambda: self.requests.count(("GET", "/vote")) >= 3
-                          and any(state.get("own_status") == status and state.get("nickname") == "Анна" for state in states))
-        rows = second_day
-        self.await_sample(lambda: monitor._turn_tracker.day_label_opening is not None)
-        if initial_status == "frozen":
-            rows = [*second_day, system("59:05", "Босс Борис вышел из партии по таймауту.")]
-            status = "alive"
-            self.await_sample(lambda: states[-1].get("own_status") == "alive" and not states[-1].get("can_vote"))
-        enabled = True
-        self.await_sample(lambda: states[-1].get("can_vote") is True)
-        if initial_status != "alive":
-            logs = self.requests.count(("GET", "/log/101"))
-            self.await_sample(lambda: self.requests.count(("GET", "/log/101")) >= logs + 3)
-            self.assertFalse(output.exists())
-        else:
-            self.await_sample(output.exists)
-            with output.open(encoding="utf-8", newline="") as file:
-                row, = csv.DictReader(file)
-            self.assertEqual((row["party_id"], row["turn"]), ("101", "2"))
+        _, states = self.start_log_monitor(55)
+        self.await_sample(lambda: states and states[-1].get("turn_timing") and states[-1].get("can_vote"))
+        current = states[-1]
+        self.assertEqual(current["own_status"], "alive")
+        self.assertEqual(current["turn_timing"].phase.number, 1)
+        self.assertIsNone(current["turn_timing"].started_at)
+        self.assertFalse(current.get("finish_off_targets"))
 
-    def test_late_thaw_when_boss_times_out_never_enters_opening_csv(self):
-        self.check_opening_after_boss_turn(initial_status="frozen")
+        prefire = FastVoteWorker(self.client)
+        prefire.set_interval_ms(55)
+        prefire.start_voting("A", ["Анна"], "101")
+        prefire.start()
 
-    def test_eligible_player_still_gets_an_opening_row_after_a_boss_turn(self):
-        self.check_opening_after_boss_turn(initial_status="alive")
+        def stop_prefire():
+            prefire.stop_thread()
+            self.assertTrue(prefire.wait(3000))
 
-    def test_missing_personal_status_after_boss_turn_leaves_opening_unverified(self):
-        self.check_opening_after_boss_turn(initial_status=None)
+        self.addCleanup(stop_prefire)
+        self.await_sample(lambda: bool(self.posts))
+        self.assertEqual([body for _, _, body in self.posts], [{"id_game": ["101"], "vote": ["7"]}])
 
     def test_finish_off_sends_at_live_deadline_over_loopback(self):
         opened = threading.Event()
@@ -658,11 +499,13 @@ class LoopbackTests(unittest.TestCase):
     def test_blocked_first_vote_form_leaves_live_opening_and_log_cadence_available(self, _closure_log):
         blocked, release = threading.Event(), threading.Event()
         opening = []
+        form_requests = []
 
         def get(path):
             if path == "/chat":
                 return 200, b'<script>const myName = "Local player";</script>', {}
             if path == "/vote":
+                form_requests.append(time.monotonic())
                 blocked.set()
                 release.wait(3)
                 return 200, vote_form("101").encode(), {}
@@ -684,7 +527,12 @@ class LoopbackTests(unittest.TestCase):
             self.await_sample(lambda: self.requests.count(("GET", "/presence")) >= 5)
         finally:
             release.set()
-        self.await_sample(lambda: self.requests.count(("GET", "/vote")) >= 3)
+        self.await_sample(lambda: self.requests.count(("GET", "/vote")) >= 2, timeout=2)
+        self.assertGreaterEqual(form_requests[1] - form_requests[0], 0.90)
+        endpoints = ("/vote", "/log/101", "/presence")
+        peers = [{peer for method, path, peer in self.exchanges if method == "GET" and path == endpoint} for endpoint in endpoints]
+        self.assertTrue(all(len(connections) == 1 for connections in peers))
+        self.assertEqual(len(set.union(*peers)), len(endpoints))
 
     @patch("core.workers.TurnClosureLog")
     def test_previous_archive_and_presence_timeout_leave_current_public_log_available(self, _closure_log):

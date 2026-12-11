@@ -69,14 +69,14 @@ class TurnTrackerTests(unittest.TestCase):
         results = self.observe(result_rows, 120.4, 10.5)
         chat = self.observe([*result_rows, "00:00 [Анна] Всем привет"], 120.6, 10.7)
         self.assertFalse(marker.observed_live)
-        self.assertTrue(marker.estimated)
+        self.assertIsNone(marker.started_at)
         self.assertTrue(announced.observed_live)
         self.assertAlmostEqual(announced.started_at, 10.180)
         self.assertEqual(announced, results)
         self.assertEqual(chat, results)
         self.assertAlmostEqual(results.click_at(-1043, 40) - 10.5, 118.617)
 
-    def test_numbered_heading_can_supply_an_approximate_time_without_the_announcement(self):
+    def test_numbered_heading_cannot_supply_a_time_without_the_announcement(self):
         rows = [*DAY_1, CLOSE, NIGHT, system("02:00", "Честный Борис убит мафией.")]
         night = self.observe(rows, 240, 70)
         self.assertEqual(night.phase.name, "night")
@@ -84,8 +84,7 @@ class TurnTrackerTests(unittest.TestCase):
         self.assertEqual(day.phase.number, 2)
         self.assertIsNone(day.phase.opening_key)
         self.assertFalse(day.observed_live)
-        self.assertTrue(day.estimated)
-        self.assertAlmostEqual(day.started_at, 69.98, places=5)
+        self.assertIsNone(day.started_at)
 
     def test_announcement_can_precede_the_numbered_turn(self):
         self.observe([], 119.9, 10)
@@ -95,27 +94,15 @@ class TurnTrackerTests(unittest.TestCase):
         self.assertTrue(second.observed_live)
         self.assertAlmostEqual(second.started_at, 10.030)
 
-    def test_live_label_supplies_an_estimate_until_a_delayed_announcement(self):
+    def test_highlighted_heading_waits_for_the_system_announcement(self):
         self.observe([], 119.9, 10)
         rows = ['<span class="label label-success">Ход №&nbsp;1.</span>']
-        provisional = self.observe(rows, 120, 10.1)
-        self.assertTrue(provisional.estimated)
-        self.assertAlmostEqual(provisional.started_at, 10.030)
-        self.assertAlmostEqual(provisional.click_at(provisional.default_offset_ms, 40), 127.010)
+        heading = self.observe(rows, 120, 10.1)
+        self.assertEqual(heading.phase.number, 1)
+        self.assertIsNone(heading.started_at)
         confirmed = self.observe([*rows, DAY_1[1]], 120.2, 10.3)
         self.assertTrue(confirmed.observed_live)
         self.assertAlmostEqual(confirmed.started_at, 10.180)
-        self.assertEqual(self.tracker.day_label_opening.announcement, "absent_at_label")
-
-    def test_label_records_an_announcement_that_arrived_in_an_earlier_poll(self):
-        self.observe([], 119.9, 10)
-        with_announcement = self.observe(DAY_1[1:], 120, 10.1)
-        label = '<span class="label label-success">Ход №&nbsp;1.</span>'
-        with_label = self.observe([DAY_1[1], label], 120.2, 10.3)
-        self.assertEqual(with_label, with_announcement)
-        opening = self.tracker.day_label_opening
-        self.assertEqual(opening.announcement, "before_label")
-        self.assertAlmostEqual(opening.appearance.at, 10.180)
 
     def test_joining_midday_estimates_start_across_hour_rollover(self):
         duration = system("58:01", "Внимание! Длительность хода в данной партии — 3 минуты.")
@@ -732,7 +719,8 @@ class FinishOffUiTests(unittest.TestCase):
                 window.anti_afk_action.trigger()
                 current = DAY_1[:1], 120.0
                 self.wait_for(lambda: finish.turn_timing.phase.name == "day")
-                self.assertTrue(finish.turn_timing.estimated)
+                self.assertIsNone(finish.turn_timing.started_at)
+                self.assertFalse(finish.start_button.isEnabled())
                 current = DAY_1, 120.2
                 self.wait_for(lambda: finish.turn_timing.observed_live)
                 window.finish_off_action.trigger()

@@ -26,7 +26,7 @@ class LogReceipt:
 
 @dataclass(frozen=True)
 class Appearance:
-    """The last poll without a signal and the first poll that returned it."""
+    """The last poll without a log line and the first poll that returned it."""
 
     before: LogReceipt
     first: LogReceipt
@@ -46,14 +46,6 @@ class Appearance:
     @property
     def poll_gap_ms(self):
         return (self.first.sampled_at - self.before.sampled_at) * 1000
-
-
-def between_polls(before, first, interval_ms):
-    gap = first.sampled_at - before.sampled_at
-    max_gap = max(0.5, 2 * interval_ms / 1000 + (before.rtt_ms + first.rtt_ms) / 2000 + 0.25)
-    if 0 < gap <= max_gap:
-        return Appearance(before, first)
-    return None
 
 
 def event_key(event):
@@ -98,8 +90,6 @@ class LiveTurnTracker:
         self._boundaries = {}
         self._openings = {}
         self._warnings = {}
-        self._highest_day_label = 0
-        self.day_label = None
 
     def mark_gap(self):
         self._receipt = None
@@ -126,7 +116,6 @@ class LiveTurnTracker:
         prior = self._receipt if same_party else None
         if prior is not None and receipt.sampled_at <= prior.sampled_at:
             return False
-        window = between_polls(prior, receipt, interval_ms) if prior is not None else None
         if log is previous:
             self._receipt = receipt
             return True
@@ -142,14 +131,11 @@ class LiveTurnTracker:
 
         openings = self._openings.setdefault(log.game_id, {})
         warnings = self._warnings.setdefault(log.game_id, {})
-        if not same_party:
-            self._highest_day_label = 0
-            self.day_label = None
-        if log.day_label > self._highest_day_label:
-            self._highest_day_label = log.day_label
-            self.day_label = None
-            if window is not None and log.day_label == previous.day_label + 1 and not log.is_over:
-                self.day_label = log.day_label, window
+        window = None
+        if prior is not None:
+            max_gap = max(0.5, 2 * interval_ms / 1000 + (prior.rtt_ms + receipt.rtt_ms) / 2000 + 0.25)
+            if receipt.sampled_at - prior.sampled_at <= max_gap:
+                window = Appearance(prior, receipt)
         if window is not None:
             active_before = _opening(previous, previous.phases[-1]) if previous.phases else None
             if active_before is not None and openings.get(active_before) is not None:

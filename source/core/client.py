@@ -18,7 +18,6 @@ from .http_policy import RequestBackoff, retry_after_seconds, transport_error
 from .parser import GamePageParser, LogPageParser
 from .refresh import DEFAULT_REFRESH_MS
 from .turn_timing import LogReceipt
-from .vote_openings import UNAVAILABLE, VoteOpenings
 
 
 _LOGIN_FIELD = re.compile(rb"""\bname\s*=\s*["']?login\b""", re.I)
@@ -61,7 +60,6 @@ class MafiaClient:
         self._vote_revision = 0
         self._vote_sample = None
         self._parsed_vote = None
-        self._vote_openings = VoteOpenings()
         self.finish_off_turn = None
 
     def _new_session(self):
@@ -309,9 +307,8 @@ class MafiaClient:
                 if self._session_lost:
                     return self._expired()
                 revision = self._vote_revision
-                reading_party = self._presence_party_id
                 identity_party, nickname = self._display_name
-                display_name = nickname if reading_party == identity_party else ""
+                display_name = nickname if self._presence_party_id == identity_party else ""
                 cached = self._vote_sample
                 parsed = self._parsed_vote
                 if not for_action and reader and cached and not self._posting_vote:
@@ -343,21 +340,10 @@ class MafiaClient:
                     return error if error else state
                 if error:
                     self._vote_sample = None
-                    self._vote_openings.mark_gap()
                     return error
                 self._parsed_vote = parsed
-                # The personal role may be present while the voting form is absent.
-                personal_block = not state["game_id"] and state.get("own_status") in UNAVAILABLE
-                if reading_party and (state["game_id"] == reading_party or personal_block):
-                    self._vote_openings.observe(state, receipt, max_age_ms)
-                else:
-                    self._vote_openings.mark_gap()
                 self._vote_sample = poll_started_at, revision, state, {reader}
                 return state
-
-    def day_vote_openings(self, party_id):
-        with self._state_lock:
-            return self._vote_openings.recent() if self._presence_party_id == party_id else ()
 
     def remember_display_name(self, party_id, nickname):
         with self._state_lock:
@@ -425,7 +411,6 @@ class MafiaClient:
         if self._presence_party_id != party_id:
             self._presence_party_id = party_id
             self._vote_revision += 1
-            self._vote_openings.reset()
 
     def fetch_game_state(self, *, max_age_ms=DEFAULT_REFRESH_MS):
         presence_state = self.fetch_presence_state()
@@ -546,7 +531,7 @@ class MafiaClient:
     def _older_active_log(log, previous):
         if log.is_over or not (previous.complete and log.complete):
             return False
-        if log.events[-1].turn < previous.events[-1].turn or log.day_label < previous.day_label:
+        if log.events[-1].turn < previous.events[-1].turn:
             return True
         if len(log.events) < len(previous.events) and log.events == previous.events[:len(log.events)]:
             return True

@@ -2,7 +2,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 
 from .log_parser import LogSnapshot
-from .turn_timing import NIGHT_END_MARKERS, Appearance, LiveTurnTracker, LogReceipt, event_key
+from .turn_timing import NIGHT_END_MARKERS, LiveTurnTracker, LogReceipt, event_key
 
 
 LIVE_OFFSET_MS = -2000
@@ -60,14 +60,6 @@ class TurnTiming:
 
     def click_at(self, offset_ms, vote_rtt_ms):
         return self.started_at + self.duration_seconds + (offset_ms - vote_rtt_ms / 2) / 1000
-
-
-@dataclass(frozen=True)
-class DayLabelOpening:
-    party_id: str
-    number: int
-    appearance: Appearance
-    announcement: str
 
 
 def is_day_end(event):
@@ -139,7 +131,8 @@ def read_turn_phase(log: LogSnapshot) -> TurnPhase:
     if opening is None:
         return TurnPhase(number, phase)
     key = event_key(opening) if announcement is not None and opening.clock else None
-    return TurnPhase(number, phase, key, opening.at, occurrences[number, phase] or 1, opening.index)
+    server_second = opening.at if key is not None else None
+    return TurnPhase(number, phase, key, server_second, occurrences[number, phase] or 1, opening.index)
 
 
 def _estimate_start(log, phase, receipt):
@@ -168,7 +161,6 @@ class TurnTracker:
         self._phase = None
         self._actors = frozenset()
         self._timing = None
-        self.day_label_opening = None
 
     def mark_gap(self):
         self.turns.mark_gap()
@@ -185,19 +177,6 @@ class TurnTracker:
             self._actors = turn_actors(log, self._phase) if self._phase.is_open else frozenset()
             self._log = log
         phase = self._phase
-        if accepted and self.turns.day_label is not None:
-            number, appearance = self.turns.day_label
-            label = self.day_label_opening
-            if number == phase.number and (label is None or label.appearance is not appearance):
-                if previous and previous.phase.name == "day" and previous.phase.number == number and previous.phase.opening_key:
-                    announcement = "before_label"
-                else:
-                    announced = any(
-                        item.turn == number and item.name == "day" and item.observed and log.events[item.open_index].clock
-                        for item in log.phases
-                    )
-                    announcement = "same_poll" if announced else "absent_at_label"
-                self.day_label_opening = DayLabelOpening(log.game_id, number, appearance, announcement)
         duration = phase_duration(log, phase.name)
         timing = TurnTiming(log.game_id, phase, duration)
         if previous and previous.phase.name == "over":
@@ -221,9 +200,6 @@ class TurnTracker:
         measured = self.turns.opening(log.game_id, phase.opening_key)
         if measured is not None:
             self._timing = TurnTiming(log.game_id, phase, duration, measured.at, actors=actors)
-        elif (phase.name == "day" and phase.opening_key is None and (label := self.day_label_opening)
-              and (label.party_id, label.number) == (log.game_id, phase.number)):
-            self._timing = TurnTiming(log.game_id, phase, duration, label.appearance.at, estimated=True, actors=actors)
         elif same_turn and previous.estimated and previous.phase.server_second == phase.server_second:
             # Later polls may have a different HTTP Date or round-trip time.
             self._timing = TurnTiming(log.game_id, phase, duration, previous.started_at, estimated=True, actors=actors)

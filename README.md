@@ -78,9 +78,9 @@ AntiFreeze pauses message sending on the square and resumes in your next party. 
 
 Open **Mode → FinishOff** when a game action is available, choose a target, and press **Start**. The app takes the day length from the log, uses 60 seconds for the boss turn and uses 120 seconds for other night turns. Once you act, the controls close until your next available turn. If the tracker misses the opening, it estimates the start from the log and marks the scheduled time as approximate. The offset ranges from −5000 to +5000 ms in 20 ms scroll steps. **Reset offset** or reopening the mode restores −2000 ms for an observed start and −3000 ms for an estimated start.
 
-The game status shows the round-trip time of the presence request through the response headers. FinishOff measures the start between the last poll without the announcement and the first poll with it, using a monotonic clock. If a daytime turn label is observed live before the announcement, it supplies an approximate start until the announcement is confirmed. The scheduler adds the turn length and selected offset, then subtracts half the round-trip time of the fresh form to estimate outbound latency. The polling interval and asymmetric network delays limit the precision of the server-side event time. The scheduled time is shown in the local time zone. The log and a fresh action form must confirm the same open turn before sending.
+The game status shows the round-trip time of the presence request through the response headers. FinishOff measures the start between the last log poll without the system announcement and the first with it, using a monotonic clock. If monitoring starts after the announcement, FinishOff can estimate the start from the time printed in the log. The scheduler adds the turn length and selected offset, then subtracts half the round-trip time of the fresh form to estimate outbound latency. The polling interval and asymmetric network delays limit the precision of the server-side event time. The scheduled time is shown in the local time zone. The log and a fresh action form must confirm the same open turn before sending.
 
-The game form, presence and live HTML log use independent connections. Each background poller has at most one request in flight. Prefire can reuse a fresh form and its connection from the background poll. FinishOff checks the form on the connection it will use to send. The account shares a cooldown across endpoints when the site responds with a rate limit or service outage.
+The form, presence and live HTML log use independent connections with one request in flight per background poller. The background form refresh has a one-second interval for targets and personal role status. Active Prefire can reuse a recent form and its connection. FinishOff checks the form on the connection it will use to send. The account shares a cooldown across endpoints when the site responds with a rate limit or service outage.
 
 ### Calc
 
@@ -105,7 +105,6 @@ AppData/
   anti_afk_messages.json
   party-start.mp3
   turn_timeouts_live.csv
-  turn_openings_live.csv
 ```
 
 These files are created automatically and are intentionally ignored by git.
@@ -116,9 +115,7 @@ When running the portable exe, the same `AppData/` folder is created next to `Sn
 
 The app writes daytime rows after it confirms the timer expired. It writes night rows after the final log reveals actions hidden during play. If the mafia closes the turn early, a doctor or maniac who missed the turn does not produce a timeout row.
 
-`turn_openings_live.csv` pairs the first live appearance of `label-success` for a numbered day with the appearance of enabled buttons in the daytime voting form. A positive `buttons_minus_label_ms` means the buttons appeared later. `delta_min_ms` and `delta_max_ms` bound the difference using the request and response times of both polls. A range that includes zero leaves the order uncertain. The row also records both round-trip times, both polling gaps and whether the announcement was already present when the label was first seen. Each party and day has one row. Both appearances must be bracketed by successful polls and their estimates must be within ten seconds to associate a form with a numbered day.
-
-When a freeze or another restriction could affect voting, the player's own role icon must show them alive and unfrozen across the opening. The journal skips a return to voting after a personal restriction during the opening window.
+The live comparison of voting controls and the log is archived in [the turn-opening experiment](docs/experiments/turn-openings.md).
 
 ### AntiAFK messages
 
