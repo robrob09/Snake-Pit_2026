@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "source"))
 from core.calc import CalcMonitor, calculate_day_lives, current_twilight_parties, select_calc_party
 from core.log_parser import LogPageParser, LogPlayer
 from core.parser import GamePageParser
+from core.turn_timing import LogReceipt
 
 
 PLAYERS = ("Лера", "Даша", "Борис", "Кармелита", "Иван", "Фёдор", "Оля")
@@ -276,6 +277,18 @@ class CalcMonitorTests(unittest.TestCase):
         self.client.fetch_log_state.return_value = {"ok": True, "log": game(game_id="190")}
         view = self.poll(0)
         self.assertEqual((view.game_id, view.players, view.status), ("101", (), "unavailable"))
+
+    def test_cached_live_page_cannot_restore_lost_lives(self):
+        self.client.fetch_log_state.side_effect = [
+            {"ok": True, "log": game(hit("Лера", 8))},
+            {"ok": True, "log": game(), "receipt": LogReceipt(0.2, 20, cached=True)},
+            {"ok": True, "log": game(hit("Лера", 9))},
+        ]
+        self.assertEqual(self.poll(0).players[0].hp, 12)
+        stale = self.poll(0.2)
+        self.assertEqual((stale.status, stale.players[0].hp), ("stale", 12))
+        self.assertEqual(self.poll(0.4).status, "stale")
+        self.assertEqual(self.poll(1).players[0].hp, 11)
 
     def test_revised_snapshot_recalculates_and_catalogue_failure_keeps_options(self):
         self.assertEqual(self.poll(0).players[0].hp, 20)

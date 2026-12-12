@@ -2,6 +2,7 @@ import json
 import re
 import threading
 import time
+from contextlib import contextmanager
 from datetime import timezone
 from email.utils import parsedate_to_datetime
 from hashlib import sha256
@@ -12,6 +13,7 @@ import requests
 from requests.adapters import HTTPAdapter
 
 from .calc import current_twilight_parties
+from .parties import TWILIGHT, current_parties
 from .freeze import build_freeze_timeline
 from .http_policy import RequestBackoff, retry_after_seconds, transport_error
 from .parser import GamePageParser, LogPageParser
@@ -21,6 +23,23 @@ from .turn_timing import LogReceipt
 
 _LOGIN_FIELD = re.compile(rb"""\bname\s*=\s*["']?login\b""", re.I)
 _PASSWORD_FIELD = re.compile(rb"""\bname\s*=\s*["']?pass\b""", re.I)
+
+
+@contextmanager
+def _request_slot(lock, deadline):
+    """Skip a queued request if its send window has closed."""
+    if deadline is None:
+        with lock:
+            yield True
+        return
+    remaining = deadline - time.monotonic()
+    if remaining <= 0 or not lock.acquire(timeout=remaining):
+        yield False
+        return
+    try:
+        yield time.monotonic() <= deadline
+    finally:
+        lock.release()
 
 
 class MafiaClient:
@@ -36,18 +55,29 @@ class MafiaClient:
         self.api_url = "https://www.mafiaonline.ru/api/api.php"
         self.timeout = (3, 5)
         self.lock = threading.Lock()
+        self._presence_lock = threading.Lock()
+        self._state_lock = threading.Lock()
         self.log_lock = threading.Lock()
         self._log_parse_lock = threading.Lock()
         self._vote_lock = threading.Lock()
         self._backoff = RequestBackoff()
         self.session = self._new_session()
+        self.presence_session = self._new_session()
+        self.vote_session = self._new_session()
+        # Separate connection pools share the account cookies just as parallel
+        # requests in a browser do. Each Session still has a single owner at a time.
+        self.presence_session.cookies = self.vote_session.cookies = self.session.cookies
         self.log_session = self._new_session()
         self._log_cache = {}
         self._log_cache_size = log_cache_size
         self._log_sequence = 0
         self._presence_party_id = None
+        self._display_name = "", ""
+        self._session_lost = False
+        self._posting_vote = False
         self._vote_revision = 0
         self._vote_sample = None
+        self._parsed_vote = None
         self.finish_off_turn = None
 
     def _new_session(self):
@@ -124,6 +154,9 @@ class MafiaClient:
         return ""
 
     def _request(self, session, method, endpoint, url, *, authenticated=True, action=False, **kwargs):
+        if authenticated and self._session_lost:
+            return None, self._expired()
+        started_at = time.monotonic()
         if remaining := self._backoff.remaining(endpoint):
             return None, self._error("HTTP request paused after a failure", error_kind="backoff", retry_after=remaining)
         followed = False
@@ -142,15 +175,20 @@ class MafiaClient:
             return None, self._error(message, uncertain=action, error_kind=kind, retry_after=self._backoff.fail(endpoint))
         status = response.status_code
         if authenticated and (status == 401 or (status in (200, 403) and self._is_auth_page(response.content))):
-            self._set_presence_party(None)
-            return None, self._error("session expired", session_lost=True, uncertain=action and followed, error_kind="auth")
+            with self._state_lock:
+                self._session_lost = True
+                self._change_presence_party(None)
+            return None, self._expired(uncertain=action and followed)
         if not 200 <= status < 300:
             uncertain = action and (followed or status >= 500 or status == 408 or 300 <= status < 400)
             retry_after = retry_after_seconds(response.headers.get("Retry-After"))
             delay = self._backoff.fail(endpoint, status=status, retry_after=retry_after) if retry_after or status in (408, 429) or status >= 500 else 0
             return None, self._error(f"http {status}", uncertain=uncertain, error_kind="http", http_status=status, retry_after=delay)
-        self._backoff.success(endpoint)
+        self._backoff.success(endpoint, started_at)
         return response, None
+
+    def _expired(self, *, uncertain=False):
+        return self._error("session expired", session_lost=True, uncertain=uncertain, error_kind="auth")
 
     def _timed_get(self, session, endpoint, url, **kwargs):
         headers_at = None
@@ -195,6 +233,10 @@ class MafiaClient:
     def close(self):
         with self.lock:
             self.session.close()
+        with self._presence_lock:
+            self.presence_session.close()
+        with self._vote_lock:
+            self.vote_session.close()
         with self.log_lock:
             self.log_session.close()
 
@@ -214,10 +256,16 @@ class MafiaClient:
         # cannot hold the session lock used by votes and messages.
         with account.lock:
             self.session.cookies = account.session.cookies.copy()
+        with self._state_lock:
+            self._session_lost = False
         return self.fetch_display_name()
 
     def signin(self, login, password):
         with self.lock:
+            with self._state_lock:
+                self._session_lost = False
+                self._display_name = "", ""
+                self._change_presence_party(None)
             _, error = self._request(self.session, "get", "landing", self.login_page, authenticated=False)
             if error:
                 return error
@@ -231,8 +279,10 @@ class MafiaClient:
             _, error = self._request(self.session, "get", "game", self.game_url)
         return error or self.fetch_presence_state()
 
-    def fetch_display_name(self):
-        with self.lock:
+    def fetch_display_name(self, *, deadline=None):
+        with _request_slot(self.lock, deadline) as acquired:
+            if not acquired:
+                return self._error("vote deadline passed", error_kind="deadline")
             response, error = self._request(
                 self.session, "get", "display_name", self.chat_page_url,
                 headers={"Cache-Control": "no-cache", "Pragma": "no-cache"},
@@ -254,46 +304,81 @@ class MafiaClient:
         if error:
             return error
         try:
-            parties = current_twilight_parties(response.json())
+            payload = response.json()
         except ValueError as exc:
             return self._error(str(exc))
-        return {"ok": True, "parties": parties}
+        try:
+            all_parties = current_parties(payload)
+        except ValueError:
+            # A malformed roster on another street should not take Calc down.
+            try:
+                parties = current_twilight_parties(payload)
+            except ValueError as exc:
+                return self._error(str(exc))
+            return {"ok": True, "parties": parties, "all_parties": None}
+        return {"ok": True, "parties": tuple(p for p in all_parties if p.street_code == TWILIGHT),
+                "all_parties": all_parties}
 
-    def fetch_vote_state(self, *, reader=None, party_id=None, max_age_ms=DEFAULT_REFRESH_MS, reuse=False):
-        with self._vote_lock:
-            with self.lock:
+    def fetch_vote_state(self, *, reader=None, party_id=None, max_age_ms=DEFAULT_REFRESH_MS,
+                         reuse=False, for_action=False, deadline=None):
+        # A FinishOff verification warms the connection that will send the POST.
+        lock, session = (self.lock, self.session) if for_action else (self._vote_lock, self.vote_session)
+        with _request_slot(lock, deadline) as acquired:
+            if not acquired:
+                return self._error("vote deadline passed", error_kind="deadline")
+            with self._state_lock:
+                if self._session_lost:
+                    return self._expired()
                 revision = self._vote_revision
+                identity_party, nickname = self._display_name
+                display_name = nickname if self._presence_party_id == identity_party else ""
                 cached = self._vote_sample
-                if reader and cached:
+                parsed = self._parsed_vote
+                if not for_action and reader and cached and not self._posting_vote:
                     taken, version, state, readers = cached
                     same_party = not party_id or not state["game_id"] or state["game_id"] == party_id
                     fresh = time.monotonic() - taken < max_age_ms / 1000
                     if same_party and version == revision and fresh and (reuse or reader not in readers):
                         readers.add(reader)
                         return state
-                response, receipt, error = self._timed_get(
-                    self.session, "vote", self.vote_url,
-                    headers={
-                        "Referer": self.vote_url,
-                        "Cache-Control": "no-cache",
-                        "Pragma": "no-cache",
-                    },
-                )
-            if error:
+            poll_started_at = time.monotonic()
+            response, receipt, error = self._timed_get(
+                session, "vote", self.vote_url,
+                headers={"Referer": self.vote_url, "Cache-Control": "no-cache", "Pragma": "no-cache"},
+            )
+            if not error and receipt.cached:
+                error = self._error("voting form returned from cache")
+            if not error:
+                page = response.encoding, response.content, display_name
+                if parsed is None or parsed[0] != page:
+                    parsed = page, GamePageParser.parse(response.text, display_name=display_name)
+                state = dict(parsed[1], ok=True, session_lost=False, ping_ms=receipt.rtt_ms,
+                             request_at=receipt.request_at, poll_started_at=poll_started_at, revision=revision)
+            with self._state_lock:
+                if self._session_lost:
+                    error = self._expired()
+                elif not error and (revision != self._vote_revision or self._posting_vote):
+                    error = self._error("vote form changed", error_kind="stale_form")
+                if for_action:
+                    return error if error else state
+                if error:
+                    self._vote_sample = None
+                    return error
+                self._parsed_vote = parsed
+                self._vote_sample = poll_started_at, revision, state, {reader}
+                return state
+
+    def remember_display_name(self, party_id, nickname):
+        with self._state_lock:
+            identity = party_id, nickname
+            if self._presence_party_id == party_id and self._display_name != identity:
+                self._display_name = identity
                 self._vote_sample = None
-                return error
-            if receipt.cached:
-                self._vote_sample = None
-                return self._error("voting form returned from cache")
-            state = GamePageParser.parse(response.text)
-            state.update(ok=True, session_lost=False, ping_ms=receipt.rtt_ms, request_at=receipt.request_at, revision=revision)
-            self._vote_sample = receipt.request_at, revision, state, {reader}
-            return state
 
     def fetch_presence_state(self):
-        with self.lock:
+        with self._presence_lock:
             response, receipt, error = self._timed_get(
-                self.session, "presence", self.ajax_url,
+                self.presence_session, "presence", self.ajax_url,
                 params={"action": "game|listusers"},
                 headers={
                     "Referer": self.vote_url,
@@ -325,7 +410,10 @@ class MafiaClient:
                 self._set_presence_party(None)
                 return self._error("listusers response has no location or party ID")
             presence = GamePageParser.parse_presence_payload(payload)
-            self._set_presence_party(presence["party_id"])
+            with self._state_lock:
+                if self._session_lost:
+                    return self._expired()
+                self._change_presence_party(presence["party_id"])
 
         return {
             "ok": True,
@@ -339,6 +427,10 @@ class MafiaClient:
         }
 
     def _set_presence_party(self, party_id):
+        with self._state_lock:
+            self._change_presence_party(party_id)
+
+    def _change_presence_party(self, party_id):
         if self._presence_party_id != party_id:
             self._presence_party_id = party_id
             self._vote_revision += 1
@@ -363,9 +455,9 @@ class MafiaClient:
         in_party = in_game and presence_state["in_party"]
         party_id = presence_state["party_id"] if in_party else ""
         if vote_state.get("game_id") and vote_state["game_id"] != party_id:
-            with self.lock:
+            with self._state_lock:
                 if self._presence_party_id == party_id:
-                    self._set_presence_party(None)
+                    self._change_presence_party(None)
             return self._error("party changed during refresh")
         return {
             "ok": True,
@@ -377,6 +469,7 @@ class MafiaClient:
             "players": presence_state.get("players", []) if in_party else [],
             "game_id": party_id,
             "role": vote_state.get("role", ""),
+            "own_status": vote_state.get("own_status") if party_id else None,
             "options": vote_state.get("options", []),
             "can_vote": vote_state.get("can_vote", False),
             "vote_phase": vote_state.get("vote_phase", ""),
@@ -386,32 +479,41 @@ class MafiaClient:
             "session_lost": False,
         }
 
-    def send_vote(self, game_id, vote_value, can_send=None, *, form_revision=None, deadline=None, finish_off_turn=None):
-        if deadline is None:
-            self.lock.acquire()
-        elif not self.lock.acquire(timeout=max(0, deadline - time.monotonic())):
-            return self._error("vote cancelled")
-        try:
-            if can_send is not None and not can_send():
+    def send_vote(self, game_id, vote_value, can_send=None, *, form_revision=None, deadline=None,
+                  finish_off_turn=None, reuse_poll_connection=False):
+        with _request_slot(self.lock, deadline) as acquired:
+            if not acquired or (can_send is not None and not can_send()):
                 return self._error("vote cancelled")
-            if self._presence_party_id != game_id:
-                return self._error("party changed before vote")
-            if finish_off_turn is not None and self.finish_off_turn == finish_off_turn:
-                return self._error("finish-off turn already used")
-            if form_revision is not None and form_revision != self._vote_revision:
-                return self._error("vote form changed")
-            self._vote_revision += 1
-            reply, error = self._request(
-                self.session, "post", "send_vote", self.vote_url, action=True,
-                data={"id_game": game_id, "vote": vote_value},
-                headers={"Referer": self.vote_url, "Origin": self.site_url},
-            )
-            result = error or self._action_result(reply)
+            with self._state_lock:
+                if self._session_lost:
+                    return self._expired()
+                if self._presence_party_id != game_id:
+                    return self._error("party changed before vote")
+                if finish_off_turn is not None and self.finish_off_turn == finish_off_turn:
+                    return self._error("finish-off turn already used")
+                if form_revision is not None and form_revision != self._vote_revision:
+                    return self._error("vote form changed")
+                if deadline is not None and time.monotonic() > deadline:
+                    return self._error("vote cancelled")
+                self._posting_vote = True
+                self._vote_revision += 1
+            poll_connection = reuse_poll_connection and self._vote_lock.acquire(blocking=False)
+            try:
+                reply, error = self._request(
+                    self.vote_session if poll_connection else self.session, "post", "send_vote", self.vote_url, action=True,
+                    data={"id_game": game_id, "vote": vote_value},
+                    headers={"Referer": self.vote_url, "Origin": self.site_url},
+                )
+                result = error or self._action_result(reply)
+            finally:
+                with self._state_lock:
+                    self._posting_vote = False
+                    self._vote_revision += 1
+                if poll_connection:
+                    self._vote_lock.release()
             if finish_off_turn is not None and (result["ok"] or result.get("uncertain")):
                 self.finish_off_turn = finish_off_turn
             return result
-        finally:
-            self.lock.release()
 
     def send_chat_message(self, text, expected_party=None, can_send=None):
         message = str(text or "")[:255]
@@ -421,8 +523,9 @@ class MafiaClient:
         with self.lock:
             if can_send is not None and not can_send():
                 return self._error("message cancelled")
-            if expected_party is not None and self._presence_party_id != expected_party:
-                return self._error("game location changed before sending")
+            with self._state_lock:
+                if expected_party is not None and self._presence_party_id != expected_party:
+                    return self._error("game location changed before sending")
             reply, error = self._request(
                 self.session, "post", "chat", self.chat_url, action=True,
                 data={"t[0]": "m", "m[0]": message, "length": "1"},
@@ -457,21 +560,38 @@ class MafiaClient:
         if latest != previous_latest:
             return latest < previous_latest
 
+        activity = {"chat", "whisper", "vote", "day_hit"}
+        if log.events[-1].turn == previous.events[-1].turn:
+            activity.update(("phase", "close"))
+
         def latest_activity(snapshot):
             return {
-                (event.actor, event.turn, event.phase) for event in snapshot.events
-                if event.at == latest and event.kind in {"chat", "whisper", "vote", "day_hit"}
+                (event.kind, event.actor, event.turn, event.phase) for event in snapshot.events
+                if event.at == latest and event.kind in activity
             }
 
-        # A replica with the same clock can still lack activity already seen
-        # in this phase. Keep the seen activity until the clock advances.
-        return not latest_activity(previous).issubset(latest_activity(log))
+        if latest_activity(previous).issubset(latest_activity(log)):
+            return False
+        # A late heading or announcement can reassign existing rows to a
+        # different turn or phase. Accept insertions only if every original
+        # row is still present in order, ignoring the derived fields.
+        if len(log.events) <= len(previous.events):
+            return True
 
-    def fetch_log_state(self, game_id):
+        def rows(snapshot):
+            for event in snapshot.events:
+                yield event.clock, event.kind, event.actor, event.text
+
+        current = rows(log)
+        return any(row not in current for row in rows(previous))
+
+    def fetch_log_state(self, game_id, *, deadline=None):
         game_id = str(game_id)
         if not re.fullmatch(r"[1-9][0-9]*", game_id):
             return self._error("invalid party ID")
-        with self.log_lock:
+        with _request_slot(self.log_lock, deadline) as acquired:
+            if not acquired:
+                return self._error("vote deadline passed", error_kind="deadline")
             response, receipt, error = self._timed_get(
                 self.log_session, "log", f"{self.site_url}/log/{game_id}", authenticated=False,
                 headers={"Cache-Control": "no-cache", "Pragma": "no-cache"},
@@ -504,7 +624,7 @@ class MafiaClient:
                     if self._older_active_log(log, previous):
                         return self._error("server returned an older log", error_kind="older_log")
                 timeline = build_freeze_timeline(log)
-            if cached is None or cached[3] < sequence:
+            if not receipt.cached and (cached is None or cached[3] < sequence):
                 self._log_cache[game_id] = digest, log, timeline, sequence, receipt
                 if len(self._log_cache) > self._log_cache_size:
                     oldest = min(self._log_cache, key=lambda key: self._log_cache[key][3])

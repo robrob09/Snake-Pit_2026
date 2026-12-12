@@ -5,6 +5,8 @@ from pathlib import Path
 import unittest
 from unittest.mock import Mock, patch
 
+from test_calc import listed
+from test_find_freeze import BOSS, DAY_1, DAY_2, PLAYERS, system, transcript
 from test_log_integration import finish_archive_refresh, game_state
 from PyQt5.QtCore import Qt, QTimer
 from PyQt5.QtTest import QTest
@@ -14,6 +16,7 @@ from core.calc import CalcParty, calculate_day_lives
 from core.finish_off import LogReceipt
 from core.freeze import build_freeze_timeline
 from core.log_parser import LogPageParser
+from core.parties import current_parties
 from core.workers import CalcWorker, LogMonitorWorker
 from ui.main_window import MainWindow
 
@@ -121,7 +124,7 @@ class ArchivedTransitionTests(unittest.TestCase):
         self.window.find_freeze_action.trigger()
         page = self.window.find_freeze_page
         picker = page.turn_picker
-        self.assertEqual((page.party_label.text(), picker.currentText()), ("", ""))
+        self.assertEqual((page.party_picker.currentText(), picker.currentText()), ("", ""))
 
         self.poll(a.game_id, 0, self.prefix(a, 4))
         self.assertEqual(picker.currentText(), "Turn 4")
@@ -147,10 +150,14 @@ class ArchivedTransitionTests(unittest.TestCase):
         self.pick_turn(1)
         picker.showPopup()
         self.poll(b.game_id, 3)
+        self.assertTrue(picker.popup_open)
+        self.assertEqual(page.party_id, a.game_id)
+        self.window.finish_off_action.trigger()
+        self.window.find_freeze_action.trigger()
         self.assertFalse(picker.popup_open)
         self.assertEqual(page.boss_status.text(), "Waiting for game log")
         self.assertEqual((page.party_id, picker.currentText(), page.copy_line.text()), (b.game_id, "", ""))
-        self.assertFalse(page.auto_advance.isChecked())
+        self.assertTrue(page.auto_advance.isChecked())
         self.poll(b.game_id, 4, self.prefix(b, 14))
         self.assertEqual(picker.currentText(), "Turn 14")
         self.pick_turn(next(row for row in range(picker.count()) if picker.itemData(row) == ("auto_night", 13)))
@@ -158,6 +165,9 @@ class ArchivedTransitionTests(unittest.TestCase):
         self.assertIn("[Off Private]", page.copy_line.text())
 
         self.poll(active.game_id, 5, active)
+        self.assertEqual(page.party_id, b.game_id)
+        self.window.finish_off_action.trigger()
+        self.window.find_freeze_action.trigger()
         self.poll("", 6)
         self.assertEqual((page.party_id, picker.currentText()), (active.game_id, "Turn 3"))
         self.assertFalse(page.stale_label.isHidden())
@@ -168,6 +178,110 @@ class ArchivedTransitionTests(unittest.TestCase):
             self.assertEqual((page.party_id, picker.currentText()), (final.game_id, "Turn 3"))
         self.assertTrue(page.timeline.is_over)
         self.assertTrue(page.stale_label.isHidden())
+
+    def test_find_freeze_follows_own_party_then_roster_then_latest_eligible_start(self):
+        games = [
+            listed(105, "Вера", start="2026-11-26 16:03:00", street="ul4"),
+            listed(118, "Глеб", start="2026-11-26 16:02:00", street="ul5"),
+            listed(101, "Даша", start="2026-11-26 16:05:00", street="ul2"),
+            listed(106, "Паспорт", start="2026-11-26 16:01:00", street="ul3"),
+            listed(102, "Паспорт", start="2026-11-26 16:04:00", street="ul1"),
+        ]
+        parties = current_parties({"r": "ok", "games": games})
+        self.client.fetch_current_parties.return_value = {"ok": True, "all_parties": parties}
+        self.client.fetch_display_name.return_value = {"ok": True, "nickname": " пАсПоРт "}
+        for game_id, street, roles, size in (
+            (105, "Улица Правосудия", None, 15),
+            (118, "Улица Восходящего солнца", None, 12),
+            (101, "Улица Ожидания", None, 11),
+            (106, "Сумеречный переулок", None, 12),
+            (102, "Улица Крещения", "босс, мафия", 7),
+        ):
+            players = tuple(f"Игрок {i}" for i in range(size))
+            self.logs[str(game_id)] = transcript(DAY_1, game_id=game_id, street=street, roles=roles,
+                                                 players=players, constructor=game_id == 102)
+
+        self.window.find_freeze_action.trigger()
+        page = self.window.find_freeze_page
+        for tick in range(5):
+            self.calc._poll(tick / 5)
+        self.assertEqual(page.party_id, "102")
+        self.assertEqual([page.party_picker.itemData(i) for i in range(page.party_picker.count())],
+                         ["102", "105", "118", "106"])
+        self.window._publish_game_state(dict(game_state(), log=self.logs["101"],
+                                             freeze_timeline=build_freeze_timeline(self.logs["101"])))
+        self.calc._poll(1)
+        self.assertEqual(page.party_id, "101")
+        self.assertEqual(page.boss_status.text(), "No boss in this party")
+
+        self.client.fetch_display_name.return_value = {"ok": True, "nickname": "Зритель"}
+        self.window._publish_game_state(game_state(""))
+        self.calc._poll(2)
+        self.assertEqual(page.party_id, "102")
+        self.logs["102"] = replace(self.logs["102"], state="finished")
+        self.calc._poll(3)
+        self.calc._poll(4)
+        self.assertEqual(page.party_id, "105")
+        self.assertEqual(page.party_picker.findData("102"), -1)
+
+    def test_find_freeze_rechecks_a_party_after_a_cached_probe(self):
+        parties = current_parties({"r": "ok", "games": [listed(101, "Вера")]})
+        self.client.fetch_current_parties.return_value = {"ok": True, "all_parties": parties}
+        self.client.fetch_display_name.return_value = {"ok": True, "nickname": "Вера"}
+        self.client.fetch_log_state.side_effect = [
+            {"ok": True, "log": transcript(DAY_1, roles=None), "receipt": LogReceipt(0, 20, cached=True)},
+            {"ok": True, "log": transcript(DAY_1), "receipt": LogReceipt(1, 20)},
+        ]
+        self.window.find_freeze_action.trigger()
+        self.calc._poll(0)
+        self.calc._poll(0.5)
+        self.assertEqual(self.window.find_freeze_page.party_id, "")
+        self.client.fetch_log_state.assert_called_once_with("101")
+        self.calc._poll(1)
+        self.assertEqual(self.window.find_freeze_page.party_id, "101")
+        self.assertEqual(self.client.fetch_log_state.call_count, 2)
+
+    def test_find_freeze_manual_number_and_turn_survive_live_party_and_personal_status_changes(self):
+        rows = [*DAY_1, BOSS, system("58:45", "Ход мафии."), *DAY_2]
+        rows.extend(f"00:20 [{name}] тут" for name in PLAYERS if name not in {"Вера", "Даша"})
+        self.logs["202"] = transcript(rows, game_id=202, finished=True)
+        live = transcript(rows)
+        timeline = build_freeze_timeline(live)
+        self.client.fetch_current_parties.return_value = {"ok": True, "parties": ()}
+
+        self.window.find_freeze_action.trigger()
+        page = self.window.find_freeze_page
+        live_state = dict(game_state(), log=live, freeze_timeline=timeline, nickname="Вера", own_status="frozen")
+        self.window._publish_game_state(live_state)
+        self.assertEqual(page._cards["Вера"].property("freezeState"), "confirmed")
+        self.window._publish_game_state(dict(live_state, own_status="alive"))
+        self.assertEqual(page._cards["Вера"].property("freezeState"), "quiet")
+        self.assertEqual(page._cards["Даша"].property("freezeState"), "confirmed")
+        self.window._publish_game_state(dict(live_state, stale=True))
+        self.assertEqual(page._cards["Вера"].property("freezeState"), "possible")
+
+        page.auto_advance.setChecked(False)
+        self.window._publish_game_state(game_state(""))
+        self.calc._poll(1)
+        self.assertEqual(page.party_id, "101")
+        page.party_input.setText("000202")
+        QTest.keyClick(page.party_input, Qt.Key_Return)
+        self.calc._poll(2)
+        self.assertTrue(page.timeline.is_over)
+        self.assertEqual(page.party_picker.currentData(), "202")
+        self.assertFalse(page.auto_advance.isEnabled())
+        self.assertEqual(page._cards["Вера"].property("freezeState"), "possible")
+        self.pick_turn(0)
+        self.window._publish_game_state(live_state)
+        self.calc._poll(3)
+        self.assertEqual((page.party_id, page.turn_picker.currentData()), ("202", ("day", 1)))
+
+        self.window._show_mode_picker()
+        self.window.find_freeze_action.trigger()
+        self.calc._poll(4)
+        self.assertTrue(page.auto_advance.isChecked())
+        self.assertEqual((page.party_id, page.turn_picker.currentData()), ("101", ("day", 2)))
+        self.assertEqual(page._cards["Вера"].property("freezeState"), "confirmed")
 
     def test_calc_switches_real_rosters_and_drops_previous_party_responses(self):
         a, b = self.archive(4449136), self.archive(4698887)

@@ -72,13 +72,15 @@ Choose a mode on the start screen after signing in. The **Mode** menu switches d
 
 The bell to the left of the language flag plays one sound when your next party starts. It starts muted on each sign-in and applies to all open windows and modes. SnakePit creates `AppData/party-start.mp3` with a quiet default chime. Replace that file with your own MP3 to use it for the next alert.
 
-AntiFreeze pauses message sending on the square and resumes in your next party. FindFreeze looks for the boss in each new party. In automatic mode, Calc switches to your next Twilight party and can keep displaying the previous one while it is still listed.
+AntiFreeze pauses message sending on the square and resumes in your next party. FindFreeze follows your current party or, outside a party, the newest running game with a boss, prioritizing games that list your nickname. Use the party list or enter a party number to open a live or archived log and choose a turn. A manual party or turn selection pauses Auto-follow until you reopen FindFreeze. In automatic mode, Calc switches to your next Twilight party and can keep displaying the previous one while it is still listed.
 
 ### FinishOff
 
 Open **Mode → FinishOff** when a game action is available, choose a target, and press **Start**. The app takes the day length from the log, uses 60 seconds for the boss turn and uses 120 seconds for other night turns. Once you act, the controls close until your next available turn. If the tracker misses the opening, it estimates the start from the log and marks the scheduled time as approximate. The offset ranges from −5000 to +5000 ms in 20 ms scroll steps. **Reset offset** or reopening the mode restores −2000 ms for an observed start and −3000 ms for an estimated start.
 
-The game status shows the round-trip time of the presence request through the response headers. FinishOff measures the start between the last poll without the announcement and the first poll with it, using a monotonic clock. It adds the turn length and selected offset, then subtracts half the round-trip time of the fresh form to estimate outbound latency. The polling interval and asymmetric network delays limit the precision of the server-side event time. The scheduled time is shown in the local time zone. The log and a fresh action form must confirm the same open turn before sending.
+The game status shows the round-trip time of the presence request through the response headers. FinishOff measures the start between the last log poll without the system announcement and the first with it, using a monotonic clock. If monitoring starts after the announcement, FinishOff can estimate the start from the time printed in the log. The scheduler adds the turn length and selected offset, then subtracts half the round-trip time of the fresh form to estimate outbound latency. The polling interval and asymmetric network delays limit the precision of the server-side event time. The scheduled time is shown in the local time zone. The log and a fresh action form must confirm the same open turn before sending.
+
+The form, presence and live HTML log use independent connections with one request in flight per background poller. The background form refresh for targets and personal role status follows the shared refresh interval with a minimum of one second. Active Prefire can reuse a recent form and its connection. FinishOff checks the form on the connection it will use to send. The account shares a cooldown across endpoints when the site responds with a rate limit or service outage.
 
 ### Calc
 

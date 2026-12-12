@@ -6,6 +6,7 @@ from math import ceil, floor
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import Lock
+import time
 
 from .finish_off import is_day_end, phase_duration
 from .freeze import FreezeTracker
@@ -194,25 +195,65 @@ class TurnClosureLog:
     def __init__(self, turns=None):
         self._turns = turns if turns is not None else LiveTurnTracker()
         self._last_log = None
-        self._written = set()
+        self._csv = TimingCsv(FILENAME, _FIELDS, 4)
 
-    def record(self, log):
-        if not log.complete or log is self._last_log:
+    def record(self, log, executor=None):
+        rows = ()
+        if log is not None and log.complete and log is not self._last_log:
+            rows = timeout_rows(log, self._turns)
+            self._last_log = log
+        return self._csv.record(rows, executor)
+
+
+class TimingCsv:
+    def __init__(self, filename, fields, key_length):
+        self.filename = filename
+        self.fields = fields
+        self.key_length = key_length
+        self._written = set()
+        self._waiting = {}
+        self._job = None
+        self._retry_at = 0
+
+    def record(self, rows=(), executor=None):
+        if self._job is not None and self._job[0].done():
+            future, batch = self._job
+            self._job = None
+            if future.result():
+                self._commit(batch)
+            else:
+                self._retry_at = time.monotonic() + 1
+        for row in rows:
+            key = row[:self.key_length]
+            if key not in self._written:
+                self._waiting.setdefault(key, row)
+        if not self._waiting:
             return True
-        rows = {row[:4]: row for row in timeout_rows(log, self._turns) if row[:4] not in self._written}
-        if rows:
-            try:
-                self._append(rows)
-            except OSError as exc:
-                _LOGGER.warning("Could not write turn timer data: %s", exc)
-                return False
-            self._written.update(rows)
-        self._last_log = log
+        if executor is not None:
+            if self._job is None and time.monotonic() >= self._retry_at:
+                batch = self._waiting.copy()
+                self._job = executor.submit(self._save, batch), batch
+            return True
+        if not self._save(self._waiting):
+            return False
+        self._commit(tuple(self._waiting))
         return True
 
-    @staticmethod
-    def _append(rows):
-        path = get_user_data_path(FILENAME)
+    def _commit(self, batch):
+        self._written.update(batch)
+        for key in batch:
+            del self._waiting[key]
+
+    def _save(self, rows):
+        try:
+            self._append(rows)
+        except (OSError, UnicodeError, csv.Error) as exc:
+            _LOGGER.warning("Could not write %s: %s", self.filename, exc)
+            return False
+        return True
+
+    def _append(self, rows):
+        path = get_user_data_path(self.filename)
         with _FILE_LOCK:
             try:
                 with path.open(encoding="utf-8", newline="") as file:
@@ -221,9 +262,9 @@ class TurnClosureLog:
                     previous = list(reader)
             except FileNotFoundError:
                 header, previous = None, []
-            if header is not None and tuple(header) != _FIELDS:
-                raise OSError(f"Unexpected header in {FILENAME}")
-            existing = {tuple(row[:4]) for row in previous}
+            if header is not None and tuple(header) != self.fields:
+                raise OSError("Unexpected CSV header")
+            existing = {tuple(row[:self.key_length]) for row in previous}
             added = [row for key, row in rows.items() if key not in existing]
             if not added:
                 return
@@ -232,7 +273,7 @@ class TurnClosureLog:
                 with NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", newline="", delete=False) as file:
                     temp = Path(file.name)
                     writer = csv.writer(file, lineterminator="\n")
-                    writer.writerow(_FIELDS)
+                    writer.writerow(self.fields)
                     writer.writerows(previous)
                     writer.writerows(added)
                 temp.replace(path)

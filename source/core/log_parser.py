@@ -334,7 +334,9 @@ def _system(text, player_names):
         return {"kind": "duration", "value": int(duration[1]) * 60}
     if lower.startswith("дадим мафии время договориться"):
         return {"kind": "phase", "reason": "prepare"}
-    if lower.startswith(("наступил день", "день начался", "честные продолжают поиск")):
+    if lower.startswith(("наступил день", "день начался", "честные продолжают поиск")) or re.match(
+        r"внимание\s*[,!:—-]\s*день начался\b", lower,
+    ):
         return {"kind": "phase", "reason": "day"}
     if lower.startswith(("итоги ночи", "результаты ночи")):
         return {"kind": "night_result"}

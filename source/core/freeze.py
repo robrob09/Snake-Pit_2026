@@ -3,7 +3,7 @@ from dataclasses import dataclass, field, replace
 
 from .calc import TWILIGHT
 from .finish_off import is_day_end
-from .log_parser import DEFAULT_TURN_SECONDS, LogEvent
+from .log_parser import DEFAULT_TURN_SECONDS, STREETS, LogEvent
 
 
 YAKUZA_ROLES = {"ninja", "samurai"}
@@ -202,6 +202,20 @@ def _standard_without_boss(log):
         minimum and log.complete and 0 < len(log.players) < minimum
         and not any(reason == "roster_disagrees_with_pictures" for _, reason in log.diagnostics)
     )
+
+
+def can_have_boss(log):
+    if any("boss" in event.roles or event.role == "boss" or event.kind == "freeze" for event in log.events):
+        return True
+    if log.announced_roles:
+        return "boss" in dict(log.announced_roles)
+    if log.constructor or log.street_code not in STREETS.values():
+        return None
+    if _standard_without_boss(log):
+        return False
+    if log.complete and not any(reason == "roster_disagrees_with_pictures" for _, reason in log.diagnostics):
+        return True
+    return None
 
 
 class FreezeTracker:

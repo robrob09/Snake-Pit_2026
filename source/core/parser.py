@@ -1,6 +1,7 @@
 import ast
 import json
 import re
+from urllib.parse import urlsplit
 
 from bs4 import BeautifulSoup
 
@@ -11,6 +12,8 @@ _DISPLAY_NAME = re.compile(
     r"""^\s*(?:var|let|const)\s+myName\s*=\s*("(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*')(?=[ \t]*(?:[;,]|$))""",
     re.M,
 )
+_ROLE_IMAGE = re.compile(r"^/?images/(?:roles_new|roles/new)/[^/]+/(alive|frozen|dead|jailed|timeout|left)/[^/]+/[^/]+\.png$", re.I)
+_ROLE_IMAGE_HOSTS = {None, "st.mafiaonline.ru", "www.mafiaonline.ru", "mafiaonline.ru"}
 
 
 class GamePageParser:
@@ -20,23 +23,23 @@ class GamePageParser:
         return " ".join(text.split())
 
     @staticmethod
-    def parse(page_html):
+    def parse(page_html, *, display_name=""):
         soup = BeautifulSoup(page_html, "html.parser")
         game_id_field = soup.select_one('form[name="form1"] input[type="hidden"][name="id_game"]')
 
         in_game = game_id_field is not None
         game_id = game_id_field.get("value", "").strip() if game_id_field else ""
-        role = ""
-        options = []
-
-        if in_game:
-            role = GamePageParser.extract_role(soup)
-            options = GamePageParser.extract_vote_options(game_id_field.find_parent("form"))
+        form = game_id_field.find_parent("form") if in_game else None
+        role, own_status = GamePageParser.extract_own_role(soup)
+        if own_status is None and display_name:
+            own_status = GamePageParser.player_status(form if form is not None else soup, display_name)
+        options = GamePageParser.extract_vote_options(form) if form is not None else []
 
         return {
             "in_game": in_game,
             "game_id": game_id,
-            "role": role,
+            "role": role if in_game else "",
+            "own_status": own_status,
             "options": options,
             "can_vote": bool(options),
             "vote_phase": GamePageParser.extract_vote_phase(soup) if in_game else "",
@@ -58,16 +61,24 @@ class GamePageParser:
         return ""
 
     @staticmethod
-    def extract_role(soup):
+    def extract_own_role(soup):
+        role, status = "", None
+        for cell in GamePageParser._own_role_cells(soup):
+            if not role and (role_span := cell.select_one("span.game2")) is not None:
+                role = GamePageParser.clean_text(role_span.get_text())
+            if status is None:
+                status = GamePageParser._role_image_status(cell)
+            if role and status is not None:
+                break
+        return role, status
+
+    @staticmethod
+    def _own_role_cells(soup):
         summary_row = soup.select_one("table.unselectable > tr, table.unselectable > tbody > tr")
-        if summary_row is not None:
+        if summary_row is not None and summary_row.select_one("td.game_ramkat, td.game_ramkab") is None:
             tds = summary_row.find_all("td", recursive=False)
             if len(tds) >= 6:
-                role_span = tds[5].select_one("span.game2")
-                if role_span is not None:
-                    role_text = GamePageParser.clean_text(role_span.get_text())
-                    if role_text:
-                        return role_text
+                yield tds[5]
 
         for span in soup.select("span.text"):
             label = GamePageParser.clean_text(span.get_text()).casefold()
@@ -79,15 +90,30 @@ class GamePageParser:
             if td is None:
                 continue
             role_td = td.find_next_sibling("td")
-            if role_td is None:
+            if role_td is not None:
+                yield role_td
+
+    @staticmethod
+    def _role_image_status(node):
+        statuses = set()
+        for img in node.select("img[src]"):
+            try:
+                src = urlsplit(img["src"].strip())
+                if src.hostname in _ROLE_IMAGE_HOSTS and (image := _ROLE_IMAGE.fullmatch(src.path)):
+                    statuses.add(image[1].casefold())
+            except ValueError:
                 continue
-            role_span = role_td.select_one("span.game2")
-            if role_span is None:
-                continue
-            role_text = GamePageParser.clean_text(role_span.get_text())
-            if role_text:
-                return role_text
-        return ""
+        return next(iter(statuses)) if len(statuses) == 1 else None
+
+    @staticmethod
+    def player_status(form, display_name):
+        nickname = GamePageParser.clean_text(display_name).casefold()
+        names = [name for name in form.select("td.game_ramkat > span")
+                 if GamePageParser.clean_text(name.get_text()).casefold() == nickname]
+        if len(names) == 1 and (row := names[0].find_parent("tr")) is not None:
+            if len(row.select("td.game_ramkat")) == 1:
+                return GamePageParser._role_image_status(names[0].parent) or GamePageParser._role_image_status(row)
+        return None
 
     @staticmethod
     def parse_display_name(page_html):

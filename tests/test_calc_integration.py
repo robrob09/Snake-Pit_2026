@@ -16,6 +16,7 @@ from PyQt5.QtWidgets import QApplication
 from test_calc import PLAYERS, catalogue, game, hit, jail, listed
 from core.calc import CalcView, calculate_day_lives
 from core.client import MafiaClient
+from core.freeze_monitor import FreezeRequest
 from core.workers import CalcWorker
 from ui.calc_page import MAX_NICKNAME_EXPANSION, PLAYER_ROLE, CalcPage
 from ui.language import Language
@@ -39,9 +40,11 @@ class CalcHttpTests(unittest.TestCase):
         self.client.log_session.get = Mock()
 
     def test_public_catalogue_uses_public_session_and_official_arguments(self):
-        self.client.log_session.get.return_value = reply(json.dumps({"r": "ok", "games": [listed(50, "Паспорт")]}))
+        games = [listed(50, "Паспорт"), listed(51, "Вера", street="ul4")]
+        self.client.log_session.get.return_value = reply(json.dumps({"r": "ok", "games": games}))
         result = self.client.fetch_current_parties()
         self.assertEqual([item.game_id for item in result["parties"]], ["50"])
+        self.assertEqual([(item.game_id, item.street_code) for item in result["all_parties"]], [("51", "ul4"), ("50", "ul3")])
         call = self.client.log_session.get.call_args
         self.assertEqual(call.args, (self.client.api_url,))
         self.assertEqual(call.kwargs["params"], {"action": "log", "param": "current"})
@@ -261,7 +264,7 @@ class CalcUiTests(unittest.TestCase):
         self.assertEqual(picker.currentText(), "№101")
         self.assertEqual(emitted, [])
         self.widget.set_presence_state({"in_game": True, "ping_ms": 28})
-        self.assertEqual(self.widget.in_game_label.text(), "В игре  Пинг 28 мс")
+        self.assertEqual(self.widget.in_game_label.text(), "В игре · Пинг 28 мс")
         self.widget.set_presence_state({"in_game": True})
         self.assertEqual(self.widget.in_game_label.text(), "В игре")
 
@@ -328,7 +331,8 @@ class CalcUiTests(unittest.TestCase):
         self.assertEqual(window.calc_page.party_picker.currentData(), "102")
         self.assertEqual(monitor.set_request.call_args.args, (0, manual_request))
         window.find_freeze_action.trigger()
-        monitor.set_request.assert_called_with(0, None)
+        monitor.set_request.assert_any_call(0, None)
+        self.assertIsInstance(monitor.set_request.call_args.args[1], FreezeRequest)
         window.calc_action.trigger()
         reopened = monitor.set_request.call_args.args[1]
         self.assertEqual(reopened[1], "")

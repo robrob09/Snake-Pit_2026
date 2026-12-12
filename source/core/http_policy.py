@@ -65,14 +65,18 @@ class RequestBackoff:
 
     def fail(self, endpoint, *, status=None, retry_after=0):
         with self._lock:
-            count = min(5, self._failures.get(endpoint, (0, 0))[0] + 1)
+            count, until = self._failures.get(endpoint, (0, 0.0))
+            count = min(5, count + 1)
             delay = max(0.25 * 2**count, retry_after, 2 if status == 429 else 0)
             now = time.monotonic()
-            self._failures[endpoint] = count, now + delay
+            # A second in-flight request can fail during a longer Retry-After.
+            self._failures[endpoint] = count, max(until, now + delay)
             if status in (429, 503):
                 self._site_until = max(self._site_until, now + delay)
-            return max(delay, self._site_until - now)
+            return max(delay, until - now, self._site_until - now)
 
-    def success(self, endpoint):
+    def success(self, endpoint, started_at):
         with self._lock:
-            self._failures.pop(endpoint, None)
+            _, until = self._failures.get(endpoint, (0, 0.0))
+            if started_at >= until:
+                self._failures.pop(endpoint, None)

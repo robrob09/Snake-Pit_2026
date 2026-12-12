@@ -13,6 +13,7 @@ from PyQt5.QtCore import QThread, QTimer
 from PyQt5.QtWidgets import QApplication
 
 from core.client import MafiaClient
+from core.finish_off import LogReceipt, TurnTracker
 from core.freeze import build_freeze_timeline
 from core.parser import LogPageParser
 from core.workers import AntiAfkWorker, AntiFreezeWorker, FastVoteWorker, LogMonitorWorker
@@ -42,6 +43,7 @@ class ClientTests(unittest.TestCase):
         self.client = MafiaClient()
         self.addCleanup(self.client.close)
         self.client.session = Mock()
+        self.client.presence_session = Mock()
         self.client.log_session = Mock()
 
     def test_cached_log_replays_inserted_past_events_after_finish(self):
@@ -119,6 +121,41 @@ class ClientTests(unittest.TestCase):
         current = self.client.fetch_log_state("101")
         self.assertIs(current["freeze_timeline"], first["freeze_timeline"])
 
+    def test_day_announcement_and_heading_can_arrive_between_existing_chat_rows(self):
+        heading = "Ход № 1."
+        announcement = system("59:00", "День начался.")
+        chat = "59:00 [Анна] здесь"
+        for party, first_row in (("101", heading), ("202", announcement)):
+            with self.subTest(first_row=first_row):
+                tracker = TurnTracker()
+                history = ([], [first_row, chat], [heading, announcement, chat])
+                self.client.log_session.get.side_effect = [
+                    response(200, page(rows, game_id=party)) for rows in history
+                ]
+                timings, samples = [], []
+                for _ in history:
+                    result = self.client.fetch_log_state(party)
+                    self.assertTrue(result["ok"], result.get("error"))
+                    samples.append(result["receipt"].sampled_at)
+                    timings.append(tracker.observe(result["log"], result["receipt"], 200))
+                self.assertEqual(timings[1].observed_live, first_row == announcement)
+                self.assertTrue(timings[2].observed_live)
+                opening_poll = 1 if first_row == announcement else 2
+                self.assertEqual(timings[2].started_at, (samples[opening_poll - 1] + samples[opening_poll]) / 2)
+
+    def test_same_second_chat_cannot_replace_a_day_announcement_or_warning(self):
+        day = ["Ход № 1.", system("59:00", "Наступил день.")]
+        closed = [*day, system("59:50", "Внимание! Сейчас будет следующий ход.")]
+        for party, rows, clock in (("101", day, "59:00"), ("202", closed, "59:50")):
+            with self.subTest(clock=clock):
+                missing = [*rows[:-1], f"{clock} [Анна] здесь", f"{clock} [Борис] тут"]
+                self.client.log_session.get.side_effect = [
+                    response(200, page(history, game_id=party)) for history in (rows, missing, rows)
+                ]
+                current = self.client.fetch_log_state(party)
+                self.assertEqual(self.client.fetch_log_state(party).get("error_kind"), "older_log")
+                self.assertIs(self.client.fetch_log_state(party)["log"], current["log"])
+
     def test_older_clock_is_stale_even_when_its_page_has_more_rows(self):
         rows = ["Ход № 1.", system("58:05", "Наступил день."), system("58:40", "Ход босса."),
                 system("58:48", "Ход мафии.")]
@@ -148,17 +185,17 @@ class ClientTests(unittest.TestCase):
         self.assertEqual([player.name for player in latest["freeze"].possible], ["Анна", "Вера", "Глеб", "Егор"])
 
     def test_presence_checks_auth_and_rejects_bad_shape(self):
-        self.client.session.get.side_effect = [response(503, "down"), response(200, '{"error":"server"}'), response(200, "<input name='login'><input name='pass'>")]
+        self.client.presence_session.get.side_effect = [response(503, "down"), response(200, '{"error":"server"}'), response(200, "<input name='login'><input name='pass'>")]
         with patch("core.http_policy.time.monotonic", return_value=100.0) as clock:
             self.assertFalse(self.client.fetch_presence_state()["session_lost"])
             self.assertEqual(self.client.fetch_presence_state()["error_kind"], "backoff")
-            self.assertEqual(self.client.session.get.call_count, 1)
+            self.assertEqual(self.client.presence_session.get.call_count, 1)
             clock.return_value += 0.5
             self.assertFalse(self.client.fetch_presence_state()["ok"])
             self.assertTrue(self.client.fetch_presence_state()["session_lost"])
 
     def test_action_guard_prevents_cross_party_and_cancelled_post(self):
-        self.client.session.get.return_value = response(200, '{"n":101,"ul":"test","u":[]}')
+        self.client.presence_session.get.return_value = response(200, '{"n":101,"ul":"test","u":[]}')
         self.assertTrue(self.client.fetch_presence_state()["ok"])
         self.assertFalse(self.client.send_vote("201", "7")["ok"])
         self.assertFalse(self.client.send_chat_message("x", "101", lambda: False)["ok"])
@@ -167,8 +204,21 @@ class ClientTests(unittest.TestCase):
         self.assertTrue(self.client.send_vote("101", "7")["uncertain"])
         self.assertEqual(self.client.session.post.call_count, 1)
 
+    def test_expired_deadline_cancels_even_when_the_connection_is_idle(self):
+        self.client.presence_session.get.return_value = response(200, '{"n":101,"u":[]}')
+        self.client.fetch_presence_state()
+        with patch("core.client.time.monotonic", return_value=10.0) as clock:
+            def slow_guard():
+                clock.return_value = 11.0
+                return True
+
+            self.assertEqual(self.client.send_vote("101", "7", deadline=9)["error"], "vote cancelled")
+            self.assertEqual(self.client.send_vote("101", "7", slow_guard, deadline=10.5)["error"], "vote cancelled")
+        self.client.session.post.assert_not_called()
+
     def test_signin_rejects_unavailable_server(self):
-        self.client.session.get.side_effect = [response(200, "login"), response(503, "unavailable")]
+        self.client.session.get.return_value = response(200, "login")
+        self.client.presence_session.get.return_value = response(503, "unavailable")
         self.client.session.post.return_value = response(200, "")
         self.assertFalse(self.client.signin("test", "fake")["ok"])
 
@@ -261,6 +311,39 @@ class WorkerTests(unittest.TestCase):
         finish_archive_refresh(worker, 1)
         self.assertEqual(completed, [archive])
         self.assertNotIn("log", lobby)
+
+    def test_log_retry_respects_both_refresh_interval_and_server_pause(self):
+        client = Mock()
+        client.fetch_log_state.side_effect = [
+            {"ok": False, "error_kind": "backoff", "retry_after": pause} for pause in (1, 3, 0)
+        ]
+        worker = LogMonitorWorker(client, 5000)
+        with patch("core.workers.time.monotonic", return_value=10):
+            worker._party_state(game_state(), 10)
+            worker._party_state(game_state(), 12)
+            self.assertEqual(client.fetch_log_state.call_count, 1)
+            worker._party_state(game_state(), 15)
+            worker.set_interval_ms(100)
+            worker._party_state(game_state(), 17)
+            self.assertEqual(client.fetch_log_state.call_count, 2)
+            worker._party_state(game_state(), 18)
+            self.assertEqual(client.fetch_log_state.call_count, 3)
+
+    def test_cached_final_does_not_discard_live_timings_or_end_archive_refresh(self):
+        worker = LogMonitorWorker(Mock())
+        worker._turn_closures = Mock()
+        completed = []
+        worker.log_finalized.connect(completed.append)
+        archive = LogPageParser.parse(page([], finished=True))
+        final = {"ok": True, "is_over": True, "log": archive}
+        worker._finish_final("101", 0, dict(final, receipt=LogReceipt(1, 20, cached=True)), 1)
+        self.assertFalse(completed)
+        worker._turn_closures.record.assert_not_called()
+        self.assertIsNone(worker._take_final(1.5))
+        party, tries = worker._take_final(2)
+        worker._finish_final(party, tries, dict(final, receipt=LogReceipt(2, 20)), 2)
+        self.assertEqual(completed, [archive])
+        worker._turn_closures.record.assert_called_once_with(archive, None)
 
     def test_corrected_final_remains_current_while_presence_still_reports_finished_party(self):
         client = Mock()

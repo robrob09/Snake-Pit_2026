@@ -27,6 +27,7 @@ Desktop.ini
 
 # Portable app data, including credentials, the local log corpus, and caches
 AppData/
+/parser-corpus.zip
 auth.json
 settings.json
 anti_afk_messages.json

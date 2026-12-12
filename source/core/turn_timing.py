@@ -26,7 +26,7 @@ class LogReceipt:
 
 @dataclass(frozen=True)
 class Appearance:
-    """The last poll without a line and the first poll that returned it."""
+    """The last poll without a log line and the first poll that returned it."""
 
     before: LogReceipt
     first: LogReceipt
@@ -116,11 +116,6 @@ class LiveTurnTracker:
         prior = self._receipt if same_party else None
         if prior is not None and receipt.sampled_at <= prior.sampled_at:
             return False
-        window = None
-        if prior is not None:
-            max_gap = max(0.5, 2 * interval_ms / 1000 + (prior.rtt_ms + receipt.rtt_ms) / 2000 + 0.25)
-            if receipt.sampled_at - prior.sampled_at <= max_gap:
-                window = Appearance(prior, receipt)
         if log is previous:
             self._receipt = receipt
             return True
@@ -136,6 +131,11 @@ class LiveTurnTracker:
 
         openings = self._openings.setdefault(log.game_id, {})
         warnings = self._warnings.setdefault(log.game_id, {})
+        window = None
+        if prior is not None:
+            max_gap = max(0.5, 2 * interval_ms / 1000 + (prior.rtt_ms + receipt.rtt_ms) / 2000 + 0.25)
+            if receipt.sampled_at - prior.sampled_at <= max_gap:
+                window = Appearance(prior, receipt)
         if window is not None:
             active_before = _opening(previous, previous.phases[-1]) if previous.phases else None
             if active_before is not None and openings.get(active_before) is not None:

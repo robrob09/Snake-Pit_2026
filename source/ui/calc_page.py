@@ -2,18 +2,18 @@ from html import escape
 
 from PyQt5.QtCore import (
     QAbstractTableModel, QElapsedTimer, QEvent, QModelIndex, QPersistentModelIndex,
-    QRegularExpression, QSignalBlocker, QTimer, Qt, pyqtSignal,
+    QTimer, Qt, pyqtSignal,
 )
-from PyQt5.QtGui import QBrush, QColor, QFont, QFontMetrics, QPalette, QRegularExpressionValidator
+from PyQt5.QtGui import QBrush, QColor, QFont, QFontMetrics, QPalette
 from PyQt5.QtWidgets import (
-    QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QLineEdit, QPushButton, QStyle,
+    QAbstractItemView, QHBoxLayout, QHeaderView, QStyle,
     QStyledItemDelegate, QStyleOptionViewItem, QTableView, QToolTip, QVBoxLayout, QWidget,
 )
 
 from core.calc import CalcView
 from core.messages import Message
 
-from .controls import PopupComboBox, ResponsiveRow
+from .controls import PartySelector
 from .game_status import ROLE_NAMES, set_game_status
 from .language import Language, MessageLabel
 
@@ -281,33 +281,14 @@ class CalcPage(QWidget):
         super().__init__()
         self.language = language if language is not None else Language()
         self._view = CalcView((), "", (), "empty")
-        self._picker_items = ()
         self._table_content_width = 0
 
         root = QVBoxLayout(self)
         root.setContentsMargins(18, 12, 18, 12)
         root.setSpacing(4)
-        self.party_picker = PopupComboBox()
-        self.party_picker.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.party_picker.setMinimumContentsLength(8)
-        self.party_picker.setMaxVisibleItems(10)
-        self.party_picker.activated[int].connect(self._select_party)
-        self.party_picker.popup_closed.connect(lambda: QTimer.singleShot(0, self._update_picker))
-        header = ResponsiveRow()
-        header.row.addWidget(self.party_picker)
-        party_form = QHBoxLayout()
-        header.row.addLayout(party_form)
-        self.party_input = QLineEdit()
-        self.party_input.setValidator(QRegularExpressionValidator(QRegularExpression("[0-9]{1,20}"), self.party_input))
-        party_form.addWidget(self.party_input)
-        self.party_submit = QPushButton("✓")
-        self.party_submit.setObjectName("calcOpenLog")
-        self.party_submit.setFixedWidth(42)
-        self.party_submit.setEnabled(False)
-        self.party_input.textChanged.connect(self._update_submit_button)
-        self.party_input.returnPressed.connect(self._submit_party)
-        self.party_submit.clicked.connect(self._submit_party)
-        party_form.addWidget(self.party_submit)
+        header = self.party_controls = PartySelector(self.language, "Twilight Alley party")
+        self.party_picker, self.party_input, self.party_submit = header.picker, header.field, header.submit
+        header.party_selected.connect(self.party_selected)
         header.row.addStretch(1)
         self.in_game_label = MessageLabel(self.language)
         self.in_game_label.setWordWrap(True)
@@ -380,60 +361,13 @@ class CalcPage(QWidget):
 
     def _retranslate(self):
         tr = self.language.text
-        self.party_picker.setAccessibleName(tr("Twilight Alley party"))
-        party_number = tr("Party number")
-        self.party_input.setPlaceholderText(party_number)
-        self.party_input.setAccessibleName(party_number)
-        minimum_width = self.party_input.fontMetrics().horizontalAdvance(party_number) + 24
-        self.party_input.setMaximumWidth(max(164, minimum_width))
-        self.party_input.setMinimumWidth(minimum_width)
-        self.party_submit.setAccessibleName(tr("Open log"))
-        self.party_submit.setToolTip(tr("Open log"))
         self.in_game_label.setToolTip(tr("Round-trip time to the game server"))
         self.table.setAccessibleName(tr("Daytime lives of players"))
-        self._update_picker()
-
-    def _select_party(self, index):
-        value = self.party_picker.itemData(index)
-        if value:
-            self.party_selected.emit(value)
-
-    def _entered_party_id(self):
-        return self.party_input.text().lstrip("0") if self.party_input.hasAcceptableInput() else ""
-
-    def _update_submit_button(self):
-        self.party_submit.setEnabled(bool(self._entered_party_id()))
-
-    def _submit_party(self):
-        if party_id := self._entered_party_id():
-            self.party_input.clear()
-            self.party_selected.emit(party_id)
-
-    def _update_picker(self):
-        if self.party_picker.popup_open:
-            return
-        tr = self.language.text
-        items = []
-        for party in self._view.parties:
-            vip = f" {tr('VIP')}" if party.vip else ""
-            items.append((f"№{party.game_id}{vip}", party.game_id))
-        selected = self._view.game_id
-        if selected and all(value != selected for _, value in items):
-            items.append((f"№{selected}", selected))
-        items = tuple(items)
-        with QSignalBlocker(self.party_picker):
-            if items != self._picker_items:
-                self.party_picker.clear()
-                for text, value in items:
-                    self.party_picker.addItem(text, value)
-                self._picker_items = items
-            self.party_picker.setCurrentIndex(self.party_picker.findData(selected))
-            self.party_picker.setEnabled(bool(items))
 
     def set_presence_state(self, state):
         set_game_status(
             self.in_game_label, state.get("in_game", False), state.get("ping_ms"),
-            separator="  ", show_missing_ping=False,
+            show_missing_ping=False,
         )
 
     def set_status(self, text, is_error=False):
@@ -451,7 +385,7 @@ class CalcPage(QWidget):
         if view.game_id != self._view.game_id:
             self.table.scrollToTop()
         self._view = view
-        self._update_picker()
+        self.party_controls.present(view.parties, view.game_id)
         self.model.set_players(view.players)
         self.table.setVisible(bool(view.players))
         status = view.status.removesuffix("_incomplete")
@@ -467,7 +401,6 @@ class CalcPage(QWidget):
         self.set_status(message, is_error=view.status in {"not_found", "wrong_street", "unavailable"})
 
     def reset(self):
-        self.party_picker.hidePopup()
-        self.party_input.clear()
+        self.party_controls.reset()
         self.set_presence_state({})
         self.present(CalcView((), "", (), "empty"))

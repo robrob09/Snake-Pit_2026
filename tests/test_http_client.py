@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -7,6 +8,7 @@ import threading
 import time
 import unittest
 from unittest.mock import Mock, patch
+from urllib.parse import parse_qs
 
 import requests
 from PyQt5.QtCore import Qt
@@ -18,8 +20,8 @@ from test_log_parser import page, system
 from test_calc import game_html, hit, jail, listed
 from core.client import MafiaClient
 from core.http_policy import RequestBackoff, retry_after_seconds, transport_error
-from core.parser import LogPageParser
-from core.workers import LogMonitorWorker
+from core.parser import GamePageParser, LogPageParser
+from core.workers import FastVoteWorker, FinishOffWorker, LogMonitorWorker
 from ui.main_window import MainWindow
 
 
@@ -27,7 +29,53 @@ def vote_form(party_id):
     return f'<form name="form1"><input type="hidden" name="id_game" value="{party_id}"></form>'
 
 
+def day_form(enabled, status=None, *, include_form=True):
+    disabled = "" if enabled else "disabled"
+    controls = f"""<table><tr><td class="game_ramkat"><span>Анна</span></td></tr>
+    <tr><td class="game_ramkab"><input type="radio" name="vote" value="7" {disabled}></td></tr></table>"""
+    phase = "<table><tr><td>Чей ход:</td><td>Ход честных.</td></tr></table>"
+    role = (f'<table><tr><td><span class="text">Роль в игре:</span></td><td>{role_image(status)}'
+            '<span class="game2">Честный</span></td></tr></table>') if status else ""
+    form = vote_form("101").replace("</form>", f"{controls}</form>") if include_form else ""
+    return f"{form}{phase}{role}".encode()
+
+
+def role_image(status):
+    return f'<img src="https://st.mafiaonline.ru/images/roles_new/std/{status}/64/civilian_m.png">'
+
+
+class OwnVotingEvidenceTests(unittest.TestCase):
+    def test_role_icon_is_scoped_to_the_summary_or_the_authenticated_nickname(self):
+        markup = day_form(False).decode()
+        markup = markup.replace("<span>Анна</span>", f"<span>Анна</span>{role_image('alive')}")
+        markup = markup.replace("</tr></table></form>",
+                                f'</tr><tr><td class="game_ramkat"><span>Вера</span>{role_image("frozen")}</td></tr></table></form>')
+        self.assertIsNone(GamePageParser.parse(markup)["own_status"])
+        self.assertEqual(GamePageParser.parse(markup, display_name=" анна ")["own_status"], "alive")
+        self.assertEqual(GamePageParser.parse(markup, display_name="Вера")["own_status"], "frozen")
+        opponent = markup.replace(role_image("alive"), "")
+        self.assertIsNone(GamePageParser.parse(opponent, display_name="Анна")["own_status"])
+        for status in ("frozen", "dead", "jailed", "alive", "timeout", "left"):
+            with self.subTest(status=status):
+                form = day_form(False, status).decode().replace("roles_new", "roles/new")
+                self.assertEqual(GamePageParser.parse(form)["own_status"], status)
+        without_form = GamePageParser.parse(day_form(False, "frozen", include_form=False).decode())
+        self.assertEqual(without_form["own_status"], "frozen")
+        self.assertFalse(without_form["can_vote"])
+        without_form = GamePageParser.parse(day_form(False, "alive", include_form=False).decode())
+        self.assertEqual(without_form["own_status"], "alive")
+        self.assertFalse(without_form["can_vote"])
+
+
 class HttpPolicyTests(unittest.TestCase):
+    def test_overlapping_failure_does_not_shorten_retry_after(self):
+        schedule = RequestBackoff()
+        with patch("core.http_policy.time.monotonic", return_value=120.0) as clock:
+            schedule.fail("vote", status=500, retry_after=10)
+            clock.return_value += 1
+            self.assertEqual(schedule.fail("vote"), 9)
+            self.assertEqual(schedule.remaining("vote"), 9)
+
     def test_diagnostics_unwrap_transport_errors_without_exposing_details(self):
         dns = requests.ConnectionError(MaxRetryError(None, "/", reason=socket.gaierror(11001, "private hostname")))
         cases = (
@@ -45,10 +93,13 @@ class HttpPolicyTests(unittest.TestCase):
 
     def test_bounded_exponential_backoff_and_retry_after_date(self):
         schedule = RequestBackoff()
-        with patch("core.http_policy.time.monotonic", return_value=120.0):
+        with patch("core.http_policy.time.monotonic", return_value=120.0) as clock:
             self.assertEqual([schedule.fail("vote") for _ in range(8)], [0.5, 1, 2, 4, 8, 8, 8, 8])
             self.assertEqual(schedule.remaining("log"), 0)
-            schedule.success("vote")
+            schedule.success("vote", 119.9)
+            self.assertEqual(schedule.remaining("vote"), 8)
+            clock.return_value += 8
+            schedule.success("vote", clock.return_value)
             self.assertEqual(schedule.fail("vote"), 0.5)
             self.assertEqual(schedule.fail("log", status=429, retry_after=60), 60)
             self.assertEqual(schedule.remaining("presence"), 60)
@@ -63,6 +114,8 @@ class SharedPollTests(unittest.TestCase):
         self.client = MafiaClient()
         self.addCleanup(self.client.close)
         self.client.session = Mock()
+        self.client.presence_session = Mock()
+        self.client.vote_session = Mock()
         self.client.log_session = Mock()
 
     def test_readers_share_a_single_vote_request_and_refresh_after_action_or_party_change(self):
@@ -72,13 +125,12 @@ class SharedPollTests(unittest.TestCase):
         self.client.session.post.return_value = response(200, "")
 
         def get(url, **kwargs):
-            if url == self.client.ajax_url:
-                return response(200, f'{{"n":{party},"u":[]}}')
             started.set()
             release.wait(1)
             return response(200, vote_form(party))
 
-        self.client.session.get.side_effect = get
+        self.client.presence_session.get.side_effect = lambda *a, **k: response(200, f'{{"n":{party},"u":[]}}')
+        self.client.vote_session.get.side_effect = get
         self.client.fetch_presence_state()
         with ThreadPoolExecutor(2) as pool:
             fast = pool.submit(self.client.fetch_vote_state, reader="prefire", party_id=party)
@@ -88,27 +140,40 @@ class SharedPollTests(unittest.TestCase):
             self.assertEqual(fast.result()["game_id"], party)
             self.assertEqual(monitor.result()["game_id"], party)
 
-        def vote_calls():
-            return [call for call in self.client.session.get.call_args_list if call.args[0] == self.client.vote_url]
-
-        self.assertEqual(len(vote_calls()), 1)
+        self.assertEqual(self.client.vote_session.get.call_count, 1)
         self.assertTrue(self.client.send_vote(party, "7")["ok"])
         self.client.fetch_vote_state(reader="prefire", party_id=party)
-        self.assertEqual(len(vote_calls()), 2)
+        self.assertEqual(self.client.vote_session.get.call_count, 2)
         party = "202"
         self.assertEqual(self.client.fetch_game_state()["game_id"], party)
-        self.assertEqual(len(vote_calls()), 3)
+        self.assertEqual(self.client.vote_session.get.call_count, 3)
 
     def test_same_reader_keeps_its_refresh_schedule(self):
-        self.client.session.get.return_value = response(200, vote_form("101"))
+        self.client.vote_session.get.return_value = response(200, vote_form("101"))
         for _ in range(2):
             self.client.fetch_vote_state(reader="prefire", party_id="101")
-        self.assertEqual(self.client.session.get.call_count, 2)
+        self.assertEqual(self.client.vote_session.get.call_count, 2)
+
+    def test_cached_form_is_rejected_and_identical_html_is_parsed_once(self):
+        self.client.presence_session.get.return_value = response(200, '{"n":101,"u":[]}')
+        self.client.fetch_presence_state()
+        closed = response(200, day_form(False).decode())
+        opened = response(200, day_form(True).decode())
+        cached = response(200, day_form(True).decode())
+        cached.headers["Age"] = "0"
+        self.client.vote_session.get.side_effect = [closed, closed, cached, opened]
+        with patch.object(GamePageParser, "parse", wraps=GamePageParser.parse) as parse:
+            self.client.fetch_vote_state()
+            self.client.fetch_vote_state()
+            self.assertEqual(parse.call_count, 1)
+            self.assertFalse(self.client.fetch_vote_state()["ok"])
+            self.assertTrue(self.client.fetch_vote_state()["can_vote"])
+            self.assertEqual(parse.call_count, 2)
 
     def test_vote_form_cache_checks_expiry_after_waiting_for_the_session(self):
         clock = [50.0]
         entering = threading.Event()
-        self.client.session.get.return_value = response(200, vote_form("101"))
+        self.client.vote_session.get.return_value = response(200, vote_form("101"))
 
         def wait_for_vote():
             entering.set()
@@ -117,12 +182,12 @@ class SharedPollTests(unittest.TestCase):
         with patch("core.client.time.monotonic", side_effect=lambda: clock[0]), ThreadPoolExecutor(1) as pool:
             first = self.client.fetch_vote_state(reader="monitor", party_id="101", reuse=True)
             self.assertIs(self.client.fetch_vote_state(reader="monitor", party_id="101", reuse=True), first)
-            with self.client.lock:
+            with self.client._vote_lock:
                 pending = pool.submit(wait_for_vote)
                 self.assertTrue(entering.wait(1))
                 clock[0] += 0.3
             self.assertIsNot(pending.result(timeout=1), first)
-        self.assertEqual(self.client.session.get.call_count, 2)
+        self.assertEqual(self.client.vote_session.get.call_count, 2)
 
     def test_slow_log_parse_keeps_network_lane_available(self):
         parsing = threading.Event()
@@ -185,9 +250,14 @@ class LoopbackTests(unittest.TestCase):
     def setUp(self):
         self.client = MafiaClient()
         self.client.session.trust_env = False
+        self.client.presence_session.trust_env = False
+        self.client.vote_session.trust_env = False
         self.client.log_session.trust_env = False
         self.requests = []
         self.connections = []
+        self.exchanges = []
+        self.cookies = []
+        self.posts = []
         self.stalled = False
         self.log_body_delay = 0
         self.release_stall = threading.Event()
@@ -199,20 +269,27 @@ class LoopbackTests(unittest.TestCase):
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
 
+            def setup(self):
+                super().setup()
+                self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+
             def log_message(self, *args):
                 pass
 
             def do_GET(self):
+                test.cookies.append((self.path.split("?", 1)[0], self.headers.get("Cookie")))
                 result = test.get_result
                 self.reply(result(self.path.split("?", 1)[0]) if callable(result) else result)
 
             def do_POST(self):
-                self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+                test.posts.append((self.path, time.monotonic(), parse_qs(body.decode())))
                 self.reply(test.post_result)
 
             def reply(self, result):
                 test.requests.append((self.command, self.path.split("?", 1)[0]))
                 test.connections.append(self.client_address[1])
+                test.exchanges.append((self.command, self.path.split("?", 1)[0], self.client_address[1]))
                 if test.stalled:
                     test.release_stall.wait(1)
                     self.close_connection = True
@@ -287,15 +364,156 @@ class LoopbackTests(unittest.TestCase):
             time.sleep(0.004)
         self.assertTrue(condition())
 
+    def test_vote_post_does_not_wait_for_busy_presence_or_form(self):
+        self.assertTrue(self.client.fetch_presence_state()["ok"])
+        self.get_result = (200, day_form(True), {})
+        initial = self.client.fetch_vote_state()
+        reading_presence, reading_vote, release = (threading.Event() for _ in range(3))
+
+        def delayed(path):
+            (reading_presence if path == "/presence" else reading_vote).set()
+            release.wait(2)
+            return (200, b'{"n":101,"u":[]}', {}) if path == "/presence" else (200, day_form(True), {})
+
+        self.get_result = delayed
+        with ThreadPoolExecutor(3) as pool:
+            presence = pool.submit(self.client.fetch_presence_state)
+            vote = pool.submit(self.client.fetch_vote_state)
+            try:
+                self.assertTrue(reading_presence.wait(1))
+                self.assertTrue(reading_vote.wait(1))
+                deadline = time.monotonic() + 0.4
+                sent = pool.submit(self.client.send_vote, "101", "7", form_revision=initial["revision"],
+                                   deadline=deadline, reuse_poll_connection=True)
+                self.assertTrue(sent.result(timeout=0.5)["ok"])
+            finally:
+                release.set()
+            self.assertTrue(presence.result(timeout=1)["ok"])
+            self.assertEqual(vote.result(timeout=1)["error_kind"], "stale_form")
+        self.assertEqual(self.client.send_vote("101", "7", form_revision=initial["revision"])["error"], "vote form changed")
+        self.assertEqual(len(self.posts), 1)
+
+    def test_authenticated_reads_share_cookies_and_late_presence_cannot_restore_expired_session(self):
+        self.client.login_page = f"{self.client.site_url}/login"
+        self.client.auth_url = f"{self.client.site_url}/auth"
+        self.post_result = (200, b"", {"Set-Cookie": "local_session=test; Path=/"})
+        self.assertTrue(self.client.signin("local", "local")["ok"])
+        self.assertIn(("/presence", "local_session=test"), self.cookies)
+        reading, release = threading.Event(), threading.Event()
+
+        def reply(path):
+            if path == "/presence":
+                reading.set()
+                release.wait(2)
+                return 200, b'{"n":101,"u":[]}', {}
+            return 401, b"", {}
+
+        self.get_result = reply
+        with ThreadPoolExecutor(1) as pool:
+            pending = pool.submit(self.client.fetch_presence_state)
+            try:
+                self.assertTrue(reading.wait(1))
+                self.assertTrue(self.client.fetch_vote_state()["session_lost"])
+                self.assertIn(("/vote", "local_session=test"), self.cookies)
+            finally:
+                release.set()
+            self.assertTrue(pending.result(timeout=1)["session_lost"])
+        self.assertTrue(self.client.send_vote("101", "7")["session_lost"])
+        self.assertEqual([path for path, _, _ in self.posts], ["/auth"])
+
+    def test_prefire_can_use_an_open_form_while_finish_off_waits_for_the_announcement(self):
+        def get(path):
+            if path == "/log/101":
+                heading = '<span class="label label-success">Ход №&nbsp;1.</span>'
+                return 200, page([heading]).encode(), {}
+            if path == "/vote":
+                return 200, day_form(not self.posts, "alive"), {"Content-Type": "text/html; charset=utf-8"}
+            if path == "/chat":
+                return 200, '<script>const myName = "Анна";</script>'.encode(), {}
+            return 200, b'{"n":101,"u":[]}', {}
+
+        self.get_result = get
+        _, states = self.start_log_monitor(55)
+        self.await_sample(lambda: states and states[-1].get("turn_timing") and states[-1].get("can_vote"))
+        current = states[-1]
+        self.assertEqual(current["own_status"], "alive")
+        self.assertEqual(current["turn_timing"].phase.number, 1)
+        self.assertIsNone(current["turn_timing"].started_at)
+        self.assertFalse(current.get("finish_off_targets"))
+
+        prefire = FastVoteWorker(self.client)
+        prefire.set_interval_ms(55)
+        prefire.start_voting("A", ["Анна"], "101")
+        prefire.start()
+
+        def stop_prefire():
+            prefire.stop_thread()
+            self.assertTrue(prefire.wait(3000))
+
+        self.addCleanup(stop_prefire)
+        self.await_sample(lambda: bool(self.posts))
+        self.assertEqual([body for _, _, body in self.posts], [{"id_game": ["101"], "vote": ["7"]}])
+
+    def test_finish_off_sends_at_live_deadline_over_loopback(self):
+        opened = threading.Event()
+
+        def get(path):
+            if path == "/log/101":
+                day = ["Ход № 1.", system("59:00", "День начался.")] if opened.is_set() else []
+                return 200, page(day).encode(), {}
+            if path == "/vote":
+                return 200, day_form(opened.is_set()), {"Content-Type": "text/html; charset=utf-8"}
+            if path == "/chat":
+                return 200, b'<script>const myName = "Local player";</script>', {}
+            return 200, b'{"n":101,"u":[]}', {}
+
+        self.get_result = get
+        parse = LogPageParser.parse
+        shorter_turns = patch.object(LogPageParser, "parse", side_effect=lambda *a, **k: replace(parse(*a, **k), duration_seconds=2))
+        shorter_turns.start()
+        self.addCleanup(shorter_turns.stop)
+        monitor, states = self.start_log_monitor(45)
+        worker = FinishOffWorker(self.client)
+        plans, finished = [], []
+        monitor.game_state.connect(worker.update_game_state, Qt.DirectConnection)
+        worker.plan_changed.connect(lambda vote, at: plans.append(at), Qt.DirectConnection)
+        worker.vote_finished.connect(lambda *args: finished.append(args), Qt.DirectConnection)
+        worker.start()
+
+        def stop_worker():
+            worker.stop_thread()
+            self.assertTrue(worker.wait(3000))
+            monitor.game_state.disconnect(worker.update_game_state)
+
+        self.addCleanup(stop_worker)
+        self.await_sample(lambda: self.requests.count(("GET", "/log/101")) >= 3)
+        opened.set()
+        self.await_sample(lambda: states and states[-1].get("finish_off_targets") == ("Анна",))
+        timing = states[-1]["turn_timing"]
+        self.assertTrue(timing.observed_live)
+        self.assertIsNotNone(worker.start_voting(timing, "Анна", -350))
+        self.await_sample(lambda: bool(finished), timeout=3)
+        self.assertFalse(finished[0][2], finished[0][1])
+        _, sent_at, body = self.posts[0]
+        self.assertEqual(body, {"id_game": ["101"], "vote": ["7"]})
+        self.assertLess(abs(plans[-1] - (timing.started_at + 1.65)), 0.025)
+        self.assertGreaterEqual(sent_at, plans[-1])
+        self.assertLess(sent_at - plans[-1], 0.075)
+        self.assertEqual(len(self.posts), 1)
+        connection, = [peer for method, path, peer in self.exchanges if (method, path) == ("POST", "/vote")]
+        self.assertIn(("GET", "/vote", connection), self.exchanges)
+
     @patch("core.workers.TurnClosureLog")
     def test_blocked_first_vote_form_leaves_live_opening_and_log_cadence_available(self, _closure_log):
         blocked, release = threading.Event(), threading.Event()
         opening = []
+        form_requests = []
 
         def get(path):
             if path == "/chat":
                 return 200, b'<script>const myName = "Local player";</script>', {}
             if path == "/vote":
+                form_requests.append(time.monotonic())
                 blocked.set()
                 release.wait(3)
                 return 200, vote_form("101").encode(), {}
@@ -314,10 +532,41 @@ class LoopbackTests(unittest.TestCase):
             self.assertLess(abs(time.monotonic() - timing.started_at), 0.25)
             self.assertEqual(self.requests.count(("GET", "/vote")), 0)
             self.await_sample(lambda: self.requests.count(("GET", "/log/101")) >= 5)
+            self.await_sample(lambda: self.requests.count(("GET", "/presence")) >= 5)
         finally:
             release.set()
-        self.await_sample(lambda: self.requests.count(("GET", "/presence")) >= 5)
-        self.assertEqual(self.requests.count(("GET", "/vote")), 1)
+        self.await_sample(lambda: self.requests.count(("GET", "/vote")) >= 2, timeout=2)
+        self.assertGreaterEqual(form_requests[1] - form_requests[0], 0.90)
+        endpoints = ("/vote", "/log/101", "/presence")
+        peers = [{peer for method, path, peer in self.exchanges if method == "GET" and path == endpoint} for endpoint in endpoints]
+        self.assertTrue(all(len(connections) == 1 for connections in peers))
+        self.assertEqual(len(set.union(*peers)), len(endpoints))
+
+    def test_changing_refresh_interval_reschedules_the_background_form(self):
+        first_form, second_form = threading.Event(), threading.Event()
+
+        def get(path):
+            if path == "/vote":
+                (second_form if first_form.is_set() else first_form).set()
+                return 200, day_form(False), {}
+            if path == "/log/101":
+                return 200, page([]).encode(), {}
+            if path == "/chat":
+                return 200, b'<script>const myName = "Local player";</script>', {}
+            return 200, b'{"n":101,"u":[]}', {}
+
+        self.get_result = get
+        monitor, _ = self.start_log_monitor(100)
+        self.assertTrue(first_form.wait(1))
+        self.await_sample(lambda: ("GET", "/log/101") in self.requests)
+        before = {path: self.requests.count(("GET", path)) for path in ("/presence", "/log/101")}
+        monitor.set_interval_ms(5000)
+        self.assertFalse(second_form.wait(1.25))
+        for path, count in before.items():
+            self.assertEqual(self.requests.count(("GET", path)), count, path)
+        monitor.set_interval_ms(100)
+        self.assertTrue(second_form.wait(1))
+        self.await_sample(lambda: all(self.requests.count(("GET", path)) > count for path, count in before.items()))
 
     @patch("core.workers.TurnClosureLog")
     def test_previous_archive_and_presence_timeout_leave_current_public_log_available(self, _closure_log):

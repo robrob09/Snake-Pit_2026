@@ -131,7 +131,8 @@ def read_turn_phase(log: LogSnapshot) -> TurnPhase:
     if opening is None:
         return TurnPhase(number, phase)
     key = event_key(opening) if announcement is not None and opening.clock else None
-    return TurnPhase(number, phase, key, opening.at, occurrences[number, phase] or 1, opening.index)
+    server_second = opening.at if key is not None else None
+    return TurnPhase(number, phase, key, server_second, occurrences[number, phase] or 1, opening.index)
 
 
 def _estimate_start(log, phase, receipt):

@@ -48,6 +48,10 @@ class LogParserTests(unittest.TestCase):
         self.assertEqual((vote.kind, vote.actor, vote.target, vote.turn, vote.at), ("vote", "Анна", "A La Magnifique", 1, 3601))
         self.assertEqual(log.phases[-1].opened_at, 3598)
 
+    def test_recognizes_the_day_announcement_with_an_attention_prefix(self):
+        log = LogPageParser.parse(page(["Ход № 1.", system("59:00", "Внимание, день начался!")]))
+        self.assertEqual((log.events[-1].kind, log.events[-1].reason, log.events[-1].turn), ("phase", "day", 1))
+
     def test_late_row_from_previous_hour_does_not_add_a_second_rollover(self):
         log = LogPageParser.parse(page([
             "Ход № 1.",

@@ -69,14 +69,14 @@ class TurnTrackerTests(unittest.TestCase):
         results = self.observe(result_rows, 120.4, 10.5)
         chat = self.observe([*result_rows, "00:00 [Анна] Всем привет"], 120.6, 10.7)
         self.assertFalse(marker.observed_live)
-        self.assertTrue(marker.estimated)
+        self.assertIsNone(marker.started_at)
         self.assertTrue(announced.observed_live)
         self.assertAlmostEqual(announced.started_at, 10.180)
         self.assertEqual(announced, results)
         self.assertEqual(chat, results)
         self.assertAlmostEqual(results.click_at(-1043, 40) - 10.5, 118.617)
 
-    def test_numbered_heading_can_supply_an_approximate_time_without_the_announcement(self):
+    def test_numbered_heading_cannot_supply_a_time_without_the_announcement(self):
         rows = [*DAY_1, CLOSE, NIGHT, system("02:00", "Честный Борис убит мафией.")]
         night = self.observe(rows, 240, 70)
         self.assertEqual(night.phase.name, "night")
@@ -84,8 +84,7 @@ class TurnTrackerTests(unittest.TestCase):
         self.assertEqual(day.phase.number, 2)
         self.assertIsNone(day.phase.opening_key)
         self.assertFalse(day.observed_live)
-        self.assertTrue(day.estimated)
-        self.assertAlmostEqual(day.started_at, 69.98, places=5)
+        self.assertIsNone(day.started_at)
 
     def test_announcement_can_precede_the_numbered_turn(self):
         self.observe([], 119.9, 10)
@@ -94,6 +93,16 @@ class TurnTrackerTests(unittest.TestCase):
         self.assertEqual(first.phase.number, second.phase.number)
         self.assertTrue(second.observed_live)
         self.assertAlmostEqual(second.started_at, 10.030)
+
+    def test_highlighted_heading_waits_for_the_system_announcement(self):
+        self.observe([], 119.9, 10)
+        rows = ['<span class="label label-success">Ход №&nbsp;1.</span>']
+        heading = self.observe(rows, 120, 10.1)
+        self.assertEqual(heading.phase.number, 1)
+        self.assertIsNone(heading.started_at)
+        confirmed = self.observe([*rows, DAY_1[1]], 120.2, 10.3)
+        self.assertTrue(confirmed.observed_live)
+        self.assertAlmostEqual(confirmed.started_at, 10.180)
 
     def test_joining_midday_estimates_start_across_hour_rollover(self):
         duration = system("58:01", "Внимание! Длительность хода в данной партии — 3 минуты.")
@@ -277,7 +286,7 @@ class FinishOffPingTests(unittest.TestCase):
         worker.vote_finished.connect(lambda _, message, error: messages.append((message, error)))
         worker.update_game_state(with_timing(day, vote_ping_ms=400))
         vote = worker.start_voting(day, "Анна", offset)
-        with patch.object(worker, "_wait_until", return_value=False):
+        with patch("core.workers.time.monotonic", return_value=23.026), patch.object(worker, "_wait_until", return_value=False):
             prepared = worker._prepare_vote(vote, day, offset, 0.17)
         if expected is None:
             self.assertIsNone(prepared)
@@ -311,10 +320,10 @@ class FinishOffWorkerTests(unittest.TestCase):
         self.client = MafiaClient()
         self.addCleanup(self.client.close)
         self.client.session = Mock()
+        self.client.presence_session = Mock()
         self.client.log_session = Mock()
-        self.client.session.get.return_value = response(200, '{"n":101,"u":[]}')
+        self.client.presence_session.get.return_value = response(200, '{"n":101,"u":[]}')
         self.client.fetch_presence_state()
-        self.client.session.get.reset_mock()
         self.client.session.get.return_value = response(200, VOTE_FORM)
         self.client.log_session.get.return_value = response(200, page(DAY_1))
         self.client.session.post.return_value = response(200, "")
@@ -513,6 +522,51 @@ class FinishOffWorkerTests(unittest.TestCase):
         self.assertEqual(self.results, [(FinishOffWorker.TOO_LATE, True)])
         self.client.session.post.assert_not_called()
 
+    def test_form_returned_after_deadline_skips_the_final_log_request(self):
+        def delayed_form(*args, **kwargs):
+            time.sleep(0.35)
+            return response(200, VOTE_FORM)
+
+        self.client.session.get.side_effect = delayed_form
+        self.arm()
+        self.assertTrue(self.finished.wait(2))
+        self.assertEqual(self.results, [(FinishOffWorker.TOO_LATE, True)])
+        self.client.session.get.assert_called_once()
+        self.client.log_session.get.assert_not_called()
+        self.client.session.post.assert_not_called()
+
+    def test_log_connection_busy_past_deadline_does_not_queue_an_extra_request(self):
+        with self.client.log_lock:
+            self.arm()
+            self.assertTrue(self.finished.wait(1))
+        self.assertEqual(self.results, [(FinishOffWorker.TOO_LATE, True)])
+        self.client.session.get.assert_called_once()
+        self.client.log_session.get.assert_not_called()
+        self.client.session.post.assert_not_called()
+
+    def test_action_connection_busy_past_deadline_does_not_queue_a_form(self):
+        with self.client.lock:
+            self.arm()
+            self.assertTrue(self.finished.wait(1))
+        self.assertEqual(self.results, [(FinishOffWorker.TOO_LATE, True)])
+        self.client.session.get.assert_not_called()
+        self.client.log_session.get.assert_not_called()
+        self.client.session.post.assert_not_called()
+
+    def test_late_log_does_not_trigger_a_nickname_request(self):
+        def delayed_log(*args, **kwargs):
+            time.sleep(0.16)
+            return response(200, page([*DAY_1, system("00:05", "Анна хочет отправить в тюрьму Борис")]))
+
+        self.client.session.get.return_value = response(200, VOTE_FORM.replace('type="radio"', 'type="radio" disabled'))
+        self.client.log_session.get.side_effect = delayed_log
+        self.arm()
+        self.assertTrue(self.finished.wait(2))
+        self.assertEqual(self.results, [(FinishOffWorker.TOO_LATE, True)])
+        self.client.session.get.assert_called_once()
+        self.client.log_session.get.assert_called_once()
+        self.client.session.post.assert_not_called()
+
     def test_an_uncertain_post_is_never_retried(self):
         self.client.session.post.side_effect = requests.ReadTimeout()
         self.arm()
@@ -616,6 +670,7 @@ class FinishOffUiTests(unittest.TestCase):
                 window = MainWindow()
             client = window.client
             client.session, client.log_session = Mock(), Mock()
+            client.presence_session, client.vote_session = Mock(), Mock()
             archive = Mock()
             archive.fetch_display_name_for.return_value = {"ok": True, "nickname": "Борис"}
             client.calc_reader = Mock(return_value=archive)
@@ -632,7 +687,7 @@ class FinishOffUiTests(unittest.TestCase):
                 reply.headers["Date"] = formatdate(WALL_START + wall, usegmt=True)
                 return reply
 
-            client.session.get.side_effect = authenticated
+            client.presence_session.get.side_effect = client.vote_session.get.side_effect = authenticated
             client.log_session.get.side_effect = public_log
             window.show()
             window._set_session_shell(True)
@@ -676,6 +731,7 @@ class FinishOffUiTests(unittest.TestCase):
             client = window.client
             client.session = Mock()
             client.log_session = Mock()
+            client.presence_session, client.vote_session = Mock(), Mock()
             client.calc_reader = Mock()
             client.calc_reader.return_value.fetch_display_name_for.return_value = {"ok": True, "nickname": "Борис"}
             current = [], 119.9
@@ -692,7 +748,7 @@ class FinishOffUiTests(unittest.TestCase):
                 reply.headers["Date"] = formatdate(WALL_START + time_elapsed, usegmt=True)
                 return reply
 
-            client.session.get.side_effect = authenticated
+            client.presence_session.get.side_effect = client.vote_session.get.side_effect = authenticated
             client.log_session.get.side_effect = public_log
             window.show()
             window._set_session_shell(True)
@@ -708,7 +764,8 @@ class FinishOffUiTests(unittest.TestCase):
                 window.anti_afk_action.trigger()
                 current = DAY_1[:1], 120.0
                 self.wait_for(lambda: finish.turn_timing.phase.name == "day")
-                self.assertTrue(finish.turn_timing.estimated)
+                self.assertIsNone(finish.turn_timing.started_at)
+                self.assertFalse(finish.start_button.isEnabled())
                 current = DAY_1, 120.2
                 self.wait_for(lambda: finish.turn_timing.observed_live)
                 window.finish_off_action.trigger()
