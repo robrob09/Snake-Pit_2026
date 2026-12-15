@@ -29,6 +29,7 @@ BOSS_LABELS = {
     "waiting": "No boss turn in the log yet",
     "no_boss": "No boss in this party",
     "idle": "No freeze this turn",
+    "no_freeze_by_votes": "No freeze this turn. With a freeze, voting would have closed earlier",
     "boss_turn": "Boss’s turn",
     "acted": "Boss acted",
     "failed": "Boss could not freeze anyone",
@@ -88,6 +89,7 @@ def _turn_row(turns, key):
 def _summary(view, players, tr, *, own_name="", own_status=None):
     assessment = view.assessment
     confirmed = {p.name for p in assessment.confirmed}
+    retired = {p.name: p.reason for p in assessment.eliminated}
     departed = {p.name: p.reason for p in assessment.eliminated if p.confirmed}
     possible_deaths = {p.name for p in assessment.eliminated if not p.confirmed and p.reason == "death"}
     past = set(departed)
@@ -96,46 +98,41 @@ def _summary(view, players, tr, *, own_name="", own_status=None):
         past.update(confirmed)
         confirmed.clear()
     own = next((name for name in players if name.casefold() == own_name.casefold()), "") if own_name else ""
-    personal_frozen = bool(own and own_status == "frozen" and own not in past and own not in possible_deaths)
-    personally_clear = bool(own and own_status == "alive" and own in (confirmed | pending) and own not in possible_deaths)
-    if personal_frozen:
-        confirmed.add(own)
-        pending.discard(own)
-    elif personally_clear:
+    personally_clear = (
+        own_status == "alive" and not view.departure_snapshot
+        and own in (confirmed | pending) and own not in retired
+    )
+    unique = assessment.unique_target
+    if personally_clear:
         own_was_candidate = own in pending
         confirmed.discard(own)
         pending.discard(own)
-        if own_was_candidate and len(pending) == 1 and not (confirmed or past or possible_deaths or assessment.absence_possible):
-            confirmed.update(pending)
-            pending.clear()
-    unique = len(confirmed) == 1 and not (past or pending or assessment.absence_possible)
+        if own == unique:
+            unique = ""
+        remaining = pending | (retired.keys() - past)
+        if own_was_candidate and len(remaining) == 1 and not (confirmed or past or assessment.absence_possible):
+            unique = next(iter(remaining))
+            if unique in retired:
+                departed[unique] = retired[unique]
+                past.add(unique)
+            else:
+                confirmed.add(unique)
+            pending.discard(unique)
     cards = {}
     exact, possible, previous = [], [], []
     for name in players:
         if name in confirmed:
-            if name == own and personal_frozen:
-                note = tr("You · role icon")
-                cards[name] = "confirmed", note, True
-                exact.append(f"[{name}] ({note})")
-            else:
-                cards[name] = "confirmed" if unique else "known", ""
-                exact.append(f"[{name}]")
+            cards[name] = "confirmed" if name == unique else "known", ""
+            exact.append(f"[{name}]")
         elif name in pending:
             note = tr("may have died while frozen") if name in possible_deaths else ""
-            if not note and personal_frozen:
-                note = tr("No activity")
-                cards[name] = "possible", note, True
-                possible.append(f"[{name}] ({note})")
-            else:
-                cards[name] = "possible", note
-                possible.append(f"({note}) [{name}]" if note else f"[{name}]")
+            cards[name] = "possible", note
+            possible.append(f"({note}) [{name}]" if note else f"[{name}]")
         elif name in past:
             note = tr(DEPARTURE_REASONS[departed[name]]) if name in departed else tr("The freeze was lifted")
-            cards[name] = "historical", note
+            cards[name] = "confirmed" if name == unique else "historical", note
             previous.append(f"[{name}] ({note})" if name in departed else f"[{name}]")
-    if personal_frozen:
-        cards = {own: cards.pop(own), **cards}
-    elif personally_clear:
+    if personally_clear:
         cards[own] = "quiet", tr("No activity"), True
 
     parts = []
@@ -143,7 +140,7 @@ def _summary(view, players, tr, *, own_name="", own_status=None):
         parts.append(tr(BOSS_LABELS[view.status]) + ".")
         if view.released_on_departure:
             parts.append(tr("The freeze was lifted."))
-    role = None if personal_frozen else ROLE_NAMES.get(assessment.role)
+    role = ROLE_NAMES.get(assessment.role)
     if role and (exact or possible):
         heading = "{role} was frozen" if view.departure_snapshot else "{role} is frozen"
         parts.append(tr(heading, role=tr(role)) + ": " + tr(" or ").join(exact or possible))
@@ -154,7 +151,7 @@ def _summary(view, players, tr, *, own_name="", own_status=None):
         if possible:
             heading = tr("Possible freeze" if len(possible) == 1 else "Possible freezes")
             parts.append(heading + ": " + ", ".join(possible))
-            if assessment.absence_possible and not (view.departure_snapshot or personal_frozen):
+            if assessment.absence_possible and not view.departure_snapshot:
                 reason = "Boss may not have acted" if view.status == "uncertain" else "The freeze is not yet confirmed"
                 parts.append(tr(reason) + ".")
     if possible and view.departure_snapshot:

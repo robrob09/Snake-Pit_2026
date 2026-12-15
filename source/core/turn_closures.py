@@ -4,18 +4,17 @@ from dataclasses import dataclass
 import logging
 from math import ceil, floor
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from threading import Lock
 import time
 
 from .finish_off import is_day_end, phase_duration
 from .freeze import FreezeTracker
 from .log_parser import LogEvent
-from .paths import get_user_data_path
+from .paths import TIMEOUT_CSV, atomic_output, file_lock, get_user_data_path
 from .turn_timing import LiveTurnTracker, event_key, turn_boundary
 
 
-FILENAME = "turn_timeouts_live.csv"
+FILENAME = TIMEOUT_CSV
 _FIELDS = (
     "party_id", "turn", "phase", "occurrence", "timer_s", "elapsed_ms",
     "offset_ms", "offset_min_ms", "offset_max_ms", "start_seen_monotonic_ms", "warning_seen_monotonic_ms",
@@ -27,6 +26,27 @@ _YAKUZA = {"yakuza", "ninja", "samurai"}
 _DEPARTURES = {"death", "jail", "automatic_jail", "timeout", "exit"}
 _FILE_LOCK = Lock()
 _LOGGER = logging.getLogger(__name__)
+
+
+def export_logs(destination):
+    """Copy one complete journal generation, never a directory or a user-selected source."""
+    path = get_user_data_path(FILENAME)
+    destination = Path(destination)
+    if destination.suffix.lower() != ".csv" or destination.is_symlink():
+        raise OSError("Choose a CSV file")
+    # On Windows even a reader can prevent an atomic replace. Release the
+    # journal before transferring the snapshot to a potentially slow drive.
+    with file_lock(path, timeout_ms=1000):
+        if path.is_symlink() or not path.is_file():
+            raise OSError("No regular journal file")
+        if destination.exists() and destination.samefile(path):
+            raise OSError("Cannot replace the live journal")
+        snapshot = path.read_bytes()
+    header = ",".join(_FIELDS).encode("ascii")
+    if not snapshot.startswith((header + b"\n", header + b"\r\n")):
+        raise OSError("Unexpected CSV header")
+    with atomic_output(destination) as file:
+        file.write(snapshot)
 
 
 @dataclass(frozen=True)
@@ -248,13 +268,15 @@ class TimingCsv:
         try:
             self._append(rows)
         except (OSError, UnicodeError, csv.Error) as exc:
-            _LOGGER.warning("Could not write %s: %s", self.filename, exc)
+            _LOGGER.warning("Could not write %s (%s)", self.filename, type(exc).__name__)
             return False
         return True
 
     def _append(self, rows):
         path = get_user_data_path(self.filename)
-        with _FILE_LOCK:
+        with _FILE_LOCK, file_lock(path):
+            if path.is_symlink():
+                raise OSError("Invalid journal path")
             try:
                 with path.open(encoding="utf-8", newline="") as file:
                     reader = csv.reader(file)
@@ -268,15 +290,8 @@ class TimingCsv:
             added = [row for key, row in rows.items() if key not in existing]
             if not added:
                 return
-            temp = None
-            try:
-                with NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", newline="", delete=False) as file:
-                    temp = Path(file.name)
-                    writer = csv.writer(file, lineterminator="\n")
-                    writer.writerow(self.fields)
-                    writer.writerows(previous)
-                    writer.writerows(added)
-                temp.replace(path)
-            finally:
-                if temp is not None:
-                    temp.unlink(missing_ok=True)
+            with atomic_output(path, mode="w", encoding="utf-8", newline="") as file:
+                writer = csv.writer(file, lineterminator="\n")
+                writer.writerow(self.fields)
+                writer.writerows(previous)
+                writer.writerows(added)

@@ -27,4 +27,8 @@ where = ["source"]
 include = [
     "core*",
     "ui*",
+    "resources",
 ]
+
+[tool.setuptools.package-data]
+resources = ["icons/*.svg", "icons/*.png", "icons/*.ico", "default_anti_afk_messages.json", "party-start.mp3"]

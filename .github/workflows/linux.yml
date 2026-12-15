@@ -1,0 +1,38 @@
+name: Linux x86-64
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build and audio dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-venv libpython3.10 binutils \
+            libgl1 libegl1 libxcomposite1 libxkbcommon-x11-0 libxcb-xinerama0 libxcb-icccm4 libxcb-image0 \
+            libxcb-keysyms1 libxcb-render-util0 libasound2 libpulse-mainloop-glib0 \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-pulseaudio
+          /usr/bin/python3 -m venv .venv
+          .venv/bin/python -m pip install -r requirements.txt pyinstaller==6.22.3
+          .venv/bin/python -m pip check
+      - name: Run offline tests
+        run: XDG_DATA_HOME="$RUNNER_TEMP/test-data" .venv/bin/python -m unittest discover -s tests
+      - name: Build and smoke-test the standalone executable
+        run: |
+          .venv/bin/python scripts/build_portable.py
+          cd "$RUNNER_TEMP"
+          timeout 45 "$GITHUB_WORKSPACE/dist/linux-x86_64/SnakePit" --smoke-test
+          tar -czf "$GITHUB_WORKSPACE/dist/SnakePit-linux-x86_64.tar.gz" -C "$GITHUB_WORKSPACE/dist/linux-x86_64" SnakePit
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SnakePit-linux-x86_64
+          path: dist/SnakePit-linux-x86_64.tar.gz
+          if-no-files-found: error

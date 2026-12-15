@@ -623,7 +623,7 @@ class MafiaClient:
                         return self._error("log reverted to an active party")
                     if self._older_active_log(log, previous):
                         return self._error("server returned an older log", error_kind="older_log")
-                timeline = build_freeze_timeline(log)
+                timeline = build_freeze_timeline(log, public_only=not log.is_over)
             if not receipt.cached and (cached is None or cached[3] < sequence):
                 self._log_cache[game_id] = digest, log, timeline, sequence, receipt
                 if len(self._log_cache) > self._log_cache_size:

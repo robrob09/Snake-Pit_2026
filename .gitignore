@@ -31,6 +31,7 @@ AppData/
 auth.json
 settings.json
 anti_afk_messages.json
+turn_timeouts_live.csv
 *.log
 .env
 .env.*

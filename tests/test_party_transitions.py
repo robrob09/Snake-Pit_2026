@@ -253,7 +253,7 @@ class ArchivedTransitionTests(unittest.TestCase):
         page = self.window.find_freeze_page
         live_state = dict(game_state(), log=live, freeze_timeline=timeline, nickname="Вера", own_status="frozen")
         self.window._publish_game_state(live_state)
-        self.assertEqual(page._cards["Вера"].property("freezeState"), "confirmed")
+        self.assertEqual(page._cards["Вера"].property("freezeState"), "possible")
         self.window._publish_game_state(dict(live_state, own_status="alive"))
         self.assertEqual(page._cards["Вера"].property("freezeState"), "quiet")
         self.assertEqual(page._cards["Даша"].property("freezeState"), "confirmed")
@@ -281,7 +281,7 @@ class ArchivedTransitionTests(unittest.TestCase):
         self.calc._poll(4)
         self.assertTrue(page.auto_advance.isChecked())
         self.assertEqual((page.party_id, page.turn_picker.currentData()), ("101", ("day", 2)))
-        self.assertEqual(page._cards["Вера"].property("freezeState"), "confirmed")
+        self.assertEqual(page._cards["Вера"].property("freezeState"), "possible")
 
     def test_calc_switches_real_rosters_and_drops_previous_party_responses(self):
         a, b = self.archive(4449136), self.archive(4698887)

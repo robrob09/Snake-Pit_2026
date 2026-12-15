@@ -1,3 +1,3 @@
 @echo off
-python scripts\build_portable.py
+python "%~dp0build_portable.py" %*
 pause

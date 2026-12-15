@@ -1,5 +1,4 @@
 import json
-import os
 
 from PyQt5.QtCore import Qt, pyqtSignal
 from PyQt5.QtWidgets import (
@@ -14,6 +13,7 @@ from PyQt5.QtWidgets import (
 )
 
 from core.help_content import MESSAGE_EDITOR_HELP
+from core.paths import file_lock, write_json
 from .controls import resize_to_screen
 from .language import Language, MessageLabel
 
@@ -105,7 +105,9 @@ class AntiAfkMessagesEditorDialog(QDialog):
         try:
             with open(self.messages_path, "r", encoding="utf-8") as file:
                 raw_content = file.read()
+            self._disk_text = raw_content
         except (OSError, UnicodeError):
+            self._disk_text = None
             raw_content = json.dumps(self.default_messages, ensure_ascii=False, indent=2)
 
         self.editor.blockSignals(True)
@@ -165,12 +167,18 @@ class AntiAfkMessagesEditorDialog(QDialog):
             return False
 
         try:
-            parent_dir = os.path.dirname(self.messages_path)
-            if parent_dir:
-                os.makedirs(parent_dir, exist_ok=True)
-            with open(self.messages_path, "w", encoding="utf-8") as file:
-                json.dump(payload, file, ensure_ascii=False, indent=2)
-        except OSError:
+            with file_lock(self.messages_path):
+                try:
+                    with open(self.messages_path, encoding="utf-8") as file:
+                        current = file.read()
+                except FileNotFoundError:
+                    current = None
+                if current != self._disk_text:
+                    self._show_error("Messages changed in another window. Reopen the editor before saving.")
+                    return False
+                write_json(self.messages_path, payload)
+                self._disk_text = json.dumps(payload, ensure_ascii=False, indent=2)
+        except (OSError, UnicodeError):
             self._show_error(self.SAVE_ERROR_TEXT)
             return False
 

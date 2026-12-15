@@ -1,8 +1,9 @@
 import sys
 
 from PyQt5.QtCore import Qt
-from PyQt5.QtWidgets import QApplication
+from PyQt5.QtWidgets import QApplication, QMessageBox
 
+from core.paths import APP_NAME, migrate_legacy_data
 from ui.main_window import MainWindow
 
 
@@ -22,9 +23,19 @@ def main():
     QApplication.setAttribute(Qt.AA_UseHighDpiPixmaps)
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)
+    app.setApplicationName(APP_NAME)
     configure_app_font(app)
 
-    window = MainWindow()
+    if sys.platform == "linux" and "--smoke-test" in sys.argv:
+        from ui.smoke import run_smoke_test
+        return run_smoke_test(app)
+
+    try:
+        migrate_legacy_data()
+        window = MainWindow()
+    except OSError:
+        QMessageBox.critical(None, APP_NAME, "Could not prepare user data. Check folder permissions and try again.")
+        return 1
     window.show()
     return app.exec_()
 

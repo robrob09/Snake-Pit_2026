@@ -154,6 +154,59 @@ def possible_at_closure(street, voters, ballots, options, ending):
 
 
 class FreezeClosureMatrixTests(unittest.TestCase):
+    def test_sixth_hit_would_close_game_4720586_if_a_living_player_were_frozen(self):
+        # Turn 2 began with 12 living players. The seventh hit was accepted five
+        # seconds after the sixth on the same target. Other public chat is omitted.
+        roster = ("kaizer", "HUGO", "Ирэн на белой Ауди", "_ИМПЕРАТОР_", "slavikoff777", "чичич",
+                  "Ирландец", "poverty", "лютый", "Кофе с собой", "мамай", "flop", "весельчакджо")
+        morning = [
+            *DAY_1, event_at(205, "Наступила ночь. Ход босса."),
+            event_at(264, "Ход мафии, врача, маньяка."), "05:13 [весельчакджо] .", "05:13 [poverty] .",
+            event_at(318, "Врач весельчакджо убит."), "Ход № 2.", event_at(318, "Наступил день."),
+        ]
+        hits = [
+            event_at(at, f"{name} нанёс удар по репутации жителя города _ИМПЕРАТОР_ −{damage}")
+            for name, at, damage in (("мамай", 337, 7), ("flop", 364, 6), ("Кофе с собой", 368, 6),
+                                     ("Ирландец", 377, 5), ("poverty", 386, 6), ("лютый", 387, 3))
+        ]
+        hits.insert(1, event_at(357, "_ИМПЕРАТОР_ нанёс удар по репутации жителя города мамай −3"))
+        hits.insert(5, "06:18 [Ирэн на белой Ауди] .")
+        warning = event_at(393, "Внимание! Сейчас будет следующий ход.")
+        finish = [
+            event_at(400, "Бандит _ИМПЕРАТОР_ имеет очень низкую репутацию в городе. Он отправляется в тюрьму."),
+            event_at(400, "Ход комиссара."), event_at(443, "Наступила ночь. Ход босса."),
+            event_at(454, "Ход мафии, маньяка."), "Ход № 3.", event_at(481, "Наступил день."),
+        ]
+        for gap in (None, 0, 1, 2, 3, 5):
+            for silent_victim in (False, True):
+                with self.subTest(gap=gap, silent_victim=silent_victim):
+                    rows = list(morning)
+                    if silent_victim:
+                        rows.remove("05:13 [весельчакджо] .")
+                        rows[-3] = event_at(318, "Честный весельчакджо убит.")
+                    rows.extend(hits)
+                    if gap is not None:
+                        rows.append(event_at(387 + gap, "HUGO нанёс удар по репутации жителя города _ИМПЕРАТОР_ −6"))
+                    for tail in ([], [warning, *finish]):
+                        log = transcript([*rows, *tail], game_id=4720586, street=TWILIGHT, players=roster, roles=None)
+                        view = build_freeze_timeline(log, public_only=True).turns[1].view
+                        if gap == 5:
+                            self.assertEqual(view.assessment.possible, ())
+                            self.assertEqual(view.assessment.no_freeze, not silent_victim)
+                            if not silent_victim:
+                                self.assertEqual(view.status, "no_freeze_by_votes")
+                                self.assertEqual(_summary(view, roster, PUBLIC.text), (
+                                    "Мороза не было. При морозе ход закрылся бы раньше.", {},
+                                ))
+                        else:
+                            expected = {"kaizer", "slavikoff777", "чичич"}
+                            if gap is None:
+                                expected.add("HUGO")
+                            self.assertEqual({player.name for player in view.assessment.possible}, expected)
+                            self.assertFalse(view.assessment.no_freeze)
+                        self.assertEqual({p.name for p in view.assessment.eliminated},
+                                         {"весельчакджо"} if silent_victim else set())
+
     def test_vote_after_an_early_warning_clears_its_author_without_proving_the_reason(self):
         victim = "Погибший"
         remaining = "Егор"

@@ -2,9 +2,14 @@ import os
 import sys
 
 from PyQt5.QtCore import QBuffer, QIODevice, QUrl, Qt
-from PyQt5.QtMultimedia import QMediaContent, QMediaPlayer
 
-from core.paths import get_resource_path, get_user_data_path
+try:
+    from PyQt5.QtMultimedia import QMediaContent, QMediaPlayer
+except (ImportError, OSError):
+    # QtMultimedia can be installed without its native audio libraries.
+    QMediaPlayer = None
+
+from core.paths import atomic_output, file_lock, get_resource_path, get_user_data_path, is_frozen
 
 
 class PartyStartSound:
@@ -19,17 +24,17 @@ class PartyStartSound:
         try:
             path = get_user_data_path("party-start.mp3")
             if not path.exists():
-                sound = self._default_file.read_bytes()
-                try:
-                    with path.open("xb") as file:
-                        file.write(sound)
-                except FileExistsError:
-                    pass
+                with file_lock(path):
+                    if not path.exists():
+                        with atomic_output(path, overwrite=False) as file:
+                            file.write(self._default_file.read_bytes())
             return path
         except OSError:
             return self._default_file
 
     def play(self):
+        if QMediaPlayer is None:
+            return
         path = self._sound_file()
         try:
             audio = path.read_bytes()
@@ -38,7 +43,17 @@ class PartyStartSound:
         if self._player is None:
             if sys.platform == "win32":
                 os.environ.setdefault("QT_MULTIMEDIA_PREFERRED_PLUGINS", "windowsmediafoundation")
-            self._player = QMediaPlayer(self._parent, QMediaPlayer.StreamPlayback)
+            elif sys.platform == "linux" and is_frozen():
+                # Loading host plugins with a different GStreamer ABI can break playback.
+                plugins = get_resource_path("gstreamer-1.0")
+                os.environ.setdefault("GST_PLUGIN_SYSTEM_PATH_1_0", str(plugins))
+                os.environ.setdefault("GST_REGISTRY_1_0", str(plugins.parent / "gst-registry.bin"))
+                os.environ.setdefault("GST_REGISTRY_FORK", "no")
+            player = QMediaPlayer(self._parent, QMediaPlayer.StreamPlayback)
+            if not player.isAvailable():
+                player.deleteLater()
+                return
+            self._player = player
             self._player.setVolume(35)
             self._player.mediaStatusChanged.connect(self._release_finished_media, Qt.QueuedConnection)
         self.stop()

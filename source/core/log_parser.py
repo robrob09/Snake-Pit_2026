@@ -2,6 +2,7 @@ from collections import Counter
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 import re
+import unicodedata
 
 from selectolax.lexbor import LexborHTMLParser
 
@@ -48,7 +49,7 @@ BOT = "омоновец"
 
 
 def clean(text):
-    return " ".join(text.split())
+    return unicodedata.normalize("NFC", " ".join(text.split()))
 
 
 def role_key(label):
@@ -214,7 +215,10 @@ def _summary(tree):
 
 
 def _marked_chat(nodes):
-    return any(not node.tag.startswith("-") and _class(node, "chat_text") for node in nodes)
+    return any(
+        _class(node, "chat_text") or node.css_first(".chat_text") is not None
+        for node in nodes if not node.tag.startswith("-")
+    )
 
 
 def _names(nodes):
@@ -264,7 +268,7 @@ ACTIONS = tuple((kind, re.compile(pattern, re.IGNORECASE)) for kind, pattern in 
     ("jail", r"^(?P<who>.+?) имеет очень низкую репутацию в городе\. Он(?:а|\(-а\))? отправляется в тюрьму\.?$"),
     ("jail", r"^(?P<who>.+?) отправлен(?:а|\(-а\))? в тюрьму\b(?P<reason>.*?)\.?$"),
     ("death", r"^(?P<who>.+?) (?:убит(?:а|\(-а\))?|погиб(?:ла|\(-ла\))?)(?:\s+(?P<reason>.+?))?\.?$"),
-    ("timeout", r"^(?P<who>.+?) (?:вылетел(?:а|\(-а\))?|выбыл(?:а|\(-а\))?|(?:вышел(?:\(-ла\))?|вышла) из партии|покинул(?:а|\(-а\))? (?:игру|партию)) (?:из-за |по )?тайм[- ]?аут[ау]?\b.*$"),
+    ("timeout", r"^(?P<who>.+?) (?:вылетел(?:а|\(-а\))?|выбыл(?:а|\(-а\))?|вышел(?:\(-ла\))?|вышла|покинул(?:а|\(-а\))? (?:игру|партию)) (?:из (?:игры|партии) )?(?:из-за |по )?тайм[- ‐‑–—]?аут[ау]?\b.*$"),
     ("exit", r"^(?P<who>.+?) воспользовал(?:ся|ась|\(-ась\)) правом выйти из партии\.?$"),
     ("thaw", r"^(?P<who>.+?) (?:разморожен(?:а|\(-а\))?|разморозил(?:ся|ась)|вышел(?:а)? из мороза)\.?$"),
     ("whisper", r"^(?P<actor>.+?) что-то шепнул(?:а|\(-а\))? (?P<target>.+?)\s*\.?$"),
@@ -284,10 +288,13 @@ def _action(text, player_names):
         parts = {key: value for key, value in match.groupdict().items() if value}
         who = parts.pop("who", "")
         if who:
-            role = ROLE_AND_PLAYER.fullmatch(who) if kind != "exit" else None
+            # A public alias can itself start with a role, e.g. «Босс Анна».
+            role = ROLE_AND_PLAYER.fullmatch(who) if who.casefold() not in player_names else None
             parts.update(target=role["name"] if role else who)
             if role:
                 parts["role"] = role["role"]
+            elif who.casefold() not in player_names and who.casefold().startswith("игрок "):
+                parts["target"] = who[6:]
         if "role" in parts:
             parts["role"] = role_key(parts["role"])
         if kind == "freeze":
@@ -470,19 +477,25 @@ class LogPageParser:
         game_id, labels, subtitle = _heading(tree)
         street_code = next((code for name, code in STREETS.items() if subtitle.casefold().startswith(name)), "")
         street = next((subtitle[:len(name)] for name, code in STREETS.items() if code == street_code), "")
-        date_match = GAME_DATE.search(subtitle)
-        stamp = None
+        started_at = ended_at = None
         state = "unknown"
-        if date_match is not None:
-            state = {"начата": "active", "завершена": "finished", "остановлена": "stopped"}[date_match[1].casefold()]
+        for date_match in GAME_DATE.finditer(subtitle):
+            label = date_match[1].casefold()
             try:
                 stamp = datetime.fromisoformat(date_match[2]).replace(tzinfo=SERVER_ZONE)
             except ValueError:
-                pass
-        started_at = stamp if state == "active" else None
-        ended_at = stamp if state in ("finished", "stopped") else None
+                continue
+            if label == "начата":
+                started_at = stamp
+                if ended_at is None:
+                    state = "active"
+            else:
+                ended_at = stamp
+                state = "stopped" if label == "остановлена" else "finished"
         picture_players = tuple(_pictures(tree))
         chat = tree.css_first("#log_chat")
+        if chat is not None and not clean(chat.text()):
+            chat = None
         summary = _summary(tree) if chat is None or compare_summary else None
         root = chat if chat is not None else summary
         if root is None:
@@ -547,9 +560,11 @@ class LogPageParser:
             data = _system(text, player_names)
             kind = data["kind"]
             if kind == "start" and not start_seen:
+                roster = text.split(":", 1)[1].strip()
                 names = _names(nodes)
-                if not names:
-                    names = [clean(name) for name in text.split(":", 1)[1].split(",")]
+                # Some pages mark just one player (or the speaker) in bold.
+                if not names or ", ".join(names) != roster:
+                    names = [clean(name) for name in roster.split(",")]
                 player_names = {name.casefold(): name for name in names if name}
                 players = tuple(player_names.values())
                 start_seen = bool(players)
@@ -561,7 +576,7 @@ class LogPageParser:
                 duration_explicit = True
             elif kind == "end":
                 outcome = data["reason"]
-                state = "stopped" if outcome == "stopped" else "finished"
+                state = "stopped" if outcome == "stopped" or state == "stopped" else "finished"
 
             unresolved = []
             for field in ("actor", "target"):
@@ -581,7 +596,7 @@ class LogPageParser:
                 diagnostics.append((index, "unresolved_player"))
             if kind == "unknown_system":
                 diagnostics.append((index, "unknown_system"))
-            if kind in ("death", "jail", "automatic_jail", "timeout") and data.get("target") and not unresolved:
+            if kind in ("death", "jail", "automatic_jail", "timeout", "exit") and data.get("target") and not unresolved:
                 target = data["target"]
                 data["effective"] = target not in eliminated
                 eliminated.add(target)

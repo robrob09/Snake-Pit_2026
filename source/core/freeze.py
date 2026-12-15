@@ -41,6 +41,15 @@ class FreezeAssessment:
     def has_freeze(self):
         return bool(self.confirmed or any(player.confirmed for player in self.eliminated) or self.role or not self.absence_possible)
 
+    @property
+    def unique_target(self):
+        certain = (*self.confirmed, *(player for player in self.eliminated if player.confirmed))
+        if len(certain) == 1 and not (self.absence_possible or self.possible) and all(
+            player.confirmed for player in self.eliminated
+        ):
+            return certain[0].name
+        return ""
+
 
 EMPTY_ASSESSMENT = FreezeAssessment((), (), (), True)
 
@@ -87,13 +96,37 @@ class _VoteDay:
     electorate_changed: bool = False
     ambiguous: bool = False
     actions: dict[str, LogEvent] = field(default_factory=dict)
+    tally: Counter[str] = field(default_factory=Counter)
+    closes_with_freeze_at: int | None = None
+    closes_without_freeze: bool = False
+    stayed_open: bool = False
 
-    def closing_hypotheses(self, window, actions, *, twilight):
-        remaining = self.players - actions.keys()
-        counts = Counter(event.target for event in actions.values())
+    def record_action(self, event, *, twilight):
+        previous = self.actions.get(event.actor)
+        if previous is not None:
+            self.ambiguous |= (previous.target, previous.at) != (event.target, event.at)
+            return
+        self.actions[event.actor] = event
+        self.tally[event.target] += 1
+        if self.closes_without_freeze or self.ambiguous or self.electorate_changed:
+            return
+        if self.close_seen and (self.close_at is None or event.at > self.close_at):
+            return
+        if self.closes_with_freeze_at is not None:
+            # The server can accept extra votes while applying an early closure.
+            # A later accepted vote is stronger evidence than a late notice.
+            self.stayed_open |= event.at - self.closes_with_freeze_at > DAY_ACTION_MARGIN
+        remaining = len(self.players) - len(self.actions)
+        self.closes_without_freeze = self.could_close(self.tally, remaining, twilight=twilight)
+        if not self.closes_without_freeze and self.closes_with_freeze_at is None and remaining:
+            if self.could_close(self.tally, remaining - 1, twilight=twilight):
+                self.closes_with_freeze_at = event.at
+
+    def closing_hypotheses(self, window, *, twilight):
+        remaining = self.players - self.actions.keys()
         if (
-            remaining and not self.could_close(counts, len(remaining), twilight=twilight)
-            and self.could_close(counts, len(remaining) - 1, twilight=twilight)
+            remaining and not self.could_close(self.tally, len(remaining), twilight=twilight)
+            and self.could_close(self.tally, len(remaining) - 1, twilight=twilight)
         ):
             return remaining & window.eligible
         return set()
@@ -325,7 +358,6 @@ class FreezeTracker:
         ):
             return True
         remaining = day.players - day.actions.keys()
-        votes = Counter(event.target for event in day.actions.values())
         unavailable = 0
         window = self.window
         if window is not None and not window.released:
@@ -341,22 +373,38 @@ class FreezeTracker:
             if not (window.unreliable or window.unresolved_target):
                 candidates = remaining & window.candidates(before=day.close_at)
             unavailable = len(remaining & recorded) + min(max(0, unresolved), len(candidates - recorded))
-        return day.could_close(votes, len(remaining) - unavailable, twilight=self.twilight)
+        return day.could_close(day.tally, len(remaining) - unavailable, twilight=self.twilight)
 
-    def _finish_day(self, event):
-        day, self.day = self.day, None
-        window = self.window
-        if not (
-            day and window and window.ended and not window.released and window.boss_count == 1
+    def _day_for_vote_inference(self):
+        day, window = self.day, self.window
+        if (
+            day and not (day.ambiguous or day.electorate_changed) and day.opening.clock
+            and window and window.ended and window.boss_count == 1
+            and not (window.released or window.interrupted or window.unreliable)
             and self.reliable and self.roster_reliable and (self.plurality or self.twilight)
         ):
+            return day
+
+    def _vote_exclusions(self, window):
+        day = self._day_for_vote_inference()
+        if day and day.stayed_open:
+            return window.vote_excluded | (day.players - day.actions.keys())
+        return window.vote_excluded
+
+    def _finish_day(self, event):
+        day = self._day_for_vote_inference()
+        self.day = None
+        if day is None:
             return
+        window = self.window
+        if day.stayed_open:
+            window.vote_excluded.update(day.players - day.actions.keys())
         opened_at = day.opening.at
-        if day.ambiguous or day.electorate_changed or not day.actions or opened_at is None or day.close_at is None:
+        if not day.actions or day.close_at is None:
             return
         if not event.clock or event.at <= day.close_at or event.index in self.disordered:
             return
-        if window.interrupted or event.kind in {"day_omon", "auto_omon", "automatic_jail", "auto_night", "end", "acquittal"}:
+        if event.kind in {"day_omon", "auto_omon", "automatic_jail", "auto_night", "end", "acquittal"}:
             return
         timeout_at = opened_at + self.duration - DAY_TIMEOUT_MARGIN
         # The public clock can show a full timeout a second before this boundary.
@@ -369,7 +417,7 @@ class FreezeTracker:
             # cannot establish why the earlier warning was issued.
             if not 0 <= day.close_at - last_action <= DAY_ACTION_MARGIN:
                 return
-            targets = day.closing_hypotheses(window, day.actions, twilight=self.twilight)
+            targets = day.closing_hypotheses(window, twilight=self.twilight)
             if targets:
                 window.vote_targets = targets if window.vote_targets is None else window.vote_targets & targets
         elif timeout_at <= day.close_at <= opened_at + self.duration + DAY_TIMEOUT_MARGIN:
@@ -398,8 +446,7 @@ class FreezeTracker:
             ):
                 day.ambiguous = True
             else:
-                previous = day.actions.setdefault(event.actor, event)
-                day.ambiguous |= (previous.target, previous.at) != (event.target, event.at)
+                day.record_action(event, twilight=self.twilight)
         elif event.kind in REMOVALS and event.effective and (event.unresolved or event.target in day.players):
             if day.close_at is not None and event.clock and event.at > day.close_at:
                 return
@@ -608,7 +655,7 @@ class FreezeTracker:
         role = ""
         conflict = len(window.missing_roles) > 1
         if trustworthy and not conflict and not confirmed and window.boss_count == 1:
-            remaining = candidates - window.vote_excluded
+            remaining = candidates - self._vote_exclusions(window)
             if window.missing_roles:
                 role = next(iter(window.missing_roles))
                 known = {name for name, value in window.roles.items() if value == role} & window.eligible
@@ -652,11 +699,10 @@ class FreezeTracker:
             FrozenPlayer(name, "no public action in freeze window", self.last_chat.get(name, ""))
             for name in self.order if name in candidates and name not in dead
         )
-        # A silent jailed player still matters when judging whether a different target is certain.
+        # A silent departure remains a hypothesis, even if the UI no longer shows the player as active.
         eliminated = tuple(
             FrozenPlayer(name, dead[name].kind, self.last_chat.get(name, ""), name in confirmed)
-            for name in self.order if name in dead
-            and (name in confirmed or name in candidates and dead[name].kind not in JAIL_EVENTS)
+            for name in self.order if name in dead and (name in confirmed or name in candidates)
         )
         return FreezeAssessment(exact, possible, eliminated, absence, role, no_freeze)
 
@@ -688,6 +734,8 @@ class FreezeTracker:
                 if window.elapsed is not None and BOSS_TIMEOUT_START <= window.elapsed <= BOSS_TIMEOUT_END:
                     return FreezeView("uncertain", assessment)
             status = "unknown"
+        elif self._vote_exclusions(window) & window.candidates():
+            status = "no_freeze_by_votes"
         else:
             status = "idle"
         return FreezeView(status, assessment)

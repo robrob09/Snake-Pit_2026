@@ -11,9 +11,9 @@ SnakePit is a PyQt5 desktop application for Mafia Online helper workflows, inclu
 - FindFreeze mode with live boss status, freeze candidates and turn history
 - Calc mode with live daytime lives and confirmed departures for Twilight Alley
 - English and Russian interface and help
-- local portable AppData storage
+- per-user data storage and CSV export
 - editable AntiAFK messages
-- portable Windows build support
+- standalone Linux x86-64 and Windows builds
 
 ### Repository structure
 
@@ -33,14 +33,32 @@ scripts/
 
 ### Requirements
 
-- Windows 10/11 recommended
+- Linux x86-64 with a graphical session (including WSLg), or Windows 10/11
 - Python 3.10+
 - pip
 - virtual environment recommended
 
 ### Installation from source
 
-PowerShell:
+#### Linux and WSL
+
+Use the Linux terminal in the project directory. Keep the environment on the Linux filesystem, separate from a Windows `.venv`. The following packages cover Qt/X11, MP3 playback and packaging on Ubuntu 22.04. On Ubuntu 24.04 and 26.04 use `libasound2t64` in place of `libasound2`.
+
+```bash
+sudo apt-get update
+sudo apt-get install -y --no-install-recommends python3-venv binutils libgl1 libegl1 \
+  libxcomposite1 libx11-xcb1 libxkbcommon-x11-0 libxcb-xinerama0 libxcb-icccm4 \
+  libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 libxcb-randr0 \
+  libxcb-xfixes0 libxcb-sync1 libxcb-shm0 libxrender1 libxext6 libxi6 libsm6 \
+  libfontconfig1 fonts-dejavu-core libdbus-1-3 libasound2 libpulse-mainloop-glib0 \
+  gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-pulseaudio
+python3 -m venv ~/.venvs/snakepit
+source ~/.venvs/snakepit/bin/activate
+python -m pip install -r requirements.txt
+python main.py
+```
+
+#### Windows PowerShell
 
 ```powershell
 git clone https://github.com/robrob09/Snake-Pit_2026.git
@@ -58,7 +76,7 @@ pip install -e .
 python main.py
 ```
 
-After `pip install -e .`:
+With an editable installation (`pip install -e .`), the console command also works outside the repository.
 
 ```powershell
 snakepit
@@ -70,7 +88,7 @@ Click the current language flag at the top right to switch the interface and hel
 
 Choose a mode on the start screen after signing in. The **Mode** menu switches directly between modes. The **Mode** button and **Window → Choose mode** return to the start screen. **Window → New window** opens a separate mode picker. Selecting Prefire, FinishOff, AntiAFK or AntiFreeze in another window stops the previous game mode and returns that window to the picker. Each FindFreeze and Calc window keeps its own turn or party selection. All windows share the login, language and refresh interval. The emergency key stops the running action. Signing out or losing the connection returns all open windows to the sign-in page. Signing in from any window returns them all to the mode picker.
 
-The bell to the left of the language flag plays one sound when your next party starts. It starts muted on each sign-in and applies to all open windows and modes. SnakePit creates `AppData/party-start.mp3` with a quiet default chime. Replace that file with your own MP3 to use it for the next alert.
+The bell to the left of the language flag plays one sound when your next party starts. It starts muted on each sign-in and applies to all open windows and modes. Use **Help → Open data folder** and replace `party-start.mp3` with your own MP3 to change the next alert. SnakePit can run without an audio backend.
 
 AntiFreeze pauses message sending on the square and resumes in your next party. FindFreeze follows your current party or, outside a party, the newest running game with a boss, prioritizing games that list your nickname. Use the party list or enter a party number to open a live or archived log and choose a turn. A manual party or turn selection pauses Auto-follow until you reopen FindFreeze. In automatic mode, Calc switches to your next Twilight party and can keep displaying the previous one while it is still listed.
 
@@ -90,26 +108,17 @@ Starting daytime lives are 20 for 6–8 players, 25 for 9–11 and 30 for 12–2
 
 ### Local user data
 
-When running from source, SnakePit stores user-editable data in:
+Use **Help → Open data folder** in any window, including the sign-in screen. Source and standalone installs share a per-user folder selected by Qt. The defaults are shown below.
 
-```text
-Snake-Pit_2026/AppData/
-```
+| Platform | Data folder |
+| --- | --- |
+| Linux / WSL | `$XDG_DATA_HOME/SnakePit` or `~/.local/share/SnakePit` |
+| Windows | `%LOCALAPPDATA%\SnakePit` |
+| macOS | `~/Library/Application Support/SnakePit` |
 
-Files:
+For the first upgrade, close older copies and launch the new executable alongside the old `AppData` folder. A source launch checks the project root. SnakePit copies missing `settings.json`, `auth.json`, `anti_afk_messages.json`, `party-start.mp3` and `turn_timeouts_live.csv` once. The originals and any existing destination files stay intact. If both journals exist, the earlier copy remains in the old folder. Developer archives and unrelated files stay there too. Future upgrades only require replacing the executable.
 
-```text
-AppData/
-  auth.json
-  settings.json
-  anti_afk_messages.json
-  party-start.mp3
-  turn_timeouts_live.csv
-```
-
-These files are created automatically and are intentionally ignored by git.
-
-When running the portable exe, the same `AppData/` folder is created next to `SnakePit.exe`.
+Keep both data folders private. **Remember me** stores credentials in plain text in `auth.json`. To share timing data, use **Help → Export logs** and choose a different CSV file. The export contains exactly the committed CSV snapshot, including its original line endings. Another window or process can keep logging during the export.
 
 `turn_timeouts_live.csv` records timer expiries where the app observed both the opening and closing during play. Closing time comes from the warning or, for night turns that end directly, from the transition in the log. `offset_ms` is the estimated start plus the turn length minus the estimated closing time. A positive offset means the closing event arrived ahead of the nominal deadline. Both estimates use the midpoint between adjacent HTTP polls after correcting for half their round-trip time. `offset_min_ms` and `offset_max_ms` show the range allowed by the polling and response times. The recorded precision is one millisecond, with uncertainty determined by the actual poll gap and the network.
 
@@ -118,29 +127,42 @@ The app writes daytime rows after it confirms the timer expired. It writes night
 ### AntiAFK messages
 
 - default template: `source/resources/default_anti_afk_messages.json`
-- editable runtime copy: `AppData/anti_afk_messages.json`
+- editable runtime copy in the data folder under `anti_afk_messages.json`
 - format: JSON list of strings
 - maximum string length: 255 characters
 
-### Build portable exe
+### Build a standalone executable
+
+Build on the target OS. On Linux, use the oldest distribution you intend to support because PyInstaller depends on the system glibc. The Linux workflow uses Ubuntu 22.04. Activate the environment from the installation step first.
+
+```bash
+python -m pip install pyinstaller==6.22.3
+XDG_DATA_HOME="$(mktemp -d)" QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests
+python scripts/build_portable.py
+./dist/linux-x86_64/SnakePit --smoke-test
+./dist/linux-x86_64/SnakePit
+```
+
+The Linux smoke test uses temporary data, opens the sign-in screen and three modes offline, tests the bundled chime and exits. Set `QT_QPA_PLATFORM=offscreen` for headless use. For interactive use, run in a graphical session. In WSL, check that `DISPLAY` and `PULSE_SERVER` are set by WSLg.
+
+For an optional AppImage, put `appimagetool` on `PATH` and run the following commands. Add `--runtime-file /path/to/runtime-x86_64` to build with a local runtime. Without FUSE use `APPIMAGE_EXTRACT_AND_RUN=1` when launching the AppImage.
+
+```bash
+python scripts/build_portable.py --appimage
+./dist/linux-x86_64/SnakePit-x86_64.AppImage --smoke-test
+```
+
+On Windows the output is `dist\SnakePit\SnakePit.exe`.
 
 ```powershell
-pip install pyinstaller
+python -m pip install pyinstaller==6.22.3
 python scripts/build_portable.py
 ```
 
-Or:
+The Windows batch launcher runs the same build.
 
 ```powershell
 scripts\build_portable.bat
-```
-
-Expected result:
-
-```text
-dist/SnakePit/
-  SnakePit.exe
-  AppData/
 ```
 
 ### Development notes

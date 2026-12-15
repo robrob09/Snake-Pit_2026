@@ -174,7 +174,7 @@ class FreezeEvidenceTests(unittest.TestCase):
         text, cards = _summary(view, log.players, Language("ru").text)
         self.assertEqual(text, f"Врач был в морозе: [{DOCTOR}] (гибель в морозе)")
         self.assertEqual(set(cards), {DOCTOR})
-        self.assertEqual(cards[DOCTOR][0], "historical")
+        self.assertEqual(cards[DOCTOR][0], "confirmed")
 
     def test_screenshot_silent_furios_disappears_at_jail_even_before_he_leaves_the_party(self):
         log = screenshot_game()
@@ -213,6 +213,7 @@ class FreezeEvidenceTests(unittest.TestCase):
         widget.turn_picker.setCurrentIndex(1)
         self.assertEqual(widget.turn_picker.currentText(), "Ход 2")
         self.assertTrue(widget._cards[DOCTOR].isVisible())
+        self.assertEqual(widget._cards[DOCTOR].property("freezeState"), "confirmed")
         widget.copy_button.click()
         self.assertEqual(self.app.clipboard().text(), f"Ход 2. Врач был в морозе: [{DOCTOR}] (гибель в морозе)")
 
@@ -236,7 +237,7 @@ class FreezeEvidenceTests(unittest.TestCase):
         ]
         assessment = analyze_freeze(transcript(rows, street=JUSTICE, roles="босс, мафия (2)"))
         self.assertEqual(names(assessment.possible), ("Вера",))
-        self.assertEqual(names(assessment.eliminated), ())
+        self.assertEqual([(p.name, p.confirmed) for p in assessment.eliminated], [("Даша", False)])
         self.assertEqual(names(assessment.confirmed), ())
         self.assertFalse(assessment.no_freeze)
 
@@ -444,7 +445,7 @@ def check_night(test, layout, case, elapsed):
         test.assertTrue(text.startswith(f"{layout.title} был в морозе"), text)
         test.assertEqual([(p.name, p.confirmed) for p in assessment.eliminated], [("Вера", True)])
         test.assertEqual(set(cards), {"Вера"})
-        test.assertEqual(cards["Вера"][0], "historical")
+        test.assertEqual(cards["Вера"][0], "confirmed")
     if case in {"died_before", "jailed_before", "refused", "thawed"}:
         test.assertNotIn("Вера", cards)
     if case == "thawed":
@@ -478,7 +479,7 @@ def check_departure(test, departure, case, elapsed):
     log = transcript(rows, street=street, roles="босс, мафия (2), внебрачное дитя босса")
     test.assertTrue(any(event.kind == kind and event.target == "Вера" for event in log.events))
     public = build_freeze_timeline(log, public_only=True).current
-    public_notes = case in {"silent", "chat_same_second", "confirmed"} and kind in {"death", "timeout", "exit"}
+    public_notes = case in {"silent", "chat_same_second", "confirmed"}
     test.assertNotIn("Вера", names(public.assessment.possible))
     test.assertEqual(names(public.assessment.eliminated), ("Вера",) if public_notes else ())
     test.assertEqual(names(public.assessment.confirmed), ())
@@ -492,7 +493,7 @@ def check_departure(test, departure, case, elapsed):
         test.assertEqual([(p.name, p.reason, p.confirmed) for p in full.assessment.eliminated], [("Вера", kind, True)])
         _, archived_cards = _summary(full, log.players, RUSSIAN.text)
         test.assertEqual(set(archived_cards), {"Вера"})
-        test.assertEqual(archived_cards["Вера"][0], "historical")
+        test.assertEqual(archived_cards["Вера"][0], "confirmed")
 
 
 RUSSIAN = Language("ru")

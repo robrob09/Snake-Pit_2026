@@ -1,16 +1,20 @@
 import json
 import math
 import os
+import subprocess
+import sys
 import time
 
-from PyQt5.QtCore import QEvent, QLibraryInfo, QSize, QTimer, QTranslator, Qt
-from PyQt5.QtGui import QIcon, QKeySequence
+from PyQt5.QtCore import QEvent, QLibraryInfo, QProcess, QSize, QTimer, QTranslator, QUrl, Qt
+from PyQt5.QtGui import QDesktopServices, QIcon, QKeySequence
 from PyQt5.QtWidgets import (
     QAction,
     QActionGroup,
     QApplication,
+    QFileDialog,
     QHBoxLayout,
     QMainWindow,
+    QMessageBox,
     QShortcut,
     QSizePolicy,
     QToolButton,
@@ -21,9 +25,12 @@ from core.auth_store import AuthStore
 from core.client import MafiaClient
 from core.freeze_monitor import FreezePartyView, FreezeRequest
 from core.messages import Message, request_error
-from core.paths import ensure_user_json_file, get_resource_path, get_user_data_path
+from core.paths import (
+    TIMEOUT_CSV, default_export_path, ensure_user_json_file, get_app_data_dir, get_resource_path, get_user_data_path,
+)
 from core.refresh import DEFAULT_REFRESH_MS
 from core.settings_store import SettingsStore
+from core.turn_closures import export_logs
 from core.workers import (
     AntiAfkWorker, AntiFreezeWorker, CalcWorker, CloseClientWorker, FastVoteWorker, FinishOffWorker,
     LogMonitorWorker, SigninWorker,
@@ -293,6 +300,11 @@ class MainWindow(QMainWindow):
         self.help_user_guide_action = QAction(self)
         self.help_user_guide_action.triggered.connect(self.on_open_user_guide)
         self.help_menu.addAction(self.help_user_guide_action)
+        self.help_menu.addSeparator()
+        self.export_logs_action = self.help_menu.addAction("")
+        self.export_logs_action.triggered.connect(self._export_logs)
+        self.open_data_folder_action = self.help_menu.addAction("")
+        self.open_data_folder_action.triggered.connect(self._open_data_folder)
 
         corner_widget = QWidget()
         corner_layout = QHBoxLayout(corner_widget)
@@ -352,6 +364,8 @@ class MainWindow(QMainWindow):
             action.setText(tr(MODE_NAMES[mode]))
         self.help_menu.setTitle(tr("Help"))
         self.help_user_guide_action.setText(tr("User guide"))
+        self.export_logs_action.setText(tr("Export logs"))
+        self.open_data_folder_action.setText(tr("Open data folder"))
         self.logout_button.setText(tr("Log out"))
         self.bell_button.setAccessibleName(tr("Party start sound"))
         if self._owner is self:
@@ -365,6 +379,40 @@ class MainWindow(QMainWindow):
         self.language_button.setAccessibleName(caption)
         self._update_window_title()
         self._update_mode_actions()
+
+    def _export_logs(self):
+        tr = self.language.text
+        title = tr("Export logs")
+        try:
+            if not get_user_data_path(TIMEOUT_CSV).is_file():
+                QMessageBox.information(self, title, tr("No logs to export yet."))
+                return
+            dialog = QFileDialog(self, title, str(default_export_path()))
+            dialog.setAcceptMode(QFileDialog.AcceptSave)
+            dialog.setNameFilter(tr("CSV files (*.csv)"))
+            dialog.setDefaultSuffix("csv")
+            try:
+                if dialog.exec_():
+                    export_logs(dialog.selectedFiles()[0])
+            finally:
+                dialog.deleteLater()
+        except OSError:
+            QMessageBox.warning(self, title, tr("Could not export logs. Choose another CSV file and try again."))
+
+    def _open_data_folder(self):
+        tr = self.language.text
+        try:
+            folder = str(get_app_data_dir())
+            if QDesktopServices.openUrl(QUrl.fromLocalFile(folder)):
+                return
+            # A minimal WSLg distro may have no desktop file manager.
+            if sys.platform == "linux" and os.environ.get("WSL_DISTRO_NAME"):
+                unc = subprocess.check_output(["wslpath", "-w", folder], text=True, timeout=2).strip()
+                if unc and QProcess.startDetached("explorer.exe", [unc]):
+                    return
+        except (OSError, subprocess.SubprocessError):
+            pass
+        QMessageBox.warning(self, tr("Open data folder"), tr("Could not open the data folder."))
 
     def _translate_qt_controls(self):
         app = QApplication.instance()
@@ -382,8 +430,14 @@ class MainWindow(QMainWindow):
         self._owner._translate_qt_controls()
         for window in self._owner._windows.values():
             window._refresh_emergency_caption()
-        self.settings_store.save_language(code)
+        try:
+            self.settings_store.save_language(code)
+        except OSError:
+            self._show_save_error()
         self.stack.fade_in()
+
+    def _show_save_error(self):
+        QMessageBox.warning(self, "SnakePit", self.language.text("Failed to save the file."))
 
     def _on_bell_toggled(self, checked):
         if not checked:
@@ -1009,10 +1063,13 @@ class MainWindow(QMainWindow):
         password = payload.get("password", "")
         save_auth = payload.get("save_auth", False)
 
-        if save_auth:
-            self.auth_store.save(login, password)
-        else:
-            self.auth_store.clear()
+        try:
+            if save_auth:
+                self.auth_store.save(login, password)
+            else:
+                self.auth_store.clear()
+        except OSError:
+            self._show_save_error()
 
         for window in self._windows.values():
             window.auth_page.clear_status()
@@ -1714,7 +1771,10 @@ class MainWindow(QMainWindow):
         self.capture_emergency_key = False
         owner = self._owner
         owner.emergency_shortcut.setKey(QKeySequence(key))
-        owner.settings_store.save_emergency_key(key)
+        try:
+            owner.settings_store.save_emergency_key(key)
+        except OSError:
+            self._show_save_error()
         for window in owner._windows.values():
             window.emergency_key = key
             window._refresh_emergency_caption()

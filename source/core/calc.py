@@ -66,7 +66,7 @@ def calculate_day_lives(log, nickname=""):
         if event.kind in DEPARTURES:
             status, role = departed.get(target, (DEPARTURES[event.kind], ""))
             departed[target] = status, role or event.role
-        elif target not in departed and event.kind == "day_hit" and event.value is not None and hp[target] is not None:
+        elif event.effective and target not in departed and event.kind == "day_hit" and event.value is not None and hp[target] is not None:
             hp[target] = max(0, hp[target] - abs(event.value))
 
     pictures = {player.name.casefold(): player for player in log.picture_players}

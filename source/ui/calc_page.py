@@ -312,7 +312,9 @@ class CalcPage(QWidget):
         rows.setSectionResizeMode(QHeaderView.Fixed)
         emoji_font = QFont(self.table.font())
         emoji_font.setFamily(EMOJI_FONT)
-        row_height = max(self.table.fontMetrics().height(), QFontMetrics(emoji_font).height()) + 6
+        # Leave room for 22 players at 720p even with Qt's larger Linux fonts.
+        text_height = max(self.table.fontMetrics().height(), QFontMetrics(emoji_font).height())
+        row_height = max(text_height + 1, min(text_height + 6, 25))
         rows.setMinimumSectionSize(row_height)
         rows.setDefaultSectionSize(row_height)
         self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)

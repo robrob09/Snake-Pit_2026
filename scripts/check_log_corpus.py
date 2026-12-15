@@ -123,7 +123,10 @@ def _check_freeze_text(view, players):
     if view.departure_snapshot:
         historical.update(exact)
         exact.clear()
-    green = exact if len(exact) == 1 and not (historical or possible or a.absence_possible) else set()
+    certain = exact | historical
+    green = certain if len(certain) == 1 and not (
+        possible or a.absence_possible or any(not player.confirmed for player in a.eliminated)
+    ) else set()
     for language in languages:
         tr = language.text
         text, cards = summary(view, players, tr)
@@ -131,7 +134,7 @@ def _check_freeze_text(view, players):
             yield f"{language.code}: summary and cards disagree about who belongs in this turn"
         if {name for name, (state, _) in cards.items() if state == "confirmed"} != green:
             yield f"{language.code}: incorrect highlighted freeze"
-        if {name for name, (state, _) in cards.items() if state == "historical"} != historical:
+        if {name for name, (state, _) in cards.items() if state == "historical"} != historical - green:
             yield f"{language.code}: a concluded freeze looks active"
         note = tr("may have died while frozen")
         if any(f"({note}) [{name}]" not in text or cards.get(name) != ("possible", note) for name in possible_deaths):

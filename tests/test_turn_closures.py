@@ -47,10 +47,10 @@ class TurnClosureTests(unittest.TestCase):
     def setUp(self):
         workspace = tempfile.TemporaryDirectory()
         self.addCleanup(workspace.cleanup)
-        self.path = Path(workspace.name) / "AppData" / FILENAME
-        portable_root = patch("core.paths.get_portable_root", return_value=Path(workspace.name))
-        portable_root.start()
-        self.addCleanup(portable_root.stop)
+        self.path = Path(workspace.name) / FILENAME
+        data_dir = patch("core.paths.get_app_data_dir", return_value=self.path.parent)
+        data_dir.start()
+        self.addCleanup(data_dir.stop)
 
     def read_rows(self):
         with self.path.open(encoding="utf-8", newline="") as file:

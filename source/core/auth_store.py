@@ -1,6 +1,8 @@
 import json
 import os
 
+from .paths import file_lock, write_json
+
 
 class AuthStore:
     def __init__(self, path):
@@ -12,7 +14,9 @@ class AuthStore:
         try:
             with open(self.path, "r", encoding="utf-8") as f:
                 data = json.load(f)
-        except (json.JSONDecodeError, OSError):
+        except (ValueError, OSError):
+            return None
+        if not isinstance(data, dict):
             return None
 
         login = str(data.get("login", "")).strip()
@@ -22,12 +26,10 @@ class AuthStore:
         return {"login": login, "password": password}
 
     def save(self, login, password):
-        parent_dir = os.path.dirname(self.path)
-        if parent_dir:
-            os.makedirs(parent_dir, exist_ok=True)
-        with open(self.path, "w", encoding="utf-8") as f:
-            json.dump({"login": login, "password": password}, f, ensure_ascii=False, indent=2)
+        with file_lock(self.path):
+            write_json(self.path, {"login": login, "password": password})
 
     def clear(self):
-        if os.path.exists(self.path):
-            os.remove(self.path)
+        with file_lock(self.path):
+            # An empty file also prevents a later portable install from seeding an old login.
+            write_json(self.path, {})

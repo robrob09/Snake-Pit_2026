@@ -77,7 +77,7 @@ class FreezeMonitor:
                 return
         if self._log is not log or timeline is not None and timeline is not self._timeline:
             self._log = log
-            self._timeline = timeline if timeline is not None else build_freeze_timeline(log)
+            self._timeline = timeline if timeline is not None else build_freeze_timeline(log, public_only=not log.is_over)
         self._record_eligibility(log)
         self._status = ""
         self._stale = not log.complete

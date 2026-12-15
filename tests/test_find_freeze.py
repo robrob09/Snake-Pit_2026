@@ -343,13 +343,13 @@ class FindFreezePageTests(unittest.TestCase):
         ]
         widget.set_timeline(history([*known, system("00:22", "Врач Вера убита мафией.")], roles="босс, врач"))
         self.assertEqual(widget.copy_line.text(), "Doctor was frozen: [Вера] (died while frozen)")
-        self.assertEqual(widget._cards["Вера"].property("freezeState"), "historical")
+        self.assertEqual(widget._cards["Вера"].property("freezeState"), "confirmed")
         known.insert(0, system("58:12", "Врач Вера лечит Борис."))
         widget.set_timeline(history(known, roles="босс, врач"))
         self.assertEqual(widget.copy_line.text(), "Doctor is frozen: [Вера]")
         self.assertEqual(widget._cards["Вера"].property("freezeState"), "confirmed")
 
-    def test_own_role_icon_updates_live_cards_and_keeps_public_candidates(self):
+    def test_own_clear_role_icon_keeps_public_evidence_and_excludes_the_local_player(self):
         widget = self.widget
         rows = [*DAY_1, BOSS, system("58:45", "Ход мафии."), *DAY_2]
         rows.extend(f"00:20 [{name}] тут" for name in PLAYERS if name not in {"Вера", "Даша"})
@@ -357,10 +357,8 @@ class FindFreezePageTests(unittest.TestCase):
         self.assertEqual(names(timeline.current.assessment.possible), ("Вера", "Даша"))
         widget.set_timeline(timeline, own_name="вера", own_status="frozen")
         self.app.processEvents()
-        self.assertEqual(widget._cards["Вера"].property("freezeState"), "confirmed")
-        self.assertIn("(You · role icon)", widget._cards["Вера"].text())
+        self.assertEqual(widget._cards["Вера"].property("freezeState"), "possible")
         self.assertEqual(widget._cards["Даша"].property("freezeState"), "possible")
-        self.assertIn("(No activity)", widget._cards["Даша"].text())
 
         widget.set_timeline(timeline, own_name="Вера", own_status="alive")
         self.app.processEvents()
@@ -373,7 +371,7 @@ class FindFreezePageTests(unittest.TestCase):
 
         widget.turn_picker.setCurrentIndex(0)
         self.assertNotIn("(No activity)", widget.copy_line.text())
-        widget.set_timeline(timeline, stale=True, own_name="Вера", own_status="frozen")
+        widget.set_timeline(timeline, stale=True, own_name="Вера", own_status="alive")
         widget.reset_selection_to_default()
         self.assertEqual(widget._cards["Вера"].property("freezeState"), "possible")
 
@@ -384,6 +382,16 @@ class FindFreezePageTests(unittest.TestCase):
         self.assertEqual(self.widget._visible_cards, ("Даша", "Вера"))
         self.assertEqual(self.widget._cards["Даша"].property("freezeState"), "possible")
         self.assertEqual(self.widget._cards["Вера"].property("freezeState"), "quiet")
+
+    def test_local_clear_status_can_prove_the_last_jailed_candidate(self):
+        rows = [*DAY_1, BOSS, system("58:45", "Ход мафии."), *DAY_2]
+        rows.extend(f"00:20 [{name}] тут" for name in PLAYERS if name not in {"Вера", "Даша"})
+        rows.append(system("00:23", "Честная Даша отправлена в тюрьму."))
+        timeline = history(rows)
+        self.assertEqual(timeline.current.assessment.unique_target, "")
+        self.widget.set_timeline(timeline, own_name="Вера", own_status="alive")
+        self.assertEqual(self.widget._cards["Даша"].property("freezeState"), "confirmed")
+        self.assertIn("[Даша] (was jailed while frozen)", self.widget.copy_line.text())
 
     def test_only_candidates_are_visible_when_opening_a_page_updated_in_the_background(self):
         widget = self.widget
@@ -480,7 +488,7 @@ class FindFreezePageTests(unittest.TestCase):
         widget.set_timeline(history(rows, street="Сумеречный переулок", roles="босс, мафия"))
         self.assertEqual(widget.copy_line.text(), "Честный житель был в морозе: [Анна] (гибель в морозе)")
         self.assertTrue(widget._cards["Вера"].isHidden())
-        self.assertEqual(widget._cards["Анна"].property("freezeState"), "historical")
+        self.assertEqual(widget._cards["Анна"].property("freezeState"), "confirmed")
 
     def test_timeout_text_changes_with_confirmation_and_thaw(self):
         widget = self.widget
@@ -493,7 +501,7 @@ class FindFreezePageTests(unittest.TestCase):
         self.assertTrue(widget._cards["Вера"].isHidden())
         widget.set_timeline(history([BOSS, freeze, transition, *DAY_2, timeout]))
         self.assertEqual(widget.copy_line.text(), "Честный житель был в морозе: [Вера] (тайм-аут в морозе)")
-        self.assertEqual(widget._cards["Вера"].property("freezeState"), "historical")
+        self.assertEqual(widget._cards["Вера"].property("freezeState"), "confirmed")
         thaw = system("00:19", "Босс Борис размораживает Вера.")
         widget.set_timeline(history([BOSS, freeze, transition, *DAY_2, thaw, timeout]))
         self.assertEqual(widget.copy_line.text(), "Мороз снят.")
