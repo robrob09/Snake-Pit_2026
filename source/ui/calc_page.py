@@ -413,7 +413,8 @@ class CalcPage(QWidget):
 
     def _marks_changed(self, party_id):
         if party_id == self.party_id:
-            self.model.set_marks(self.player_marks.for_party(party_id))
+            self.model.set_marks({name: mark for name, mark in self.player_marks.for_party(party_id).items()
+                                  if mark in self._view.mark_options})
 
     def _open_mark_menu(self, index):
         if not index.isValid() or index.row() >= len(self.model.players) or not self.party_id:
@@ -424,6 +425,8 @@ class CalcPage(QWidget):
         self.mark_menu.clear()
         self.mark_menu.addSection(player.name)
         for key, label in (("", "Remove mark"), *MARK_LABELS.items()):
+            if key and key not in self._view.mark_options:
+                continue
             action = self.mark_menu.addAction(self.language.text(label))
             action.setCheckable(True)
             action.setChecked(key == current)
@@ -453,7 +456,7 @@ class CalcPage(QWidget):
             self.mark_menu.hide()
         self._view = view
         self.party_controls.present(view.parties, view.game_id)
-        self.model.set_marks(self.player_marks.for_party(view.game_id))
+        self._marks_changed(view.game_id)
         self.model.set_players(view.players)
         self.table.setVisible(bool(view.players))
         self.mark_hint.setVisible(bool(view.players))

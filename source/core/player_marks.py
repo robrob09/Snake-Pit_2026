@@ -1,6 +1,7 @@
 from PyQt5.QtCore import QObject, pyqtSignal
 
 from .log_parser import clean
+from .role_marks import ROLE_FACTIONS
 
 
 MARK_LABELS = {
@@ -11,12 +12,6 @@ MARK_LABELS = {
 }
 MARKS = set(MARK_LABELS)
 MARK_SHORT = {"citizen": ("Civ", "Мир"), "mafia": ("Maf", "Маф"), "maniac": ("Man", "Ман"), "yakuza": ("Yak", "Як")}
-ROLE_FACTIONS = {
-    **dict.fromkeys(("citizen", "commissioner", "sergeant", "sheriff", "guard", "child", "doctor"), "citizen"),
-    **dict.fromkeys(("mafia", "boss", "hooligan", "lawyer"), "mafia"),
-    **dict.fromkeys(("yakuza", "ninja", "samurai"), "yakuza"),
-    "maniac": "maniac",
-}
 
 
 class PlayerMarks(QObject):

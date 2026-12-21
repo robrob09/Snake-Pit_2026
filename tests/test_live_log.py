@@ -38,6 +38,21 @@ def available(*entries):
 
 
 class LiveLogDataTests(unittest.TestCase):
+    def test_marks_follow_street_size_and_constructor_roles(self):
+        for street, size, expected in (
+            ("Улица Крещения", 21, ("citizen", "mafia")),
+            ("Улица Ожидания", 11, ("citizen", "mafia")),
+            ("Улица Ожидания", 12, ("citizen", "mafia", "maniac")),
+            (TWILIGHT, 8, ("citizen", "mafia")),
+            (TWILIGHT, 9, ("citizen", "mafia", "maniac")),
+            ("Улица Правосудия", 19, ("citizen", "mafia")),
+            ("Улица Восходящего солнца", 9, ("citizen", "mafia", "yakuza")),
+        ):
+            log = game(street=street, players=tuple(f"Игрок {i}" for i in range(size)))
+            self.assertEqual(build_live_log(log).mark_options, expected)
+        custom = replace(game(), constructor=True, announced_roles=(("mafia", 1), ("ninja", 1)))
+        self.assertEqual(build_live_log(custom).mark_options, ("citizen", "mafia", "yakuza"))
+
     def test_daytime_lives_across_roster_sizes_and_formats(self):
         for size in range(1, 25):
             names = tuple(f"Игрок {n}" for n in range(size))
@@ -347,7 +362,8 @@ class LiveLogUiTests(unittest.TestCase):
             other = LiveLogPage(self.page.language, marks)
             self.addCleanup(page.close)
             self.addCleanup(other.close)
-            log = game(players=PLAYERS)
+            log = replace(game(players=PLAYERS), constructor=True,
+                          announced_roles=(("mafia", 1), ("maniac", 1), ("ninja", 1)))
             view = LiveLogView((), log.game_id, build_live_log(log), "ready")
             page.present(view)
             other.present(view)
@@ -396,6 +412,9 @@ class LiveLogUiTests(unittest.TestCase):
             self.assertGreaterEqual(self.page.players_widget.columns, minimum_columns)
             self.assertIsNone(self.page.roster.findChild(QScrollArea))
             self.assertEqual(len([card for card in self.page._player_rows.values() if card.isVisible()]), 22)
+            card = self.page._player_rows[names[0]]
+            self.assertLessEqual(card.role_button.geometry().left(), 2)
+            self.assertGreaterEqual(card.role_button.height(), card.height() - 4)
             self.assertLess(self.page.roster.mapTo(self.page.page_scroll.widget(), QPoint()).y(),
                             self.page.feed.mapTo(self.page.page_scroll.widget(), QPoint()).y())
 
@@ -411,13 +430,15 @@ class LiveLogUiTests(unittest.TestCase):
         self.addCleanup(calc.close)
         log = game()
         log_page.present(LiveLogView((), log.game_id, build_live_log(log), "ready"))
-        calc.present(CalcView((), log.game_id, calculate_day_lives(log), "ready"))
+        calc.present(CalcView((), log.game_id, calculate_day_lives(log), "ready",
+                              mark_options=build_live_log(log).mark_options))
         index = calc.model.index(0, 0)
         calc._open_mark_menu(index)
-        next(action for action in calc.mark_menu.actions() if action.text() == "Точный маньяк").trigger()
-        self.assertIn("Метка: Ман", index.data(PLAYER_ROLE))
+        self.assertNotIn("Точный маньяк", [action.text() for action in calc.mark_menu.actions()])
+        next(action for action in calc.mark_menu.actions() if action.text() == "Точная мафия").trigger()
+        self.assertIn("Метка: Маф", index.data(PLAYER_ROLE))
         self.assertIsNotNone(index.data(Qt.BackgroundRole))
-        self.assertEqual(log_page._player_rows[PLAYERS[0]].role_button.text(), "Ман")
+        self.assertEqual(log_page._player_rows[PLAYERS[0]].role_button.text(), "Маф")
         log_page._player_rows[PLAYERS[0]].actions["citizen"].trigger()
         self.assertIn("Метка: Мир", index.data(PLAYER_ROLE))
         calc._open_mark_menu(index)

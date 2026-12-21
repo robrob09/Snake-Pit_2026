@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from .calc import DEPARTURES, calculate_day_lives
 from .freeze import EMPTY_ASSESSMENT, build_freeze_timeline, can_have_boss
 from .parties import CATALOGUE_INTERVAL, TWILIGHT, CurrentParty
+from .role_marks import MARK_FACTIONS, log_mark_factions
 
 
 ACTIVE_STATUSES = {"alive", "pending_jail"}
@@ -37,6 +38,7 @@ class LiveLog:
     show_freeze_option: bool
     unmatched_damage: bool
     unique_freeze: str = ""
+    mark_options: tuple[str, ...] = MARK_FACTIONS
 
     @property
     def is_over(self):
@@ -44,7 +46,7 @@ class LiveLog:
 
     @property
     def roster_key(self):
-        return self.players, self.street_code, self.is_over, self.show_freeze_option, self.unmatched_damage, self.unique_freeze
+        return self.players, self.street_code, self.is_over, self.show_freeze_option, self.unmatched_damage, self.unique_freeze, self.mark_options
 
 
 @dataclass(frozen=True)
@@ -117,6 +119,7 @@ def build_live_log(log, timeline=None):
             event.kind == "day_hit" and event.target in event.unresolved for event in log.events
         ),
         assessment.unique_target,
+        log_mark_factions(log),
     )
 
 

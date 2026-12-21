@@ -2,6 +2,7 @@ from dataclasses import dataclass
 
 from .log_parser import STREETS, clean
 from .parties import CATALOGUE_INTERVAL, TWILIGHT, CurrentParty as CalcParty, current_parties
+from .role_marks import MARK_FACTIONS, log_mark_factions
 
 
 DEPARTURES = {
@@ -29,6 +30,7 @@ class CalcView:
     status: str
     catalogue_stale: bool = False
     unmatched_damage: bool = False
+    mark_options: tuple[str, ...] = MARK_FACTIONS
 
 
 def current_twilight_parties(payload):
@@ -252,4 +254,5 @@ class CalcMonitor:
             status = "ready" if starting_day_hp(self._log) is not None else "unsupported"
         else:
             status = "loading" if selected else "empty"
-        return CalcView(parties, selected, self._players, status, self._catalogue_stale, self._unmatched_damage)
+        return CalcView(parties, selected, self._players, status, self._catalogue_stale, self._unmatched_damage,
+                        log_mark_factions(self._log) if self._log else MARK_FACTIONS)

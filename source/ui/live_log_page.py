@@ -215,15 +215,14 @@ class _PlayerCard(QFrame):
         self.on_mark = on_mark
         self.setObjectName("livePlayer")
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        layout = QGridLayout(self)
-        layout.setContentsMargins(7, 5, 7, 5)
-        layout.setHorizontalSpacing(5)
-        layout.setVerticalSpacing(2)
-        layout.setColumnStretch(0, 1)
-        self._narrow = False
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(1, 1, 7, 1)
+        layout.setSpacing(6)
         self.role_button = QToolButton()
         self.role_button.setObjectName("livePlayerRole")
-        self.role_button.setFixedSize(47, 26)
+        self.role_button.setFixedWidth(56)
+        self.role_button.setMinimumHeight(36)
+        self.role_button.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
         self.role_button.setIcon(QIcon(str(get_resource_path("resources/icons/down.svg"))))
         self.role_button.setIconSize(QSize(8, 8))
         self.role_button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
@@ -286,25 +285,20 @@ class _PlayerCard(QFrame):
         self.freeze_label.setWordWrap(True)
         self.freeze_label.setTextFormat(Qt.PlainText)
         badge_layout.addWidget(self.freeze_label)
-        layout.addWidget(self.name_label, 0, 0)
-        layout.addWidget(self.meta_label, 1, 0)
-        layout.addWidget(self.role_button, 0, 1, 2, 1, alignment=Qt.AlignRight | Qt.AlignVCenter)
-        layout.addWidget(self.extra_label, 2, 0, 1, 2)
-        layout.addWidget(self.freeze_badge, 3, 0, 1, 2, alignment=Qt.AlignLeft)
-
-    def resizeEvent(self, event):
-        narrow = event.size().width() < 182
-        if narrow != self._narrow:
-            self._narrow = narrow
-            layout = self.layout()
-            layout.removeWidget(self.name_label)
-            layout.removeWidget(self.role_button)
-            layout.addWidget(self.name_label, 0, 0, 1, 2 if narrow else 1)
-            layout.addWidget(self.role_button, 1 if narrow else 0, 1, 1 if narrow else 2, 1,
-                             alignment=Qt.AlignRight | Qt.AlignVCenter)
-        super().resizeEvent(event)
+        details = QVBoxLayout()
+        details.setContentsMargins(0, 4, 0, 4)
+        details.setSpacing(2)
+        details.addWidget(self.name_label)
+        details.addWidget(self.meta_label)
+        details.addWidget(self.extra_label)
+        details.addWidget(self.freeze_badge, alignment=Qt.AlignLeft)
+        details.addStretch()
+        layout.addWidget(self.role_button)
+        layout.addLayout(details, 1)
 
     def update_player(self, player, log, mark, lives_visible, freeze_visible, unique_freeze):
+        if mark not in log.mark_options:
+            mark = ""
         tr = self.language.text
         index = 1 if self.language.code == "ru" else 0
         short = lambda role: _ROLE_SHORT.get(role, ("?", "?"))[index]
@@ -321,6 +315,7 @@ class _PlayerCard(QFrame):
         for key, label in MARK_LABELS.items():
             self.actions[key].setText(tr(label))
         for key, action in self.actions.items():
+            action.setVisible(not key or key in log.mark_options)
             action.setChecked(key == mark)
         self.name_label.set_full_text(player.name)
         status = tr(_PLAYER_STATUSES.get(player.status, "Status unknown"))
@@ -379,7 +374,7 @@ class _PlayerGrid(QWidget):
         self.reflow(force=True)
 
     def reflow(self, force=False):
-        columns = max(1, min(6, (self.width() + 5) // 148))
+        columns = max(1, min(6, (self.width() + 5) // 165))
         if columns == self.columns and not force:
             return
         for card in self.cards:
@@ -517,7 +512,7 @@ class LiveLogPage(QWidget):
             QLabel#livePlayerMeta { color: #48596c; font-size: 12px; }
             QToolButton#livePlayerRole {
                 background: #ffffff; color: #243447; border: 1px solid #b5cdd7;
-                border-radius: 5px; font-size: 11px; font-weight: 600; padding: 1px;
+                border-radius: 6px; font-size: 13px; font-weight: 650; padding: 2px;
             }
             QToolButton#livePlayerRole:hover, QToolButton#livePlayerRole:focus { background: #edf4fc; border-color: #467fbd; }
             QToolButton#livePlayerRole::menu-indicator { image: none; }
