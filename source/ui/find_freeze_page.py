@@ -21,7 +21,7 @@ from PyQt5.QtWidgets import (
 from core.freeze import FreezeView
 
 from .controls import PartySelector, PopupComboBox, ResponsiveRow, scrollable_form
-from .game_status import ROLE_NAMES, set_game_status
+from .game_status import GameStatusLabel, ROLE_NAMES, set_game_status
 from .language import Language, MessageLabel
 
 
@@ -327,8 +327,7 @@ class FindFreezePage(QWidget):
         header = self.party_controls = PartySelector(self.language, "Current parties")
         self.party_picker, self.party_input, self.party_submit = header.picker, header.field, header.submit
         header.party_selected.connect(self.select_party)
-        self.in_game_label = MessageLabel(self.language)
-        self.in_game_label.setWordWrap(True)
+        self.in_game_label = GameStatusLabel(self.language)
         header.row.addStretch(1)
         header.row.addWidget(self.in_game_label)
         root.addWidget(header)

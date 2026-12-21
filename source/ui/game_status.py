@@ -1,4 +1,4 @@
-from PyQt5.QtCore import Qt, pyqtSignal
+from PyQt5.QtCore import QRect, QSize, Qt, pyqtSignal
 from PyQt5.QtWidgets import QGridLayout, QHBoxLayout, QLabel, QSizePolicy, QSpinBox, QWidget
 
 from core.log_parser import role_key
@@ -36,6 +36,37 @@ LOCATIONS = {
 }
 
 
+class GameStatusLabel(MessageLabel):
+    """Keep the presence indicator's layout independent of changing ping digits."""
+
+    def __init__(self, language):
+        super().__init__(language)
+        self.setWordWrap(True)
+
+    def _sample(self):
+        return self._language.text("{status} · Ping {ping} ms", status=self._message.values["status"], ping=9999)
+
+    def sizeHint(self):
+        if not isinstance(self._message, Message):
+            return super().sizeHint()
+        metrics = self.fontMetrics()
+        return QSize(metrics.horizontalAdvance(self._sample()) + 2, metrics.height())
+
+    def minimumSizeHint(self):
+        if not isinstance(self._message, Message):
+            return super().minimumSizeHint()
+        metrics = self.fontMetrics()
+        # Reserve enough width for the number and its unit on a single line.
+        unit = self._language.text("ms")
+        return QSize(metrics.horizontalAdvance(f"9999 {unit}") + 2, metrics.height())
+
+    def heightForWidth(self, width):
+        if not isinstance(self._message, Message):
+            return super().heightForWidth(width)
+        metrics = self.fontMetrics()
+        return metrics.boundingRect(QRect(0, 0, max(1, width), 0), Qt.TextWordWrap, self._sample()).height()
+
+
 def set_game_status(label, in_game, ping_ms=None, *, show_missing_ping=True):
     color = "#1b5e20" if in_game else "#8a6d00"
     stylesheet = f"color: {color}; font-weight: 600;"
@@ -63,7 +94,7 @@ class GameStatusGrid(QWidget):
         self.grid.setHorizontalSpacing(14)
         self.grid.setVerticalSpacing(8)
 
-        self.in_game_label = MessageLabel(language)
+        self.in_game_label = GameStatusLabel(language)
         self.party_label = MessageLabel(language)
         self.role_label = MessageLabel(language)
         self.location_label = QLabel()

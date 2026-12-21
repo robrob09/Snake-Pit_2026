@@ -1,7 +1,7 @@
 from html import escape
 import re
 
-from PyQt5.QtCore import QSize, Qt, pyqtSignal
+from PyQt5.QtCore import QEasingCurve, QParallelAnimationGroup, QPropertyAnimation, QSize, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QFont, QIcon, QKeySequence, QPainter, QPen, QPixmap, QTextBlockFormat, QTextCharFormat, QTextOption
 from PyQt5.QtWidgets import (
     QActionGroup, QBoxLayout, QCheckBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMenu, QScrollArea, QShortcut,
@@ -357,6 +357,8 @@ class _PlayerCard(QFrame):
 
 
 class _PlayerGrid(QWidget):
+    MOVE_DURATION_MS = 180
+
     def __init__(self):
         super().__init__()
         self.setObjectName("livePlayers")
@@ -366,26 +368,64 @@ class _PlayerGrid(QWidget):
         self.grid.setSpacing(5)
         self.cards = []
         self.columns = 0
+        self._visible_cards = ()
+        self._movement = QParallelAnimationGroup(self)
+        self._movement.finished.connect(self._finish_movement)
+        self._move_timer = QTimer(self, singleShot=True)
+        self._move_timer.timeout.connect(self._start_movement)
+        self._previous_positions = {}
 
     def set_cards(self, cards):
-        for card in self.cards:
-            self.grid.removeWidget(card)
         self.cards = cards
-        self.reflow(force=True)
+        self.reflow()
 
-    def reflow(self, force=False):
+    def _finish_movement(self):
+        self.grid.invalidate()
+        self.grid.activate()
+
+    def reflow(self, previous_positions=None):
         columns = max(1, min(6, (self.width() + 5) // 165))
-        if columns == self.columns and not force:
+        visible = tuple(card for card in self.cards if not card.isHidden())
+        if columns == self.columns and visible == self._visible_cards:
             return
-        for card in self.cards:
-            self.grid.removeWidget(card)
+        previous = previous_positions if self.isVisible() and columns == self.columns else None
+        self._move_timer.stop()
+        self._movement.stop()
+        self._movement.clear()
+        while self.grid.count():
+            self.grid.takeAt(0)
         for column in range(6):
             self.grid.setColumnStretch(column, int(column < columns))
-        visible = [card for card in self.cards if not card.isHidden()]
         for index, card in enumerate(visible):
             self.grid.addWidget(card, index // columns, index % columns)
         self.columns = columns
+        self._visible_cards = visible
+        self.grid.activate()
         self.updateGeometry()
+        self._previous_positions = previous or {}
+        if previous:
+            # The next layout pass also adjusts row heights after a role is revealed.
+            self._move_timer.start(0)
+
+    def _start_movement(self):
+        self.grid.activate()
+        for card in self._visible_cards:
+            start = self._previous_positions.get(card)
+            end = card.pos()
+            if start is None or start == end:
+                continue
+            animation = QPropertyAnimation(card, b"pos")
+            animation.setDuration(self.MOVE_DURATION_MS)
+            animation.setEasingCurve(QEasingCurve.OutCubic)
+            animation.setStartValue(start)
+            animation.setEndValue(end)
+            self._movement.addAnimation(animation)
+            if card.property("departed"):
+                card.raise_()
+            card.move(start)
+        self._previous_positions = {}
+        if self._movement.animationCount():
+            self._movement.start()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -634,15 +674,17 @@ class LiveLogPage(QWidget):
         if party_id == self.party_id:
             self._render_players()
 
-    def _render_players(self):
+    def _render_players(self, *, animate_departures=False, reset_order=False):
         log = self._view.log
         players = log.players if log else ()
+        previous_positions = {card: card.pos() for card in self.players_widget.cards if card.isVisible()} if animate_departures else None
         self.roster.setVisible(bool(players))
         self.roster_toggle.setText(self.language.text("Players ({count})", count=len(players)))
         twilight = bool(log and log.street_code == TWILIGHT)
         self.show_lives.setVisible(twilight)
         self.show_freeze.setVisible(bool(log and log.show_freeze_option))
-        if tuple(self._player_rows) != tuple(player.name for player in players):
+        previously_departed = [card for card in self.players_widget.cards if card.property("departed")]
+        if reset_order or tuple(self._player_rows) != tuple(player.name for player in players):
             self.players_widget.set_cards([])
             for card in self._player_rows.values():
                 card.hide()
@@ -653,7 +695,8 @@ class LiveLogPage(QWidget):
                 card.setParent(self.players_widget)
                 card.show()
                 self._player_rows[player.name] = card
-            self.players_widget.set_cards(list(self._player_rows.values()))
+            previously_departed = []
+            previous_positions = None
         marks = self.player_marks.for_party(self.party_id)
         for player in players:
             self._player_rows[player.name].update_player(
@@ -662,16 +705,21 @@ class LiveLogPage(QWidget):
                 clean(player.name).casefold() == clean(log.unique_freeze).casefold() and bool(log.unique_freeze)
                 and player.freeze == "confirmed" and not log.is_over and player.status in ACTIVE_STATUSES,
             )
-        self._filter_players()
+        cards = list(self._player_rows.values())
+        active = [card for card in cards if not card.property("departed")]
+        departed = [card for card in previously_departed if card.property("departed")]
+        departed.extend(card for card in cards if card.property("departed") and card not in previously_departed)
+        self.players_widget.cards = active + departed
+        self._filter_players(previous_positions=previous_positions)
 
-    def _filter_players(self):
+    def _filter_players(self, *, previous_positions=None):
         terms = [clean(part).casefold() for part in re.split("[,;]+", self.filter.text()) if clean(part)]
         found = False
         for name, label in self._player_rows.items():
             visible = not terms or any(term in clean(name).casefold() for term in terms)
             label.setVisible(visible)
             found = found or visible
-        self.players_widget.reflow(force=True)
+        self.players_widget.reflow(previous_positions)
         self.filter_notice.set_message("No matching players.")
         self.filter_notice.setVisible(bool(self._player_rows and not found))
         show_warning = bool(self._view.log and self._view.log.unmatched_damage and self.show_lives.isChecked())
@@ -723,7 +771,7 @@ class LiveLogPage(QWidget):
         roster = view.log.roster_key if view.log else None
         previous_roster = previous.log.roster_key if previous.log else None
         if roster != previous_roster or changed_party:
-            self._render_players()
+            self._render_players(animate_departures=not changed_party, reset_order=changed_party)
         messages = view.log.messages if view.log else ()
         self.feed.setVisible(bool(messages))
         self.transcript.set_messages(messages, live=bool(view.log and not view.log.is_over))

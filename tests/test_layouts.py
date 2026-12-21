@@ -209,6 +209,28 @@ class WindowLayoutTests(unittest.TestCase):
                 if label.parentWidget().width() >= required:
                     self.assertGreaterEqual(label.contentsRect().width(), text_width)
 
+    def test_freeze_window_does_not_move_when_ping_gains_a_digit(self):
+        window = self.window
+        window.language.select("ru")
+        window._switch_app_mode("findfreeze")
+        page = window.find_freeze_page
+        view = FreezeView("uncertain")
+        timeline = FreezeTimeline("4721309", (), (), view, "", view.assessment, False)
+        page.set_timeline(timeline)
+        for width in (420, 523, 620, 980):
+            window.resize(width, 420)
+            baseline = None
+            for ping in (29, 129, 33, 999, 27, 1000, 31):
+                with self.subTest(width=width, ping=ping):
+                    page.set_presence_state({"in_game": True, "ping_ms": ping})
+                    self.verify_bounds(window, width, 420)
+                    geometry = (page.turn_picker.mapTo(page, QPoint()), page.scroll.viewport().size(),
+                                page.copy_line.mapTo(page, QPoint()), page.in_game_label.size())
+                    if baseline is None:
+                        baseline = geometry
+                    self.assertEqual(geometry, baseline)
+                    self.assertIn(str(ping), page.in_game_label.text())
+
     def test_tables_scroll_only_when_rows_do_not_fit(self):
         window = self.window
         window.language.select("ru")

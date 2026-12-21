@@ -11,7 +11,7 @@ from test_log_integration import response
 from test_log_parser import system
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-from PyQt5.QtCore import QPoint, Qt
+from PyQt5.QtCore import QAbstractAnimation, QPoint, Qt
 from PyQt5.QtGui import QFont
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QScrollArea
@@ -417,6 +417,46 @@ class LiveLogUiTests(unittest.TestCase):
             self.assertGreaterEqual(card.role_button.height(), card.height() - 4)
             self.assertLess(self.page.roster.mapTo(self.page.page_scroll.widget(), QPoint()).y(),
                             self.page.feed.mapTo(self.page.page_scroll.widget(), QPoint()).y())
+
+    def test_departed_cards_move_to_the_end_without_recreating_them(self):
+        self.page.resize(520, 720)
+        original = build_live_log(game())
+        view = LiveLogView((), "101", original, "ready")
+        self.page.present(view)
+        self.app.processEvents()
+        grid = self.page.players_widget
+        cards = tuple(grid.cards)
+        start = cards[0].pos()
+        updated = replace(original, players=tuple(
+            replace(player, status="jailed" if index == 0 else "pending_jail", hp=None if index == 0 else 0)
+            if index < 2 else player for index, player in enumerate(original.players)
+        ))
+        self.page.present(replace(view, log=updated))
+        self.app.processEvents()
+        self.assertEqual(grid.cards, [*cards[1:], cards[0]])
+        self.assertEqual(grid._movement.state(), QAbstractAnimation.Running)
+        self.assertEqual(cards[0].pos(), start)
+        grid._movement.setCurrentTime(grid.MOVE_DURATION_MS // 2)
+        middle = cards[0].pos()
+        grid._movement.setCurrentTime(grid.MOVE_DURATION_MS)
+        end = cards[0].pos()
+        self.assertLess(start.y(), middle.y())
+        self.assertLess(middle.y(), end.y())
+        updated = replace(updated, players=tuple(
+            replace(player, status="dead" if index == 1 else "timeout", hp=None) if index in (1, 2) else player
+            for index, player in enumerate(updated.players)
+        ))
+        self.page.present(replace(view, log=updated))
+        QTest.qWait(grid.MOVE_DURATION_MS + 50)
+        self.assertEqual(grid.cards, [*cards[3:], *cards[:3]])
+        self.assertEqual(grid._movement.state(), QAbstractAnimation.Stopped)
+        self.page.present(replace(view, log=updated))
+        self.app.processEvents()
+        self.assertEqual(grid._movement.state(), QAbstractAnimation.Stopped)
+        self.page.filter.setText(original.players[2].name)
+        self.assertEqual(grid.grid.count(), 1)
+        self.page.filter.clear()
+        self.assertEqual(grid.cards, [*cards[3:], *cards[:3]])
 
     def test_calculator_and_live_log_share_marks_in_both_directions(self):
         from core.calc import CalcView, calculate_day_lives

@@ -16,7 +16,7 @@ from core.log_parser import clean
 from core.player_marks import MARK_LABELS, MARK_SHORT, ROLE_FACTIONS, PlayerMarks
 
 from .controls import PartySelector
-from .game_status import ROLE_NAMES, set_game_status
+from .game_status import GameStatusLabel, ROLE_NAMES, set_game_status
 from .language import Language, MessageLabel
 
 
@@ -326,8 +326,7 @@ class CalcPage(QWidget):
         self.party_picker, self.party_input, self.party_submit = header.picker, header.field, header.submit
         header.party_selected.connect(self.party_selected)
         header.row.addStretch(1)
-        self.in_game_label = MessageLabel(self.language)
-        self.in_game_label.setWordWrap(True)
+        self.in_game_label = GameStatusLabel(self.language)
         header.row.addWidget(self.in_game_label)
         root.addWidget(header)
         self.mark_hint = MessageLabel(self.language)

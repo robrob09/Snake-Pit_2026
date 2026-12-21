@@ -54,4 +54,6 @@ class MessageLabel(QLabel):
         self._show_message()
 
     def _show_message(self):
-        self.setText(self._language.text(self._message))
+        text = self._language.text(self._message)
+        if self.text() != text:
+            self.setText(text)
