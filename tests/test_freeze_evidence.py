@@ -120,6 +120,45 @@ class FreezeEvidenceTests(unittest.TestCase):
         truth = build_freeze_timeline(log).turns[1].view.assessment
         self.assertEqual([(p.name, p.confirmed) for p in truth.eliminated], [("kaizer", True)])
 
+    def test_4721309_preserves_the_possible_boss_timeout_after_jail_and_next_turn(self):
+        rows = (FIXTURES / "4721309.txt").read_text(encoding="utf-8").splitlines()
+        log = LogPageParser.parse(
+            f'<h3>Лог партии № 4721309<small>{WAITING}</small></h3>'
+            '<div id="log_chat">' + "<br>".join(rows) + "</div>"
+        )
+        jail = next(event for event in log.events if event.kind == "jail" and event.role == "boss")
+        before = build_freeze_timeline(replace(log, events=log.events[:jail.index]), public_only=True)
+        self.assertEqual(before.current.status, "uncertain")
+        self.app = QApplication.instance() or QApplication([])
+        widget = FindFreezePage("", Language("ru"))
+        self.addCleanup(widget.close)
+        widget.set_timeline(before)
+        self.assertIn("Босс мог не сходить", widget.boss_status.text())
+        widget.auto_advance.setChecked(False)
+        for end in (jail.index + 1, len(log.events)):
+            timeline = build_freeze_timeline(replace(log, events=log.events[:end]), public_only=True)
+            view = next(turn.view for turn in timeline.turns if turn.first == 2)
+            self.assertEqual((view.status, view.before_departure), ("jailed", "uncertain"))
+            self.assertTrue(view.assessment.absence_possible)
+            self.assertEqual(names(view.assessment.possible), ("Varis", "БАДУ ЛАЙ"))
+            self.assertEqual(names(view.assessment.eliminated), ("Лорик",))
+            widget.set_timeline(timeline)
+            self.assertIn("Босс посажен", widget.boss_status.text())
+            self.assertIn("Босс мог не сходить", widget.boss_status.text())
+            self.assertIn("Босс мог не сходить", widget.copy_line.text())
+        self.assertEqual(timeline.current.status, "jailed")
+        self.assertEqual(timeline.current.before_departure, "")
+        self.assertEqual(timeline.current.assessment.possible, ())
+
+    def test_departure_preserves_a_known_no_freeze_without_accusing_anyone(self):
+        rows = [*DAY_1, BOSS, system("59:39", "Ход мафии."), *DAY_2]
+        rows.extend(f"00:20 [{name}] ." for name in PLAYERS if name != "Борис")
+        rows.append(system("00:22", "Босс Борис отправлен в тюрьму."))
+        view = build_freeze_timeline(transcript(rows)).current
+        self.assertEqual((view.status, view.before_departure), ("jailed", "idle"))
+        self.assertTrue(view.assessment.no_freeze)
+        self.assertFalse(view.assessment.possible)
+
     def test_fast_boss_confirms_ever_before_the_next_boss_turn(self):
         log = screenshot_game(4719967)
         turn = twilight_prefix(log, clock="40:50").current

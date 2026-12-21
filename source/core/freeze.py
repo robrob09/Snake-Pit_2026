@@ -61,6 +61,7 @@ class FreezeView:
     at_boss_death: bool = False
     released_on_departure: bool = False
     departure_snapshot: bool = False
+    before_departure: str = ""
 
 
 @dataclass(frozen=True)
@@ -538,13 +539,18 @@ class FreezeTracker:
             if role == "boss" and self.window is not None:
                 self.window.targets.pop(target, None)
             return
-        self.departed = {"death": "dead", "timeout": "timeout", "exit": "left"}.get(event.kind, "jailed")
+        departed = {"death": "dead", "timeout": "timeout", "exit": "left"}.get(event.kind, "jailed")
         if event.kind == "jail" and event.reason != "reputation" and event.at is not None and event.at == self.day_omon_at:
+            self.departed = departed
             return
         at_night_death = event.kind == "death" and self.entered_night
         assessment = self.assessment(before=event.at)
+        before_departure = self._action_status(assessment) if self.window is not None else ""
+        self.departed = departed
         released = bool(assessment.confirmed or (assessment.has_freeze and not assessment.eliminated))
-        self.departure = FreezeView(self.departed, assessment, at_night_death, released, departure_snapshot=True)
+        self.departure = FreezeView(
+            departed, assessment, at_night_death, released, departure_snapshot=True, before_departure=before_departure,
+        )
         self.window = None
 
     def consume(self, event):
@@ -708,12 +714,9 @@ class FreezeTracker:
         )
         return FreezeAssessment(exact, possible, eliminated, absence, role, no_freeze)
 
-    def view(self):
-        assessment = self.assessment()
+    def _action_status(self, assessment):
         window = self.window
-        if self.departed:
-            status = self.departed
-        elif window and window.released:
+        if window and window.released:
             status = "released"
         elif window and not window.ended:
             status = "boss_turn"
@@ -732,15 +735,22 @@ class FreezeTracker:
         elif window and not assessment.no_freeze:
             if not (window.unreliable or window.interrupted or window.unresolved_target):
                 if window.early:
-                    return FreezeView("acted", assessment)
+                    return "acted"
                 if window.elapsed is not None and BOSS_TIMEOUT_START <= window.elapsed <= BOSS_TIMEOUT_END:
-                    return FreezeView("uncertain", assessment)
+                    return "uncertain"
             status = "unknown"
         elif self._vote_exclusions(window) & window.candidates():
             status = "no_freeze_by_votes"
         else:
             status = "idle"
-        return FreezeView(status, assessment)
+        return status
+
+    def view(self):
+        assessment = self.assessment()
+        if self.departed:
+            before_departure = self._action_status(assessment) if self.window is not None else ""
+            return FreezeView(self.departed, assessment, before_departure=before_departure)
+        return FreezeView(self._action_status(assessment), assessment)
 
 
 class _FreezeHistory:

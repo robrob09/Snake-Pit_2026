@@ -541,8 +541,9 @@ class FindFreezePageTests(unittest.TestCase):
             "59:43 [Анна] .", *DAY_2,
         ]
         widget.set_timeline(history(rows))
-        self.assertEqual(widget.boss_status.text(), "Босс убит")
+        self.assertEqual(widget.boss_status.text(), "Босс убит. Босс мог не сходить")
         self.assertTrue(widget.copy_line.text().startswith("Босс убит."))
+        self.assertIn("Босс мог не сходить", widget.copy_line.text())
         self.assertIn("[Анна]", widget.copy_line.text())
         self.assertFalse(widget._cards["Анна"].isHidden())
         self.assertTrue(widget._cards["Вера"].isHidden())

@@ -44,6 +44,7 @@ BOSS_LABELS = {
     "unknown": "Boss turn result unclear",
     "unmatched_target": "Freeze target is missing from the roster",
 }
+DEPARTURE_ACTION_STATUSES = {"uncertain", "idle", "no_freeze_by_votes", "failed", "unknown", "incomplete", "unmatched_target"}
 DEPARTURE_REASONS = {
     "death": "died while frozen",
     "jail": "was jailed while frozen",
@@ -138,6 +139,8 @@ def _summary(view, players, tr, *, own_name="", own_status=None):
     parts = []
     if view.status in ("jailed", "dead", "timeout", "left"):
         parts.append(tr(BOSS_LABELS[view.status]) + ".")
+        if view.before_departure in DEPARTURE_ACTION_STATUSES:
+            parts.append(tr(BOSS_LABELS[view.before_departure]).rstrip(".") + ".")
         if view.released_on_departure:
             parts.append(tr("The freeze was lifted."))
     role = ROLE_NAMES.get(assessment.role)
@@ -635,7 +638,10 @@ class FindFreezePage(QWidget):
                 notice = tr("A new boss turn is in progress")
             elif 0 <= row < latest and not self.timeline.is_over:
                 notice = tr("Current turn: {turn}", turn=str(choices[latest].last))
-        self.boss_status.setText(tr(status))
+        status_text = tr(status)
+        if self.timeline is not None and view.before_departure in DEPARTURE_ACTION_STATUSES:
+            status_text += ". " + tr(BOSS_LABELS[view.before_departure])
+        self.boss_status.setText(status_text)
         if self.boss_status.font().bold() != bold:
             font = self.boss_status.font()
             font.setBold(bold)
