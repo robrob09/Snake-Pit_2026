@@ -25,7 +25,7 @@ def run_smoke_test(app):
         # Exercise only the UI. Never sign in, start workers or submit an action.
         window._set_session_shell(True)
         for mode, view in (("finishoff", window), ("calc", window._open_mode_window()),
-                           ("findfreeze", window._open_mode_window())):
+                           ("findfreeze", window._open_mode_window()), ("livelog", window._open_mode_window())):
             view.mode_actions[mode].trigger()
             app.processEvents()
             if not view._page_for_app_mode(mode).isVisible() or view._workers_enabled:
@@ -42,6 +42,6 @@ def run_smoke_test(app):
         QTimer.singleShot(2000, window.close)
         result = app.exec_()
         played = QMediaPlayer is not None and QMediaPlayer.EndOfMedia in statuses
-        print(f"SnakePit smoke ({app.platformName()}): sign-in, FinishOff, Calc, FindFreeze OK. "
+        print(f"SnakePit smoke ({app.platformName()}): sign-in, FinishOff, Calc, FindFreeze, Live log OK. "
               f"Audio: {'played' if played else 'unavailable'}")
         return result

@@ -11,6 +11,7 @@ from .calc import CalcMonitor
 from .messages import Message, request_error
 from .finish_off import TurnTiming, TurnTracker, form_matches_turn, phase_duration, read_turn_phase, turn_actors
 from .freeze_monitor import FreezeMonitor, FreezeRequest
+from .live_log import LiveLogMonitor, LiveLogRequest
 from .parties import CATALOGUE_INTERVAL
 from .refresh import DEFAULT_REFRESH_MS, REFRESH_STEP_MS
 from .turn_closures import TurnClosureLog
@@ -1026,12 +1027,17 @@ class CalcWorker(QThread):
 
             if not still_open():
                 continue
-            monitor_type = FreezeMonitor if isinstance(request, FreezeRequest) else CalcMonitor
+            monitor_type = {
+                FreezeRequest: FreezeMonitor, LiveLogRequest: LiveLogMonitor,
+            }.get(type(request), CalcMonitor)
             monitor = self._monitors.get(window_id)
             if not isinstance(monitor, monitor_type):
                 monitor = self._monitors[window_id] = monitor_type(self)
             if isinstance(request, FreezeRequest):
                 view = monitor.poll(request, presence, recent_own_id, finals, now, still_open=still_open)
+                result = request.generation, view
+            elif isinstance(request, LiveLogRequest):
+                view = monitor.poll(request, finals, now, still_open=still_open)
                 result = request.generation, view
             else:
                 final, _ = finals.get(request[1] or monitor.selected, (None, None))

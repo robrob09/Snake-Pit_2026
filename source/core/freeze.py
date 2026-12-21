@@ -252,7 +252,7 @@ def can_have_boss(log):
 
 
 class FreezeTracker:
-    def __init__(self, log):
+    def __init__(self, log, *, immune_since=None):
         self.order = log.players
         self.alive = set(log.players)
         self.reliable = log.complete
@@ -266,6 +266,7 @@ class FreezeTracker:
         self.role_counts = _standard_roles(log)
         self.counts_reliable = self.role_counts is not None
         self.roles = {}
+        self.immune_since = immune_since or {}
         self.last_chat = {}
         self.duration = DEFAULT_TURN_SECONDS
         self.day = None
@@ -319,6 +320,7 @@ class FreezeTracker:
         self.no_standard_boss = False
         roles = {name: self.roles[name] for name in self.alive & self.roles.keys()}
         allowed = self.alive - {name for name, role in roles.items() if role in IMMUNE_ROLES}
+        allowed.difference_update(name for name, since in self.immune_since.items() if since < event.index)
         no_child_target = self.counts_reliable and self.role_counts.get("child", 0) == 0
         self.window = _FreezeWindow(
             event, allowed, roles, self.boss_count, no_child_target, unreliable=event.index in self.disordered,
@@ -822,18 +824,32 @@ class _FreezeHistory:
         )
 
 
+def _revealed_immunity(events):
+    """Use later role revelations to eliminate impossible targets from earlier windows."""
+    promotions = {}
+    immune_since = {}
+    for event in events:
+        if event.kind == "role_change":
+            promotions[event.reason] = event.index
+        elif event.kind in REMOVALS and event.effective and not event.unresolved and event.role in IMMUNE_ROLES:
+            # A newly recruited mafioso may have been eligible before recruitment.
+            since = promotions.get(event.role, -1)
+            immune_since.setdefault(event.target, since)
+    return immune_since
+
+
 def analyze_freeze(log, end=None, *, public_only=False):
-    tracker = FreezeTracker(log)
-    for event in log.events[:end]:
-        if not public_only or not event.night_detail:
-            tracker.consume(event)
+    events = tuple(event for event in log.events[:end] if not public_only or not event.night_detail)
+    tracker = FreezeTracker(log, immune_since=_revealed_immunity(events))
+    for event in events:
+        tracker.consume(event)
     return tracker.assessment()
 
 
 def build_freeze_timeline(log, *, public_only=False):
-    tracker = FreezeTracker(log)
+    events = tuple(event for event in log.events if not public_only or not event.night_detail)
+    tracker = FreezeTracker(log, immune_since=_revealed_immunity(events))
     history = _FreezeHistory()
-    for event in log.events:
-        if not public_only or not event.night_detail:
-            history.consume(event, tracker)
+    for event in events:
+        history.consume(event, tracker)
     return history.timeline(log, tracker)

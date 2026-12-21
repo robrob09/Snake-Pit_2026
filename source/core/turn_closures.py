@@ -197,13 +197,19 @@ def timeout_rows(log, turns):
         if start is None or warning is None:
             continue
         duration = candidate.duration
-        if warning.last_possible - start.first_possible < duration - 2:
+        latest_elapsed = warning.last_possible - start.first_possible
+        printed_elapsed = candidate.warning.at - candidate.opening.at
+        # Whole-second log clocks may show 118 s for a compatible 117.x s
+        # observation. Keep the actual measurement if the actions support expiry.
+        if latest_elapsed < duration - 2 and not (
+            duration - 2 <= printed_elapsed < latest_elapsed + 1
+        ):
             continue
         elapsed_ms = round((warning.at - start.at) * 1000)
         yield (
             log.game_id, str(candidate.turn), candidate.name, str(candidate.occurrence), duration,
             elapsed_ms, duration * 1000 - elapsed_ms,
-            floor((duration - (warning.last_possible - start.first_possible)) * 1000),
+            floor((duration - latest_elapsed) * 1000),
             ceil((duration - (warning.first_possible - start.last_possible)) * 1000),
             round(start.first.payload_at * 1000), round(warning.first.payload_at * 1000),
             round(start.first.rtt_ms, 1), round(warning.first.rtt_ms, 1),

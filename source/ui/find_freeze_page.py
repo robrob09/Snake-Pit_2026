@@ -323,7 +323,7 @@ class FindFreezePage(QWidget):
         root.setContentsMargins(18, 18, 18, 18)
         header = self.party_controls = PartySelector(self.language, "Current parties")
         self.party_picker, self.party_input, self.party_submit = header.picker, header.field, header.submit
-        header.party_selected.connect(self._party_selected)
+        header.party_selected.connect(self.select_party)
         self.in_game_label = MessageLabel(self.language)
         self.in_game_label.setWordWrap(True)
         header.row.addStretch(1)
@@ -550,7 +550,7 @@ class FindFreezePage(QWidget):
             self.follow_changed.emit(False)
         self._render()
 
-    def _party_selected(self, party_id):
+    def select_party(self, party_id):
         self._lock_selection()
         self.party_selected.emit(party_id)
 

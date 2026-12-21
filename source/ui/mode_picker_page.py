@@ -16,10 +16,11 @@ _DESCRIPTIONS = {
     "antifreeze": "Repeat a single message.",
     "findfreeze": "Freeze candidates and turn history.",
     "calc": "Track lives in Twilight Alley.",
+    "livelog": "Party messages, lives and freeze.",
 }
 _GROUPS = (
     ("Game modes", ("prefire", "finishoff", "antiafk", "antifreeze")),
-    ("Game analysis", ("findfreeze", "calc")),
+    ("Game analysis", ("findfreeze", "calc", "livelog")),
 )
 
 
@@ -69,6 +70,11 @@ class _ModeIcon(QWidget):
             for y in (12, 16):
                 for x in (9, 15):
                     painter.drawPoint(x, y)
+        elif self.mode == "livelog":
+            painter.drawRoundedRect(QRectF(3, 3, 18, 18), 3, 3)
+            for y in (8, 12, 16):
+                painter.drawPoint(7, y)
+                painter.drawLine(11, y, 17, y)
 
 
 class _ModeCard(QPushButton):

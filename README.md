@@ -10,6 +10,7 @@ SnakePit is a PyQt5 desktop application for Mafia Online helper workflows, inclu
 - AntiFreeze mode
 - FindFreeze mode with live boss status, freeze candidates and turn history
 - Calc mode with live daytime lives and confirmed departures for Twilight Alley
+- Live log mode with public messages, daytime lives, player states and freeze indicators
 - English and Russian interface and help
 - per-user data storage and CSV export
 - editable AntiAFK messages
@@ -106,6 +107,10 @@ Open **Mode → Calc** to watch a Twilight Alley party. Calc follows your curren
 
 Starting daytime lives are 20 for 6–8 players, 25 for 9–11 and 30 for 12–22. Bold italic text marks players awaiting jail or who have left play. Jail, timeout and death replace the number with a status symbol. Revealed roles appear between the nickname and the lives or status symbol.
 
+### Live log
+
+Open **Mode → Live log** to follow a public log on any street. Use the party list, number or log link to pin a game, or choose **Automatic selection** to follow current parties. The roster shows player states and revealed roles with optional freeze indicators and Twilight Alley daytime lives. Filter the roster by nicknames or aliases separated by commas. The feed follows updates at the bottom and offers a jump back to new messages while you read history. Archived logs open at the beginning.
+
 ### Local user data
 
 Use **Help → Open data folder** in any window, including the sign-in screen. Source and standalone installs share a per-user folder selected by Qt. The defaults are shown below.
@@ -143,7 +148,7 @@ python scripts/build_portable.py
 ./dist/linux-x86_64/SnakePit
 ```
 
-The Linux smoke test uses temporary data, opens the sign-in screen and three modes offline, tests the bundled chime and exits. Set `QT_QPA_PLATFORM=offscreen` for headless use. For interactive use, run in a graphical session. In WSL, check that `DISPLAY` and `PULSE_SERVER` are set by WSLg.
+The Linux smoke test uses temporary data, opens the sign-in screen and four modes offline, tests the bundled chime and exits. Set `QT_QPA_PLATFORM=offscreen` for headless use. For interactive use, run in a graphical session. In WSL, check that `DISPLAY` and `PULSE_SERVER` are set by WSLg.
 
 For an optional AppImage, put `appimagetool` on `PATH` and run the following commands. Add `--runtime-file /path/to/runtime-x86_64` to build with a local runtime. Without FUSE use `APPIMAGE_EXTRACT_AND_RUN=1` when launching the AppImage.
 

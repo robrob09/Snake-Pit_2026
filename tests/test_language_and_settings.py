@@ -128,7 +128,7 @@ class LanguageAndSettingsTests(unittest.TestCase):
         self.assertEqual(window.window_menu.title(), "Окно")
         self.assertEqual([action.text() for action in window.window_menu.actions()], ["Новое окно", "Выбрать режим"])
         self.assertEqual([action.text() for action in window.modes_group.actions()], [
-            "Автоголосование", "Добив", "Анти-АФК", "Антимороз", "Поиск мороза", "Калькулятор",
+            "Автоголосование", "Добив", "Анти-АФК", "Антимороз", "Поиск мороза", "Калькулятор", "Живой лог",
         ])
         self.assertEqual(window.logout_button.text(), "Выйти")
         self.assertEqual(window.modes_button.text(), "Режим")

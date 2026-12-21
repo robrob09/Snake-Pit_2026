@@ -1,5 +1,4 @@
 from PyQt5.QtCore import QEvent, Qt, pyqtSignal
-from PyQt5.QtGui import QPainter, QPen
 from PyQt5.QtWidgets import (
     QCheckBox,
     QFrame,
@@ -15,52 +14,6 @@ from PyQt5.QtWidgets import (
 
 from .controls import scrollable_form
 from .language import Language, MessageLabel
-
-
-class HoverUnderlineCheckBox(QCheckBox):
-    def __init__(self, text="", parent=None):
-        super().__init__(text, parent)
-        self._hovered = False
-
-    def enterEvent(self, event):
-        self._hovered = True
-        self.update()
-        super().enterEvent(event)
-
-    def leaveEvent(self, event):
-        self._hovered = False
-        self.update()
-        super().leaveEvent(event)
-
-    def paintEvent(self, event):
-        super().paintEvent(event)
-        if not self._hovered or not self.text():
-            return
-
-        option = self.styleOption()
-        text_rect = self.style().subElementRect(QStyle.SE_CheckBoxContents, option, self)
-        fm = self.fontMetrics()
-        text_width = fm.horizontalAdvance(self.text())
-        if text_width <= 0:
-            return
-
-        x1 = text_rect.left()
-        x2 = min(x1 + text_width, text_rect.right())
-        underline_y = min(text_rect.bottom(), text_rect.top() + fm.ascent() + 5)
-
-        painter = QPainter(self)
-        pen = QPen(self.palette().color(self.foregroundRole()))
-        pen.setStyle(Qt.DashLine)
-        pen.setWidth(1)
-        painter.setPen(pen)
-        painter.drawLine(x1, underline_y, x2, underline_y)
-
-    def styleOption(self):
-        from PyQt5.QtWidgets import QStyleOptionButton
-
-        option = QStyleOptionButton()
-        self.initStyleOption(option)
-        return option
 
 
 class AuthPage(QWidget):
@@ -110,7 +63,9 @@ class AuthPage(QWidget):
         self.password_edit.textChanged.connect(self._on_password_text_changed)
         card_layout.addWidget(self.password_edit)
 
-        self.save_checkbox = HoverUnderlineCheckBox()
+        self.save_checkbox = QCheckBox()
+        self.save_checkbox.setObjectName("rememberMe")
+        self.save_checkbox.setCursor(Qt.PointingHandCursor)
         card_layout.addWidget(self.save_checkbox, alignment=Qt.AlignLeft)
 
         login_row = QHBoxLayout()

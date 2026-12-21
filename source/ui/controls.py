@@ -1,3 +1,5 @@
+import re
+
 from PyQt5.QtCore import QEasingCurve, QEvent, QRegularExpression, QSignalBlocker, QTimer, Qt, QVariantAnimation, pyqtSignal
 from PyQt5.QtGui import QPainter, QRegularExpressionValidator
 from PyQt5.QtWidgets import (
@@ -102,11 +104,16 @@ class ResponsiveRow(QWidget):
 
 class PartySelector(ResponsiveRow):
     party_selected = pyqtSignal(str)
+    invalid_entry = pyqtSignal()
+    _LOG_ID = re.compile(r"(?:№\s*|https://(?:www\.)?mafiaonline\.ru/log/)?([1-9][0-9]{0,18})/?", re.I)
 
-    def __init__(self, language, picker_name):
+    def __init__(self, language, picker_name, *, auto_choice=False, paste_link=False, party_label=None):
         super().__init__()
         self.language = language
         self._picker_name = picker_name
+        self._auto_choice = auto_choice
+        self._paste_link = paste_link
+        self._party_label = party_label
         self._parties = ()
         self._selected = ""
         self._items = ()
@@ -121,7 +128,8 @@ class PartySelector(ResponsiveRow):
 
         form = QHBoxLayout()
         self.field = QLineEdit()
-        self.field.setValidator(QRegularExpressionValidator(QRegularExpression("[0-9]{1,20}"), self.field))
+        if not paste_link:
+            self.field.setValidator(QRegularExpressionValidator(QRegularExpression("[0-9]{1,20}"), self.field))
         self.submit = QPushButton("✓")
         self.submit.setObjectName("partyOpenLog")
         self.submit.setFixedWidth(42)
@@ -139,9 +147,12 @@ class PartySelector(ResponsiveRow):
         tr = self.language.text
         self.picker.setAccessibleName(tr(self._picker_name))
         party_number = tr("Party number")
-        self.field.setPlaceholderText(party_number)
+        placeholder = tr("Party number or link") if self._paste_link else party_number
+        self.field.setPlaceholderText(placeholder)
         self.field.setAccessibleName(party_number)
-        minimum_width = self.field.fontMetrics().horizontalAdvance(party_number) + 24
+        minimum_width = self.field.fontMetrics().horizontalAdvance(placeholder) + 24
+        if self._paste_link:
+            minimum_width = min(minimum_width, 184)
         self.field.setMaximumWidth(max(164, minimum_width))
         self.field.setMinimumWidth(minimum_width)
         self.submit.setAccessibleName(tr("Open log"))
@@ -158,25 +169,36 @@ class PartySelector(ResponsiveRow):
         self.present((), "")
 
     def _select_party(self, index):
-        if value := self.picker.itemData(index):
+        value = self.picker.itemData(index)
+        if value is not None and (value or self._auto_choice):
+            if self._auto_choice:
+                self.field.setText(value)
             self.party_selected.emit(value)
 
     def _entered_id(self):
+        if self._paste_link:
+            match = self._LOG_ID.fullmatch(self.field.text().strip())
+            return match[1] if match else ""
         return self.field.text().lstrip("0") if self.field.hasAcceptableInput() else ""
 
     def _update_submit(self):
-        self.submit.setEnabled(bool(self._entered_id()))
+        self.submit.setEnabled(bool(self.field.text().strip() if self._paste_link else self._entered_id()))
 
     def _submit_party(self):
         if game_id := self._entered_id():
-            self.field.clear()
+            self.field.setText(game_id if self._auto_choice else "")
             self.party_selected.emit(game_id)
+        elif self._paste_link and self.field.text().strip():
+            self.invalid_entry.emit()
 
     def _update_picker(self):
         if self.picker.popup_open:
             return
         vip = " " + self.language.text("VIP")
-        items = [(f"№{party.game_id}{vip if party.vip else ''}", party.game_id) for party in self._parties]
+        items = [(self.language.text("Automatic selection"), "")] if self._auto_choice else []
+        for party in self._parties:
+            label = self._party_label(party) if self._party_label else f"№{party.game_id}{vip if party.vip else ''}"
+            items.append((label, party.game_id))
         if self._selected and all(value != self._selected for _, value in items):
             items.append((f"№{self._selected}", self._selected))
         with QSignalBlocker(self.picker):

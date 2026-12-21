@@ -170,6 +170,7 @@ class FreezeEvidenceTests(unittest.TestCase):
         self.assertEqual(timeline.turns[-1].first, 2)
         view = timeline.turns[-1].view
         self.assertEqual(view.assessment.role, "doctor")
+        self.assertEqual(view.assessment.unique_target, DOCTOR)
         self.assertEqual([(p.name, p.confirmed) for p in view.assessment.eliminated], [(DOCTOR, True)])
         text, cards = _summary(view, log.players, Language("ru").text)
         self.assertEqual(text, f"Врач был в морозе: [{DOCTOR}] (гибель в морозе)")
@@ -196,6 +197,23 @@ class FreezeEvidenceTests(unittest.TestCase):
     def test_announcing_only_the_maniac_can_identify_the_doctor(self):
         log = transcript([*DAY_1, BOSS, system("58:48", "Ход маньяка.")], roles="босс, врач, маньяк")
         self.assertEqual(analyze_freeze(log).role, "doctor")
+
+    def test_later_revelation_removes_immune_candidate_from_sealed_turn(self):
+        rows = [
+            *DAY_1, BOSS, system("58:48", "Ход мафии."), *DAY_2,
+            "00:16 [Анна] тут", "00:17 [Глеб] тут", "00:18 [Даша] тут", "00:19 [Егор] тут",
+            system("00:40", "Ход босса."), system("00:45", "Ход мафии."),
+            "Ход № 3.", system("01:01", "Наступил день."),
+        ]
+        settings = {"street": WAITING, "roles": "босс, мафия"}
+        def historical(tail):
+            return build_freeze_timeline(transcript([*rows, *tail], **settings), public_only=True).turns[1].view.assessment
+
+        self.assertEqual(set(names(historical([]).possible)), {"Борис", "Вера"})
+        jail = system("01:05", "Бандит Борис отправлен в тюрьму.")
+        self.assertEqual(historical([jail]).unique_target, "Вера")
+        promoted = system("01:04", "Хулиган(-ка) нашёл мафию и присоединился к ней.")
+        self.assertIn("Борис", names(historical([promoted, jail]).possible))
 
     def test_screenshot_selection_updates_player_cards_and_clipboard(self):
         self.app = QApplication.instance() or QApplication([])

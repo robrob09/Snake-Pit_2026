@@ -6,12 +6,14 @@ from PyQt5.QtCore import (
 )
 from PyQt5.QtGui import QBrush, QColor, QFont, QFontMetrics, QPalette
 from PyQt5.QtWidgets import (
-    QAbstractItemView, QHBoxLayout, QHeaderView, QStyle,
+    QAbstractItemView, QHBoxLayout, QHeaderView, QMenu, QSizePolicy, QStyle,
     QStyledItemDelegate, QStyleOptionViewItem, QTableView, QToolTip, QVBoxLayout, QWidget,
 )
 
 from core.calc import CalcView
 from core.messages import Message
+from core.log_parser import clean
+from core.player_marks import MARK_LABELS, MARK_SHORT, ROLE_FACTIONS, PlayerMarks
 
 from .controls import PartySelector
 from .game_status import ROLE_NAMES, set_game_status
@@ -32,10 +34,10 @@ STATUS_LABELS = {
     "pending_jail": "Awaiting jail",
 }
 ROLE_TINTS = {
-    **dict.fromkeys(("mafia", "boss", "hooligan", "lawyer"), QColor(220, 56, 69, 48)),
-    **dict.fromkeys(("citizen", "commissioner", "sergeant", "sheriff", "guard", "child", "doctor"), QColor(46, 112, 222, 48)),
-    **dict.fromkeys(("yakuza", "ninja", "samurai"), QColor(130, 83, 191, 48)),
-    "maniac": QColor(161, 66, 191, 48),
+    "citizen": QColor(46, 112, 222, 48),
+    "mafia": QColor(220, 56, 69, 48),
+    "maniac": QColor(130, 83, 191, 48),
+    "yakuza": QColor(211, 170, 53, 48),
 }
 MESSAGES = {
     "loading": "Loading party…",
@@ -56,6 +58,7 @@ class _PlayerTableModel(QAbstractTableModel):
         self.players = ()
         self.table = table
         self.language = language
+        self.marks = {}
         language.changed.connect(self._retranslate)
 
     def _retranslate(self):
@@ -76,6 +79,10 @@ class _PlayerTableModel(QAbstractTableModel):
         else:
             self.players = players
             self._refresh_cells()
+
+    def set_marks(self, marks):
+        self.marks = marks
+        self._refresh_cells()
 
     def rowCount(self, parent=QModelIndex()):
         return 0 if parent.isValid() else len(self.players)
@@ -98,21 +105,31 @@ class _PlayerTableModel(QAbstractTableModel):
         column = index.column()
         revealed_role = ROLE_NAMES.get(player.role)
         tr = self.language.text
+        mark = self.marks.get(clean(player.name).casefold(), "")
         if role == Qt.DisplayRole:
             if column == 0:
                 return player.name
             return STATUS_MARKS.get(player.status, "—" if player.hp is None else str(player.hp))
         if role == PLAYER_ROLE and column == 0:
             if self.language.code == "ru" and player.role in SHORT_RUSSIAN_ROLES:
-                return SHORT_RUSSIAN_ROLES[player.role]
-            if revealed_role:
-                return tr(revealed_role)
-            return tr("Unrevealed") if player.status in STATUS_MARKS else ""
+                result = SHORT_RUSSIAN_ROLES[player.role]
+            elif revealed_role:
+                result = tr(revealed_role)
+            else:
+                result = tr("Unrevealed") if player.status in STATUS_MARKS else ""
+            if mark in MARK_SHORT:
+                index = 1 if self.language.code == "ru" else 0
+                personal = tr("Mark: {mark}", mark=MARK_SHORT[mark][index])
+                result = f"{result} · {personal}" if result else personal
+            return result
         if role == Qt.TextAlignmentRole and column == 1:
             return Qt.AlignCenter
         if role == Qt.BackgroundRole and player.status in STATUS_MARKS:
-            tint = ROLE_TINTS.get(player.role)
-            return QBrush(tint) if tint is not None else None
+            tint = ROLE_TINTS.get(ROLE_FACTIONS.get(player.role))
+            if tint is not None:
+                return QBrush(tint)
+        if role == Qt.BackgroundRole and mark in ROLE_TINTS:
+            return QBrush(ROLE_TINTS[mark])
         if role == Qt.FontRole and (player.hp == 0 or player.status in STATUS_MARKS):
             font = QFont(self.table.font())
             if font.pointSizeF() > 0:
@@ -128,6 +145,8 @@ class _PlayerTableModel(QAbstractTableModel):
             parts = [player.name]
             if revealed_role:
                 parts.append(tr(revealed_role))
+            if mark in MARK_LABELS:
+                parts.append(tr("Your mark: {mark}", mark=tr(MARK_LABELS[mark])))
             if player.status in STATUS_LABELS:
                 parts.append(tr(STATUS_LABELS[player.status]))
             if player.hp is not None:
@@ -274,17 +293,34 @@ class _PlayerDelegate(QStyledItemDelegate):
             item.widget.style().drawItemText(painter, rect, flags, item.palette, True, text, QPalette.Text)
 
 
+class _MarkTable(QTableView):
+    mark_requested = pyqtSignal(QModelIndex)
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space, Qt.Key_Menu) and self.currentIndex().isValid():
+            self.mark_requested.emit(self.currentIndex())
+            event.accept()
+        else:
+            super().keyPressEvent(event)
+
+
 class CalcPage(QWidget):
     party_selected = pyqtSignal(str)
 
-    def __init__(self, language=None):
+    @property
+    def party_id(self):
+        return self._view.game_id
+
+    def __init__(self, language=None, player_marks=None):
         super().__init__()
         self.language = language if language is not None else Language()
+        self.player_marks = player_marks if player_marks is not None else PlayerMarks()
+        self.player_marks.changed.connect(self._marks_changed)
         self._view = CalcView((), "", (), "empty")
         self._table_content_width = 0
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(18, 12, 18, 12)
+        root.setContentsMargins(18, 8, 18, 8)
         root.setSpacing(4)
         header = self.party_controls = PartySelector(self.language, "Twilight Alley party")
         self.party_picker, self.party_input, self.party_submit = header.picker, header.field, header.submit
@@ -294,7 +330,11 @@ class CalcPage(QWidget):
         self.in_game_label.setWordWrap(True)
         header.row.addWidget(self.in_game_label)
         root.addWidget(header)
-        self.table = QTableView()
+        self.mark_hint = MessageLabel(self.language)
+        self.mark_hint.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.mark_hint.set_message("Click a player to change their mark.")
+        root.addWidget(self.mark_hint)
+        self.table = _MarkTable()
         self.table.setObjectName("calcPlayers")
         self.table.setAlternatingRowColors(True)
         self.table.setSelectionMode(QAbstractItemView.NoSelection)
@@ -305,6 +345,11 @@ class CalcPage(QWidget):
         self.table.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
         self.model = _PlayerTableModel(self.table, self.language)
         self.table.setModel(self.model)
+        self.table.clicked.connect(self._open_mark_menu)
+        self.table.mark_requested.connect(self._open_mark_menu)
+        self.table.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(lambda point: self._open_mark_menu(self.table.indexAt(point)))
+        self.mark_menu = QMenu(self.table)
         self._player_delegate = _PlayerDelegate(self.table)
         self.table.setItemDelegateForColumn(0, self._player_delegate)
         rows = self.table.verticalHeader()
@@ -366,6 +411,25 @@ class CalcPage(QWidget):
         self.in_game_label.setToolTip(tr("Round-trip time to the game server"))
         self.table.setAccessibleName(tr("Daytime lives of players"))
 
+    def _marks_changed(self, party_id):
+        if party_id == self.party_id:
+            self.model.set_marks(self.player_marks.for_party(party_id))
+
+    def _open_mark_menu(self, index):
+        if not index.isValid() or index.row() >= len(self.model.players) or not self.party_id:
+            return
+        player = self.model.players[index.row()]
+        party_id = self.party_id
+        current = self.player_marks.for_party(party_id).get(clean(player.name).casefold(), "")
+        self.mark_menu.clear()
+        self.mark_menu.addSection(player.name)
+        for key, label in (("", "Remove mark"), *MARK_LABELS.items()):
+            action = self.mark_menu.addAction(self.language.text(label))
+            action.setCheckable(True)
+            action.setChecked(key == current)
+            action.triggered.connect(lambda checked=False, value=key: self.player_marks.set(party_id, player.name, value))
+        self.mark_menu.popup(self.table.viewport().mapToGlobal(self.table.visualRect(index).bottomLeft()))
+
     def set_presence_state(self, state):
         set_game_status(
             self.in_game_label, state.get("in_game", False), state.get("ping_ms"),
@@ -386,10 +450,13 @@ class CalcPage(QWidget):
     def present(self, view):
         if view.game_id != self._view.game_id:
             self.table.scrollToTop()
+            self.mark_menu.hide()
         self._view = view
         self.party_controls.present(view.parties, view.game_id)
+        self.model.set_marks(self.player_marks.for_party(view.game_id))
         self.model.set_players(view.players)
         self.table.setVisible(bool(view.players))
+        self.mark_hint.setVisible(bool(view.players))
         status = view.status.removesuffix("_incomplete")
         messages = (
             MESSAGES.get(status),

@@ -13,6 +13,7 @@ MODE_NAMES = {
     "antifreeze": "AntiFreeze",
     "findfreeze": "FindFreeze",
     "calc": "Calc",
+    "livelog": "Live log",
 }
 
 

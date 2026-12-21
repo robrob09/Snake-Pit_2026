@@ -13,6 +13,7 @@ from app import configure_app_font
 from core.calc import CalcView, calculate_day_lives
 from core.finish_off import TurnTracker, LogReceipt
 from core.freeze import FreezeTimeline, FreezeView, build_freeze_timeline
+from core.live_log import LiveLogView, build_live_log
 from ui.anti_afk_messages_editor import AntiAfkMessagesEditorDialog
 from ui.help_dialog import HelpDialog
 from ui.main_window import MainWindow
@@ -70,7 +71,7 @@ class WindowLayoutTests(unittest.TestCase):
         sizes = ((320, 360), (420, 300), (480, 480), (609, 512), (610, 512), (980, 720), (1280, 720), (2752, 1152))
         for language, (width, height) in product(("en", "ru"), sizes):
             self.window.language.select(language)
-            for mode in ("auth", None, "prefire", "finishoff", "antiafk", "antifreeze", "findfreeze", "calc"):
+            for mode in ("auth", None, "prefire", "finishoff", "antiafk", "antifreeze", "findfreeze", "calc", "livelog"):
                 with self.subTest(language=language, mode=mode, width=width, height=height):
                     self.window.resize(width, height)
                     if mode == "auth":
@@ -86,6 +87,9 @@ class WindowLayoutTests(unittest.TestCase):
                     if mode == "calc":
                         view = CalcView(catalogue(listed(101, long_name)), log.game_id, calculate_day_lives(log), "ready")
                         self.window.calc_page.present(view)
+                    if mode == "livelog":
+                        parties = catalogue(listed(101, long_name))
+                        self.window.live_log_page.present(LiveLogView(parties, log.game_id, build_live_log(log), "ready"))
                     if mode == "antiafk":
                         self.window.anti_afk_page.message_table.set_messages(["Длинное сообщение " * 12 for _ in range(15)])
                     self.verify_bounds(self.window, max(width, 420), height)

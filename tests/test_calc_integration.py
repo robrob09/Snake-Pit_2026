@@ -143,8 +143,8 @@ class CalcUiTests(unittest.TestCase):
         ))
         model = self.widget.model
         expected = (
-            ("Мафия", "#", 355), ("Честный", "#", 218), ("Маньяк", "#", 285),
-            ("Ниндзя", "#", 266), ("Врач", "⚰️", 218),
+            ("Мафия", "#", 355), ("Честный", "#", 218), ("Маньяк", "#", 266),
+            ("Ниндзя", "#", 44), ("Врач", "⚰️", 218),
         )
         for row, (label, mark, expected_hue) in enumerate(expected):
             with self.subTest(role=label):

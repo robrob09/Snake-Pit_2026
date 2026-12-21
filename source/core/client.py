@@ -548,7 +548,7 @@ class MafiaClient:
 
     @staticmethod
     def _older_active_log(log, previous):
-        if log.is_over or not (previous.complete and log.complete):
+        if log.is_over or not (previous.complete and log.complete and previous.events and log.events):
             return False
         if log.events[-1].turn < previous.events[-1].turn:
             return True
@@ -560,13 +560,13 @@ class MafiaClient:
         if latest != previous_latest:
             return latest < previous_latest
 
-        activity = {"chat", "whisper", "vote", "day_hit"}
+        activity = {"chat", "private_chat", "whisper", "vote", "day_hit", "timeout", "exit", "death", "jail", "automatic_jail"}
         if log.events[-1].turn == previous.events[-1].turn:
             activity.update(("phase", "close"))
 
         def latest_activity(snapshot):
             return {
-                (event.kind, event.actor, event.turn, event.phase) for event in snapshot.events
+                (event.kind, event.actor, event.text, event.turn, event.phase) for event in snapshot.events
                 if event.at == latest and event.kind in activity
             }
 

@@ -94,6 +94,20 @@ class TurnClosureTests(unittest.TestCase):
             self.assertTrue(journal.record(game_log(rows)))
             self.assertFalse(self.path.exists())
 
+    def test_second_clock_cutoff_does_not_drop_compatible_live_measurements(self):
+        for clock, elapsed, expected in (("00:58", 117.6, True), ("00:58", 116.5, False),
+                                         ("00:57", 117.4, False), ("00:59", 117.4, False)):
+            with self.subTest(clock=clock, elapsed=elapsed):
+                warning = system(clock, CLOSE_WARNING)
+                turns = LiveTurnTracker()
+                for rows, sample in (([], 99.8), (DAY, 100), (DAY, 99.8 + elapsed),
+                                     ([*DAY, warning], 100 + elapsed)):
+                    turns.observe(game_log(rows), receipt(sample, rtt=30), 200)
+                measured = list(timeout_rows(game_log([*DAY, warning, NIGHT]), turns))
+                self.assertEqual(bool(measured), expected)
+                if expected:
+                    self.assertEqual(measured[0][5:7], (round(elapsed * 1000), 120000 - round(elapsed * 1000)))
+
     def test_late_nondecisive_votes_still_allow_a_timer_row_once_the_day_settles(self):
         for street, action in (
             ("Улица Ожидания", "Борис хочет отправить в тюрьму Анна"),

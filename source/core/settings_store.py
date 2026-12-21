@@ -52,3 +52,29 @@ class SettingsStore:
 
     def save_language(self, code):
         self._update("language", code)
+
+    def player_marks(self, party_id):
+        parties = self.load().get("live_log_marks", {})
+        marks = parties.get(party_id, {}) if isinstance(parties, dict) else {}
+        return marks if isinstance(marks, dict) else {}
+
+    def save_player_mark(self, party_id, nickname, mark):
+        with file_lock(self.path):
+            data = self._read()
+            parties = data.get("live_log_marks")
+            if not isinstance(parties, dict):
+                parties = {}
+            marks = parties.get(party_id)
+            if not isinstance(marks, dict):
+                marks = {}
+            if mark:
+                marks[nickname] = mark
+                parties[party_id] = marks
+            else:
+                marks.pop(nickname, None)
+                if marks:
+                    parties[party_id] = marks
+                else:
+                    parties.pop(party_id, None)
+            data["live_log_marks"] = parties
+            write_json(self.path, data)

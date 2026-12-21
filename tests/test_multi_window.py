@@ -23,8 +23,8 @@ from core.workers import CalcWorker
 from ui.main_window import MainWindow
 
 
-MODES = ("prefire", "finishoff", "antiafk", "antifreeze", "findfreeze", "calc")
-READ_ONLY = {"findfreeze", "calc"}
+MODES = ("prefire", "finishoff", "antiafk", "antifreeze", "findfreeze", "calc", "livelog")
+READ_ONLY = {"findfreeze", "calc", "livelog"}
 
 
 class ModeWindowsTests(unittest.TestCase):

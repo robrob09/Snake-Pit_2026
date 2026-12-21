@@ -24,12 +24,14 @@ from PyQt5.QtWidgets import (
 from core.auth_store import AuthStore
 from core.client import MafiaClient
 from core.freeze_monitor import FreezePartyView, FreezeRequest
+from core.live_log import LiveLogRequest, LiveLogView
 from core.messages import Message, request_error
 from core.paths import (
     TIMEOUT_CSV, default_export_path, ensure_user_json_file, get_app_data_dir, get_resource_path, get_user_data_path,
 )
 from core.refresh import DEFAULT_REFRESH_MS
 from core.settings_store import SettingsStore
+from core.player_marks import PlayerMarks
 from core.turn_closures import export_logs
 from core.workers import (
     AntiAfkWorker, AntiFreezeWorker, CalcWorker, CloseClientWorker, FastVoteWorker, FinishOffWorker,
@@ -46,6 +48,7 @@ from .finish_off_page import FinishOffPage
 from .game_status import set_game_status
 from .help_dialog import HelpDialog
 from .language import LANGUAGES, MODE_NAMES, Language
+from .live_log_page import LiveLogPage
 from .mode_picker_page import ModePickerPage
 from .party_sound import PartyStartSound
 from .session_page import SessionPage
@@ -99,6 +102,8 @@ class MainWindow(QMainWindow):
             self.language = owner.language
             self.client = owner.client
 
+        self.player_marks = PlayerMarks(self.settings_store) if owner is None else owner.player_marks
+
         self.capture_emergency_key = False
         self.emergency_key = self.settings_store.load_emergency_key(Qt.Key_F12) if owner is None else owner.emergency_key
         self.app_mode = None
@@ -106,6 +111,8 @@ class MainWindow(QMainWindow):
         self._calc_manual_id = ""
         self._calc_generation = 0
         self._freeze_generation = 0
+        self._live_log_generation = 0
+        self._live_log_manual_id = ""
         self._freeze_view = "", None, False
         self.fast_worker = None
         self.finish_off_worker = None
@@ -225,7 +232,8 @@ class MainWindow(QMainWindow):
         )
         self.anti_freeze_page = AntiFreezePage(self.language)
         self.find_freeze_page = FindFreezePage(self.icon_paths["copy"], self.language)
-        self.calc_page = CalcPage(self.language)
+        self.calc_page = CalcPage(self.language, self.player_marks)
+        self.live_log_page = LiveLogPage(self.language, self.player_marks)
         self.stack.addWidget(self.auth_page)
         self.stack.addWidget(self.mode_picker_page)
         self.stack.addWidget(self.session_page)
@@ -234,6 +242,7 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.anti_freeze_page)
         self.stack.addWidget(self.find_freeze_page)
         self.stack.addWidget(self.calc_page)
+        self.stack.addWidget(self.live_log_page)
         self.stack.setCurrentWidget(self.auth_page)
 
         self.auth_page.login_requested.connect(self.on_login_requested)
@@ -260,6 +269,8 @@ class MainWindow(QMainWindow):
         self.calc_page.party_selected.connect(self._select_calc_party)
         self.find_freeze_page.party_selected.connect(self._select_freeze_party)
         self.find_freeze_page.follow_changed.connect(self._set_freeze_follow)
+        self.live_log_page.party_selected.connect(self._request_live_log)
+        self.live_log_page.retry_requested.connect(self._retry_live_log)
 
         self._build_menu_shell()
         self._set_session_shell(False)
@@ -284,6 +295,7 @@ class MainWindow(QMainWindow):
         self.anti_freeze_action = QAction(self, checkable=True)
         self.find_freeze_action = QAction(self, checkable=True)
         self.calc_action = QAction(self, checkable=True)
+        self.live_log_action = QAction(self, checkable=True)
         self.mode_actions = {
             "prefire": self.fast_vote_action,
             "finishoff": self.finish_off_action,
@@ -291,12 +303,14 @@ class MainWindow(QMainWindow):
             "antifreeze": self.anti_freeze_action,
             "findfreeze": self.find_freeze_action,
             "calc": self.calc_action,
+            "livelog": self.live_log_action,
         }
         for mode, action in self.mode_actions.items():
             action.triggered.connect(lambda _checked, mode=mode: self._switch_app_mode(mode))
             self.modes_group.addAction(action)
             self.modes_menu.addAction(action)
         self.help_menu = menu.addMenu("")
+        self.help_menu.setObjectName("helpMenu")
         self.help_user_guide_action = QAction(self)
         self.help_user_guide_action.triggered.connect(self.on_open_user_guide)
         self.help_menu.addAction(self.help_user_guide_action)
@@ -458,6 +472,25 @@ class MainWindow(QMainWindow):
                 font-weight: 600;
                 color: #1f2937;
             }
+            QCheckBox#rememberMe {
+                color: #243447;
+                spacing: 7px;
+                padding: 3px 4px;
+                border: 1px solid transparent;
+                border-radius: 6px;
+            }
+            QCheckBox#rememberMe:hover { background: transparent; }
+            QCheckBox#rememberMe:focus { border-color: transparent; }
+            QCheckBox#rememberMe:disabled { color: #65768c; background: transparent; }
+            QCheckBox#rememberMe::indicator {
+                width: 14px;
+                height: 14px;
+                border: 1px solid #859ab4;
+                border-radius: 4px;
+                background: #ffffff;
+            }
+            QCheckBox#rememberMe::indicator:checked { background: #ddecff; border-color: #5681b6; }
+            QCheckBox#rememberMe::indicator:disabled { background: #e8edf4; }
             QPushButton {
                 min-height: 30px;
                 border: 1px solid #b8c5d7;
@@ -714,9 +747,13 @@ class MainWindow(QMainWindow):
                 background: transparent;
                 color: #6d798a;
             }
+            QMenu#helpMenu::separator { height: 6px; background: transparent; }
         """
 
         icon_style = f"""
+            QCheckBox#rememberMe::indicator:checked {{
+                image: url("{self.icon_paths['select']}");
+            }}
             QComboBox::down-arrow {{
                 image: url("{self.icon_paths['combobox']}");
                 width: 12px;
@@ -813,6 +850,8 @@ class MainWindow(QMainWindow):
             return self.find_freeze_page
         if target_mode == "calc":
             return self.calc_page
+        if target_mode == "livelog":
+            return self.live_log_page
         return self.session_page
 
     def _set_status(self, text, is_error=False):
@@ -848,6 +887,11 @@ class MainWindow(QMainWindow):
                     window._switch_app_mode(None, transferred_mode=window.app_mode)
 
         previous_mode = self.app_mode
+        shared_party = ""
+        if mode == "livelog" and previous_mode in {"calc", "findfreeze"}:
+            shared_party = self._page_for_app_mode().party_id
+        elif previous_mode == "livelog" and mode in {"calc", "findfreeze"}:
+            shared_party = self.live_log_page.party_id
         self._clear_transient_error(restore_status=False)
         self._cancel_status_timers()
         self._last_success_text = ""
@@ -887,14 +931,20 @@ class MainWindow(QMainWindow):
             self.anti_freeze_page.set_presence_state(self.last_game_state)
             self.anti_freeze_page.set_status("")
         elif mode == "findfreeze":
-            self.find_freeze_page.reset_selection_to_default()
+            page = self.find_freeze_page
+            page.reset_selection_to_default()
             if self.last_game_state.get("party_id"):
                 self._show_freeze_view(*self._freeze_view)
-            self.find_freeze_page.set_status("")
-            self._request_freeze_party()
+            page.set_status("")
+            if shared_party:
+                page.select_party(shared_party)
+            else:
+                self._request_freeze_party()
         elif mode == "calc":
             self.calc_page.set_presence_state(self.last_game_state)
-            self._request_calc_party("")
+            self._request_calc_party(shared_party)
+        elif mode == "livelog":
+            self._request_live_log(shared_party)
 
         self._refresh_emergency_caption()
         self._switch_page(self._page_for_app_mode())
@@ -963,7 +1013,33 @@ class MainWindow(QMainWindow):
                   and (view.timeline is None or not view.timeline.is_over)):
             self._show_freeze_view(view.game_id, view.timeline, view.stale, status=view.status)
 
+    def _request_live_log(self, game_id):
+        if self.app_mode != "livelog" or self._closing:
+            return
+        self._live_log_manual_id = game_id
+        self._live_log_generation += 1
+        self.live_log_page.begin_selection(game_id)
+        worker = self._owner.calc_worker
+        if worker is None and self._workers_enabled:
+            worker = self._owner._start_calc_worker()
+        if worker is not None:
+            worker.set_request(self._window_id, LiveLogRequest(self._live_log_generation, game_id))
+
+    def _retry_live_log(self):
+        self._request_live_log(self._live_log_manual_id)
+
+    def _on_live_log_state(self, generation, view):
+        if self.app_mode == "livelog" and generation == self._live_log_generation and not self._closing:
+            self.live_log_page.present(view)
+
     def _stop_process_for_mode(self, mode, status_text):
+        if mode == "livelog":
+            self._live_log_manual_id = ""
+            self.live_log_page.reset()
+            if self._owner.calc_worker is not None:
+                self._owner.calc_worker.set_request(self._window_id, None)
+            return
+
         if mode == "calc":
             self._calc_manual_id = ""
             self.calc_page.reset()
@@ -1156,6 +1232,8 @@ class MainWindow(QMainWindow):
             return
         if isinstance(view, FreezePartyView):
             window._on_freeze_state(generation, view)
+        elif isinstance(view, LiveLogView):
+            window._on_live_log_state(generation, view)
         else:
             window.on_calc_state(generation, view)
 
@@ -1286,6 +1364,9 @@ class MainWindow(QMainWindow):
         self._freeze_generation += 1
         self._freeze_view = "", None, False
         self.find_freeze_page.reset()
+        self._live_log_generation += 1
+        self._live_log_manual_id = ""
+        self.live_log_page.reset()
         self.last_game_state = {
             "in_game": False,
             "in_party": False,
@@ -1746,7 +1827,7 @@ class MainWindow(QMainWindow):
     def on_monitor_error(self, text):
         if self.app_mode == "finishoff" and self.last_game_state.get("party_id"):
             self.finish_off_page.phase_label.set_message("Waiting for a fresh game log.")
-        elif self.app_mode not in (None, "calc", "finishoff") and not (self.app_mode == "findfreeze" and self.find_freeze_page.timeline):
+        elif self.app_mode not in (None, "calc", "finishoff", "livelog") and not (self.app_mode == "findfreeze" and self.find_freeze_page.timeline):
             self._show_transient_error(text, from_monitor=True)
 
     def on_mode_switched(self, mode):

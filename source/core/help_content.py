@@ -49,7 +49,21 @@ HELP_CONTENT = {
             "Choose a party from the list or enter its number and press Enter or ✓ to open its log. "
             "The chosen party stays open after it ends. Reopen Calc to resume automatic selection.\n\n"
             "A bold italic zero means the player is awaiting jail. #, 🕒 and ⚰ mark jail, timeout and death. "
-            "The role appears when the log reveals it."
+            "The role appears when the log reveals it. Select a player to add or remove a personal mark; "
+            "the same mark is shown in Live log for that party."
+        ),
+        "livelog": (
+            "Live log brings together the public chat, game events and player roster. Automatic selection "
+            "opens the latest current party. To keep watching one party after it finishes, pick it from the "
+            "list or enter its number or log link and press Enter or ✓.\n\n"
+            "Expand Players to see states and revealed roles. Filter by nicknames or aliases separated by commas. "
+            "On Twilight Alley you can show lives, including zero while a player awaits jail. "
+            "Use the freeze option to see confirmed and possible freezes. Select the role button on a player "
+            "card to add or remove a personal citizen, mafia, maniac or yakuza mark. Known roles color the entire card, "
+            "departed players are shaded, and snowflakes indicate freeze evidence. Marks are saved on this device "
+            "for each party and are separate from roles revealed by the log.\n\n"
+            "The live feed follows new messages at the bottom. Scroll up to read older messages, then "
+            "use New messages to return to the bottom. Archived logs open at the beginning."
         ),
     },
     "ru": {
@@ -102,7 +116,22 @@ HELP_CONTENT = {
             "или введите её номер и нажмите Enter или ✓. Выбранная партия остаётся открытой после завершения. "
             "Чтобы возобновить автоподбор, откройте режим заново.\n\n"
             "Ноль полужирным курсивом означает, что игрок ждёт посадки. # означает посадку, 🕒 — тайм-аут, ⚰ — смерть. "
-            "Роль видна, если она раскрыта в логе."
+            "Роль видна, если она раскрыта в логе. Нажмите на игрока, чтобы поставить или снять личную метку; "
+            "она появится и в живом логе этой партии."
+        ),
+        "livelog": (
+            "В «Живом логе» видны публичные реплики, события партии и состав игроков. Автовыбор открывает "
+            "самую свежую текущую партию. Чтобы партия осталась открытой после завершения, выберите её "
+            "из списка или введите номер либо ссылку на лог и нажмите Enter или ✓.\n\n"
+            "Раскройте «Игроки», чтобы увидеть статусы и раскрытые роли. В фильтр можно вписать несколько "
+            "ников или псевдонимов через запятую. В партиях Сумеречного переулка можно вывести дневные "
+            "жизни, включая ноль у игрока, который ждёт посадки. Отметка мороза показывает подтверждённый или возможный мороз. "
+            "Нажмите кнопку роли на карточке, чтобы поставить или снять метку мира, мафии, маньяка или якудзы. "
+            "Цвет всей карточки показывает известную роль или личную метку. Карточки выбывших темнее, "
+            "а снежинки отмечают подтверждённый или возможный мороз. "
+            "Метки сохраняются на этом устройстве отдельно для каждой партии и отличаются от роли, раскрытой в логе.\n\n"
+            "Во время партии лента следует за новыми сообщениями. Прокрутите её вверх, чтобы прочитать историю, "
+            "а затем нажмите «К новым сообщениям», чтобы вернуться в конец. Архивный лог открывается с начала."
         ),
     },
 }

@@ -1,0 +1,751 @@
+from html import escape
+import re
+
+from PyQt5.QtCore import QSize, Qt, pyqtSignal
+from PyQt5.QtGui import QColor, QFont, QIcon, QKeySequence, QPainter, QPen, QPixmap, QTextBlockFormat, QTextCharFormat, QTextOption
+from PyQt5.QtWidgets import (
+    QActionGroup, QBoxLayout, QCheckBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMenu, QScrollArea, QShortcut,
+    QSizePolicy, QTextEdit, QToolButton, QVBoxLayout, QWidget,
+)
+
+from core.live_log import ACTIVE_STATUSES, LiveLogView
+from core.log_parser import STREETS, clean
+from core.parties import TWILIGHT
+from core.paths import get_resource_path
+from core.player_marks import MARK_LABELS, MARK_SHORT, ROLE_FACTIONS, PlayerMarks
+from .controls import PartySelector, scrollable_form
+from .game_status import LOCATIONS, ROLE_NAMES
+from .language import MessageLabel
+
+
+_CHAT = {"chat", "private_chat"}
+_MOVES = {
+    "vote", "day_hit", "freeze", "freeze_failed", "thaw", "night_hit", "attack", "check", "heal",
+    "guard", "lawyer", "hooligan", "whisper", "death", "jail", "automatic_jail", "timeout", "exit",
+}
+_RECIPIENT = re.compile(r"\b(?:to|private|phone|whisper)\s*\[([^\]\n]+)\]", re.I)
+_AMOUNT = re.compile(r"\s([−–+-]?\d+)\.?$")
+_STREETS = {STREETS[name.casefold()]: name for name in LOCATIONS if name.casefold() in STREETS}
+_PLAYER_STATUSES = {
+    "alive": "In game",
+    "pending_jail": "Awaiting jail",
+    "jailed": "In jail",
+    "dead": "Died",
+    "timeout": "Timed out",
+    "left": "Left the game",
+}
+_ROLE_SHORT = {
+    "citizen": ("Civ", "Мир"), "child": ("Kid", "Дит"), "mafia": ("Maf", "Маф"),
+    "boss": ("Boss", "Босс"), "commissioner": ("Com", "Ком"), "sergeant": ("Sgt", "Серж"),
+    "doctor": ("Doc", "Врач"), "maniac": ("Man", "Ман"), "hooligan": ("Hool", "Хул"),
+    "lawyer": ("Law", "Адв"), "sheriff": ("Sher", "Шер"), "guard": ("Guard", "Охр"),
+    "ninja": ("Nin", "Нин"), "samurai": ("Sam", "Сам"), "yakuza": ("Yak", "Як"),
+}
+_CARD_COLORS = {
+    "": ("#ffffff", "#d5dfe6", "#e1e6eb", "#b2becb"),
+    "citizen": ("#deebfd", "#92b8e4", "#c2d4eb", "#91a8c6"),
+    "mafia": ("#fae1e3", "#dda1a6", "#e2bec4", "#c08991"),
+    "maniac": ("#efe2fa", "#c3a7e0", "#d6c6e8", "#ad97cb"),
+    "yakuza": ("#fff0c8", "#dcc17b", "#e5d5ad", "#b9a375"),
+}
+_MARK_COLORS = {
+    "citizen": "#4c93ed", "mafia": "#e16a78", "maniac": "#a879dc", "yakuza": "#d9b346", "": "#a4afbd",
+}
+_PARTY_STATES = {"active": "In game", "finished": "Finished", "stopped": "Stopped"}
+_MESSAGES = {
+    "loading": "Opening party log…",
+    "stale": "Showing the last received messages.",
+    "unavailable": "Could not reach the log. Retrying…",
+    "not_found": "Party log not found.",
+    "finalizing": "Loading the final log…",
+    "empty": "No current parties. You can open a log by number.",
+}
+
+
+def _highlights(message):
+    if message.kind in _CHAT:
+        return [match.span(1) for match in _RECIPIENT.finditer(message.text)]
+    if message.kind not in _MOVES:
+        return []
+    ranges = []
+    cursor = 0
+    for name in (message.actor, message.target):
+        if name and (match := re.compile(re.escape(name), re.I).search(message.text, cursor)):
+            ranges.append(match.span())
+            cursor = match.end()
+    if message.kind in {"day_hit", "night_hit", "heal"} and (amount := _AMOUNT.search(message.text)):
+        if amount.start(1) >= cursor:
+            ranges.append(amount.span(1))
+    return ranges
+
+
+class _Transcript(QTextEdit):
+    unread_changed = pyqtSignal(int)
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("liveTranscript")
+        self.setReadOnly(True)
+        self.setAcceptRichText(False)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+        self.setMinimumHeight(44)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.document().setDocumentMargin(4)
+        self._messages = ()
+        self._unread = 0
+        self._updating = False
+        self.verticalScrollBar().valueChanged.connect(self._sync_end)
+
+    def _near_end(self):
+        bar = self.verticalScrollBar()
+        return bar.maximum() - bar.value() < 28
+
+    def _sync_end(self):
+        if not self._updating and self._near_end():
+            self._set_unread(0)
+
+    def _set_unread(self, count):
+        if self._unread != count:
+            self._unread = count
+            self.unread_changed.emit(count)
+
+    def jump_to_end(self):
+        self.verticalScrollBar().setValue(self.verticalScrollBar().maximum())
+        self._set_unread(0)
+
+    def resizeEvent(self, event):
+        follow = bool(self._messages) and self._near_end()
+        super().resizeEvent(event)
+        if follow:
+            self.jump_to_end()
+
+    def set_messages(self, messages, *, live):
+        if messages == self._messages:
+            return
+        bar = self.verticalScrollBar()
+        previous_count = len(self._messages)
+        previous_position = bar.value()
+        follow = self._near_end() if previous_count else live
+        prefix = len(messages) >= previous_count and messages[:previous_count] == self._messages
+        self._messages = messages
+        self._updating = True
+        if not prefix:
+            self.clear()
+        first = previous_count if prefix else 0
+        cursor = self.textCursor()
+        cursor.movePosition(cursor.End)
+        cursor.beginEditBlock()
+        for index in range(first, len(messages)):
+            self._insert_message(cursor, messages[index], index > 0)
+        cursor.endEditBlock()
+        if follow:
+            self.jump_to_end()
+        else:
+            bar.setValue(previous_position)
+            unread = self._unread + max(0, len(messages) - previous_count) if previous_count else 0
+            self._set_unread(0 if self._near_end() else unread)
+        self._updating = False
+
+    def _insert_message(self, cursor, message, new_block):
+        block = QTextBlockFormat()
+        block.setTopMargin(2)
+        block.setBottomMargin(2)
+        if message.clock:
+            gutter = self.fontMetrics().horizontalAdvance("00:00") + 12
+            tab = QTextOption.Tab()
+            tab.position = gutter
+            block.setTabPositions([tab])
+            block.setLeftMargin(gutter)
+            block.setTextIndent(-gutter)
+        if message.kind == "turn":
+            block.setBackground(QColor("#eef3f9"))
+        if new_block:
+            cursor.insertBlock(block)
+        else:
+            cursor.setBlockFormat(block)
+        if message.clock:
+            clock = QTextCharFormat()
+            clock.setForeground(QColor("#526882"))
+            cursor.insertText(message.clock + "\t", clock)
+        body = QTextCharFormat()
+        body.setForeground(QColor("#243447"))
+        bold = QTextCharFormat(body)
+        bold.setFontWeight(QFont.DemiBold)
+        if message.kind == "turn":
+            cursor.insertText(message.text, bold)
+            return
+        if message.kind in _CHAT and message.actor:
+            cursor.insertText(message.actor + " ", bold)
+        offset = 0
+        for start, end in _highlights(message):
+            cursor.insertText(message.text[offset:start], body)
+            cursor.insertText(message.text[start:end], bold)
+            offset = end
+        cursor.insertText(message.text[offset:], body)
+
+
+class _ElidedLabel(QLabel):
+    def __init__(self):
+        super().__init__()
+        self.full_text = ""
+        self.setTextFormat(Qt.PlainText)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.setMinimumWidth(0)
+
+    def set_full_text(self, text):
+        self.full_text = text
+        self.setToolTip(text)
+        self.setAccessibleName(text)
+        self._elide()
+
+    def _elide(self):
+        self.setText(self.fontMetrics().elidedText(self.full_text, Qt.ElideRight, max(0, self.contentsRect().width())))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._elide()
+
+
+class _PlayerCard(QFrame):
+    def __init__(self, language, on_mark):
+        super().__init__()
+        self.language = language
+        self.on_mark = on_mark
+        self.setObjectName("livePlayer")
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        layout = QGridLayout(self)
+        layout.setContentsMargins(7, 5, 7, 5)
+        layout.setHorizontalSpacing(5)
+        layout.setVerticalSpacing(2)
+        layout.setColumnStretch(0, 1)
+        self._narrow = False
+        self.role_button = QToolButton()
+        self.role_button.setObjectName("livePlayerRole")
+        self.role_button.setFixedSize(47, 26)
+        self.role_button.setIcon(QIcon(str(get_resource_path("resources/icons/down.svg"))))
+        self.role_button.setIconSize(QSize(8, 8))
+        self.role_button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.role_button.setLayoutDirection(Qt.RightToLeft)
+        self.role_button.setPopupMode(QToolButton.InstantPopup)
+        self.menu = QMenu(self.role_button)
+        self.menu.setObjectName("liveMarkMenu")
+        self.menu.setMinimumWidth(174)
+        self.role_button.setMenu(self.menu)
+        self.mark_group = QActionGroup(self.menu)
+        self.mark_group.setExclusive(True)
+        self.menu.aboutToShow.connect(lambda: self.menu.setActiveAction(self.mark_group.checkedAction()))
+        self.actions = {}
+        for key in (*MARK_LABELS, ""):
+            if not key:
+                self.menu.addSeparator()
+            action = self.menu.addAction("")
+            dot = QPixmap(12, 12)
+            dot.fill(Qt.transparent)
+            painter = QPainter(dot)
+            painter.setRenderHint(QPainter.Antialiasing)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(_MARK_COLORS[key]))
+            painter.drawEllipse(1, 1, 10, 10)
+            painter.end()
+            action.setIcon(QIcon(dot))
+            action.setCheckable(True)
+            self.mark_group.addAction(action)
+            action.triggered.connect(lambda checked=False, value=key: self.on_mark(value))
+            self.actions[key] = action
+        self.name_label = _ElidedLabel()
+        self.name_label.setObjectName("livePlayerName")
+        self.meta_label = _ElidedLabel()
+        self.meta_label.setObjectName("livePlayerMeta")
+        self.extra_label = _ElidedLabel()
+        self.extra_label.setObjectName("livePlayerMeta")
+        self.freeze_badge = QFrame()
+        self.freeze_badge.setObjectName("liveFreezeBadge")
+        badge_layout = QHBoxLayout(self.freeze_badge)
+        badge_layout.setContentsMargins(5, 1, 5, 1)
+        badge_layout.setSpacing(3)
+        flake = QPixmap(26, 26)
+        flake.setDevicePixelRatio(2)
+        flake.fill(Qt.transparent)
+        painter = QPainter(flake)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(QPen(QColor("#22527c"), 1, Qt.SolidLine, Qt.RoundCap))
+        painter.translate(6.5, 6.5)
+        for _ in range(6):
+            painter.drawLine(0, 0, 0, -5)
+            painter.drawLine(0, -3, -2, -4)
+            painter.drawLine(0, -3, 2, -4)
+            painter.rotate(60)
+        painter.end()
+        frost_icon = QLabel()
+        frost_icon.setPixmap(flake)
+        badge_layout.addWidget(frost_icon)
+        self.freeze_label = QLabel()
+        self.freeze_label.setObjectName("liveFreezeText")
+        self.freeze_label.setWordWrap(True)
+        self.freeze_label.setTextFormat(Qt.PlainText)
+        badge_layout.addWidget(self.freeze_label)
+        layout.addWidget(self.name_label, 0, 0)
+        layout.addWidget(self.meta_label, 1, 0)
+        layout.addWidget(self.role_button, 0, 1, 2, 1, alignment=Qt.AlignRight | Qt.AlignVCenter)
+        layout.addWidget(self.extra_label, 2, 0, 1, 2)
+        layout.addWidget(self.freeze_badge, 3, 0, 1, 2, alignment=Qt.AlignLeft)
+
+    def resizeEvent(self, event):
+        narrow = event.size().width() < 182
+        if narrow != self._narrow:
+            self._narrow = narrow
+            layout = self.layout()
+            layout.removeWidget(self.name_label)
+            layout.removeWidget(self.role_button)
+            layout.addWidget(self.name_label, 0, 0, 1, 2 if narrow else 1)
+            layout.addWidget(self.role_button, 1 if narrow else 0, 1, 1 if narrow else 2, 1,
+                             alignment=Qt.AlignRight | Qt.AlignVCenter)
+        super().resizeEvent(event)
+
+    def update_player(self, player, log, mark, lives_visible, freeze_visible, unique_freeze):
+        tr = self.language.text
+        index = 1 if self.language.code == "ru" else 0
+        short = lambda role: _ROLE_SHORT.get(role, ("?", "?"))[index]
+        revealed = tr(ROLE_NAMES[player.role]) if player.role in ROLE_NAMES else ""
+        role_text = short(player.role) if revealed else MARK_SHORT[mark][index] if mark else "?"
+        self.role_button.setText(role_text)
+        self.role_button.setAccessibleName(tr("Mark player {name}", name=player.name))
+        self.role_button.setToolTip(" · ".join(filter(None, (
+            tr("Role: {role}", role=revealed) if revealed else tr("Role unknown"),
+            tr("Your mark: {mark}", mark=tr(MARK_LABELS[mark])) if mark else tr("No personal mark"),
+            tr("Choose or remove a mark"),
+        ))))
+        self.actions[""].setText(tr("Remove mark"))
+        for key, label in MARK_LABELS.items():
+            self.actions[key].setText(tr(label))
+        for key, action in self.actions.items():
+            action.setChecked(key == mark)
+        self.name_label.set_full_text(player.name)
+        status = tr(_PLAYER_STATUSES.get(player.status, "Status unknown"))
+        if lives_visible and player.status in ACTIVE_STATUSES:
+            status = f"♥ {player.hp if player.hp is not None else '—'} · {status}"
+        self.meta_label.set_full_text(status)
+        extra = [revealed] if revealed else []
+        if mark:
+            extra.append(tr("Mark: {mark}", mark=MARK_SHORT[mark][index]))
+        self.extra_label.set_full_text(" · ".join(extra))
+        self.extra_label.setVisible(bool(extra))
+        frost = ""
+        if freeze_visible and player.freeze == "confirmed":
+            frost = tr("Frozen" if player.status in ACTIVE_STATUSES and not log.is_over else "Was frozen")
+        elif freeze_visible and player.freeze == "possible":
+            frost = tr("May be frozen" if player.status in ACTIVE_STATUSES else "May have been frozen")
+        self.freeze_label.setText(frost)
+        self.freeze_badge.setVisible(bool(frost))
+        frost_background = "#c2e0fa" if unique_freeze else "#d1e8fc" if player.freeze == "confirmed" else "#e6f3ff"
+        frost_border = "#27669e" if unique_freeze else "#3a78ac" if player.freeze == "confirmed" else "#6c9bc8"
+        frost_line = "dashed" if player.freeze == "possible" else "solid"
+        faction = ROLE_FACTIONS.get(player.role, mark)
+        departed = player.status not in ACTIVE_STATUSES
+        background, border, dim_background, dim_border = _CARD_COLORS[faction]
+        if departed:
+            background, border = dim_background, dim_border
+        self.setProperty("faction", faction)
+        self.setProperty("departed", departed)
+        style = f"""
+            QFrame#livePlayer {{ background: {background}; border: 1px solid {border}; border-radius: 8px; }}
+            QToolButton#livePlayerRole {{ border-color: {border}; }}
+            QFrame#liveFreezeBadge {{
+                background: {frost_background}; border: 1px {frost_line} {frost_border}; border-radius: 5px;
+            }}
+            QLabel#liveFreezeText {{ color: #22527c; font-size: 11px; font-weight: 600; }}
+        """
+        if self.styleSheet() != style:
+            self.setStyleSheet(style)
+
+
+class _PlayerGrid(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("livePlayers")
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.grid = QGridLayout(self)
+        self.grid.setContentsMargins(0, 0, 0, 0)
+        self.grid.setSpacing(5)
+        self.cards = []
+        self.columns = 0
+
+    def set_cards(self, cards):
+        for card in self.cards:
+            self.grid.removeWidget(card)
+        self.cards = cards
+        self.reflow(force=True)
+
+    def reflow(self, force=False):
+        columns = max(1, min(6, (self.width() + 5) // 148))
+        if columns == self.columns and not force:
+            return
+        for card in self.cards:
+            self.grid.removeWidget(card)
+        for column in range(6):
+            self.grid.setColumnStretch(column, int(column < columns))
+        visible = [card for card in self.cards if not card.isHidden()]
+        for index, card in enumerate(visible):
+            self.grid.addWidget(card, index // columns, index % columns)
+        self.columns = columns
+        self.updateGeometry()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.reflow()
+
+
+class LiveLogPage(QWidget):
+    party_selected = pyqtSignal(str)
+    retry_requested = pyqtSignal()
+
+    def __init__(self, language, player_marks=None):
+        super().__init__()
+        self.language = language
+        self.player_marks = player_marks if player_marks is not None else PlayerMarks()
+        self.player_marks.changed.connect(self._marks_changed)
+        self._manual_id = ""
+        self._view = LiveLogView(())
+        self._unread = 0
+        self._player_rows = {}
+        self._roster_touched = False
+        self._build_ui()
+        self.language.changed.connect(self._retranslate)
+        self._retranslate()
+        self.present(self._view)
+
+    @property
+    def party_id(self):
+        return self._view.game_id
+
+    def _build_ui(self):
+        root = scrollable_form(self)
+        self.page_scroll = self.findChild(QScrollArea)
+        self.page_scroll.setObjectName("livePageScroll")
+        self.page_scroll.viewport().setObjectName("livePageViewport")
+        self.page_scroll.widget().setObjectName("livePageBody")
+        root.setContentsMargins(16, 10, 16, 12)
+        root.setSpacing(6)
+        self.party_controls = PartySelector(
+            self.language, "Current parties", auto_choice=True, paste_link=True, party_label=self._party_label,
+        )
+        self.party_controls.row.setStretch(0, 1)
+        self.party_controls.party_selected.connect(self.party_selected)
+        self.party_controls.invalid_entry.connect(self._invalid_entry)
+        self.party_controls.field.textChanged.connect(self._clear_input_error)
+        root.addWidget(self.party_controls)
+        self.input_status = MessageLabel(self.language)
+        self.input_status.setObjectName("liveInputError")
+        self.input_status.setWordWrap(True)
+        self.input_status.hide()
+        root.addWidget(self.input_status)
+
+        self.context = QWidget()
+        context = QHBoxLayout(self.context)
+        context.setContentsMargins(3, 0, 3, 0)
+        self.party_link = QLabel()
+        self.party_link.setTextFormat(Qt.RichText)
+        self.party_link.setTextInteractionFlags(Qt.TextBrowserInteraction)
+        self.party_link.setOpenExternalLinks(True)
+        context.addWidget(self.party_link)
+        self.street = QLabel()
+        self.street.setTextFormat(Qt.PlainText)
+        self.street.setWordWrap(True)
+        self.street.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        context.addWidget(self.street, 1)
+        self.party_state = MessageLabel(self.language)
+        self.party_state.setObjectName("livePartyState")
+        context.addWidget(self.party_state)
+        root.addWidget(self.context)
+
+        status = QHBoxLayout()
+        self.status_label = MessageLabel(self.language)
+        self.status_label.setObjectName("liveStatus")
+        self.status_label.setWordWrap(True)
+        status.addWidget(self.status_label, 1)
+        self.retry = QToolButton()
+        self.retry.setObjectName("liveTextButton")
+        self.retry.clicked.connect(self.retry_requested)
+        status.addWidget(self.retry)
+        root.addLayout(status)
+
+        panes = QWidget()
+        panes.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
+        self._panes = QBoxLayout(QBoxLayout.TopToBottom, panes)
+        self._panes.setContentsMargins(0, 0, 0, 0)
+        self._panes.setSpacing(8)
+        self._build_roster()
+        self._panes.addWidget(self.roster)
+        feed = QFrame()
+        feed.setObjectName("livePanel")
+        layout = QVBoxLayout(feed)
+        layout.setContentsMargins(9, 6, 9, 8)
+        layout.setSpacing(2)
+        header = QHBoxLayout()
+        self.feed_title = QLabel()
+        self.feed_title.setObjectName("liveHeading")
+        header.addWidget(self.feed_title, 1)
+        self.jump = QToolButton()
+        self.jump.setObjectName("liveTextButton")
+        self.jump.clicked.connect(self._jump_to_end)
+        header.addWidget(self.jump)
+        layout.addLayout(header)
+        self.transcript = _Transcript()
+        self.transcript.unread_changed.connect(self._show_unread)
+        layout.addWidget(self.transcript, 1)
+        self._panes.addWidget(feed, 1)
+        self.feed = feed
+        root.addWidget(panes, 1)
+        self.setStyleSheet("""
+            QScrollArea#livePageScroll, QWidget#livePageViewport, QWidget#livePageBody { background: #eef2f7; }
+            QFrame#livePanel { background: #ffffff; border: 1px solid #d8e1ed; border-radius: 10px; }
+            QLabel#liveHeading, QLabel#livePartyState { color: #233b57; font-weight: 600; }
+            QLabel#liveHeading { min-height: 28px; padding-left: 4px; }
+            QLabel#livePartyState { background: #e5eef8; border-radius: 8px; padding: 3px 8px; }
+            QLabel#liveStatus, QLabel#liveRosterNote { color: #526882; }
+            QLabel#liveInputError { color: #963638; }
+            QToolButton#liveRosterToggle, QToolButton#liveTextButton {
+                background: transparent; color: #234f80; font-weight: 600;
+                border: 1px solid transparent; border-radius: 6px; min-height: 24px; padding: 1px 5px;
+            }
+            QToolButton#liveRosterToggle:hover, QToolButton#liveTextButton:hover { background: #eef4fa; }
+            QToolButton#liveRosterToggle:focus, QToolButton#liveTextButton:focus { border-color: #467fbd; }
+            QWidget#liveRosterBody, QWidget#livePlayers { background: #ffffff; }
+            QLabel#livePlayerName { color: #202f40; font-weight: 700; font-size: 13px; }
+            QLabel#livePlayerMeta { color: #48596c; font-size: 12px; }
+            QToolButton#livePlayerRole {
+                background: #ffffff; color: #243447; border: 1px solid #b5cdd7;
+                border-radius: 5px; font-size: 11px; font-weight: 600; padding: 1px;
+            }
+            QToolButton#livePlayerRole:hover, QToolButton#livePlayerRole:focus { background: #edf4fc; border-color: #467fbd; }
+            QToolButton#livePlayerRole::menu-indicator { image: none; }
+            QMenu#liveMarkMenu {
+                background: #ffffff; border: 1px solid #bcc9d8; border-radius: 7px; padding: 5px;
+            }
+            QMenu#liveMarkMenu::item { background: transparent; color: #243447; padding: 7px 12px 7px 26px; border-radius: 5px; }
+            QMenu#liveMarkMenu::item:selected { background: #e4edf9; color: #1d3d63; }
+            QMenu#liveMarkMenu::separator { height: 1px; background: #dce5ef; margin: 3px 6px; }
+            QTextEdit#liveTranscript { background: #ffffff; border: 1px solid transparent; border-radius: 5px; }
+            QTextEdit#liveTranscript:focus { border-color: #a7bfdc; }
+        """)
+
+    def _build_roster(self):
+        self.roster = QFrame()
+        self.roster.setObjectName("livePanel")
+        panel = QVBoxLayout(self.roster)
+        panel.setContentsMargins(9, 6, 9, 8)
+        panel.setSpacing(4)
+        self.roster_toggle = QToolButton()
+        self.roster_toggle.setObjectName("liveRosterToggle")
+        self.roster_toggle.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.roster_toggle.setCheckable(True)
+        self.roster_toggle.setChecked(True)
+        self.roster_toggle.toggled.connect(self._expand_roster)
+        self.roster_toggle.clicked.connect(self._mark_roster_touched)
+        panel.addWidget(self.roster_toggle, alignment=Qt.AlignLeft)
+        self.roster_body = QWidget()
+        self.roster_body.setObjectName("liveRosterBody")
+        body = QVBoxLayout(self.roster_body)
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(4)
+        self.filter = QLineEdit()
+        self.filter.setClearButtonEnabled(True)
+        self.filter.textChanged.connect(self._filter_players)
+        body.addWidget(self.filter)
+        self.filter_notice = MessageLabel(self.language)
+        self.filter_notice.setObjectName("liveRosterNote")
+        self.filter_notice.hide()
+        body.addWidget(self.filter_notice)
+        options = QHBoxLayout()
+        options.setSpacing(8)
+        self.show_lives = QCheckBox()
+        self.show_freeze = QCheckBox()
+        for control in (self.show_lives, self.show_freeze):
+            control.setChecked(True)
+            control.toggled.connect(self._render_players)
+            options.addWidget(control)
+        options.addStretch()
+        body.addLayout(options)
+        self.players_widget = _PlayerGrid()
+        body.addWidget(self.players_widget)
+        self.roster_notice = MessageLabel(self.language)
+        self.roster_notice.setObjectName("liveRosterNote")
+        self.roster_notice.setWordWrap(True)
+        body.addWidget(self.roster_notice)
+        panel.addWidget(self.roster_body, 1)
+        escape_key = QShortcut(QKeySequence(Qt.Key_Escape), self.roster_body)
+        escape_key.setContext(Qt.WidgetWithChildrenShortcut)
+        escape_key.activated.connect(self._close_roster)
+        self._expand_roster(True)
+
+    def _party_label(self, party):
+        street = self._street_name(party.street_code)
+        return f"№{party.game_id} · {street} · {party.started_at:%H:%M}"
+
+    def _street_name(self, code, fallback=""):
+        street = _STREETS.get(code, fallback)
+        return LOCATIONS.get(street, street) if self.language.code == "en" else street
+
+    def _expand_roster(self, expanded):
+        self.roster_toggle.setArrowType(Qt.DownArrow if expanded else Qt.RightArrow)
+        self.roster_body.setVisible(expanded)
+        self.roster.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred if expanded else QSizePolicy.Fixed)
+
+    def _close_roster(self):
+        self._mark_roster_touched()
+        self.roster_toggle.setChecked(False)
+        self.roster_toggle.setFocus()
+
+    def _mark_roster_touched(self):
+        self._roster_touched = True
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._panes.setDirection(QBoxLayout.TopToBottom)
+
+    def _retranslate(self):
+        tr = self.language.text
+        self.feed_title.setText(tr("Log messages"))
+        self.transcript.setAccessibleName(tr("Log messages"))
+        self.players_widget.setAccessibleName(tr("Players"))
+        self.filter.setPlaceholderText(tr("Nicknames or aliases, separated by commas"))
+        self.filter.setAccessibleName(tr("Filter players by name or alias"))
+        self.show_lives.setText(tr("Lives"))
+        self.show_freeze.setText(tr("Show freeze"))
+        self.retry.setText(tr("Retry"))
+        self._render_context()
+        self._render_players()
+        self._show_unread(self._unread)
+
+    def _invalid_entry(self):
+        self.input_status.set_message("Enter a party number or a Mafia Online log link.")
+        self.input_status.show()
+
+    def _clear_input_error(self):
+        self.input_status.hide()
+
+    def _jump_to_end(self):
+        self.transcript.setFocus()
+        self.transcript.jump_to_end()
+
+    def _show_unread(self, count):
+        self._unread = count
+        self.jump.setText(self.language.text("New messages ({count})", count=count))
+        self.jump.setVisible(bool(count))
+
+    def _marks_changed(self, party_id):
+        if party_id == self.party_id:
+            self._render_players()
+
+    def _render_players(self):
+        log = self._view.log
+        players = log.players if log else ()
+        self.roster.setVisible(bool(players))
+        self.roster_toggle.setText(self.language.text("Players ({count})", count=len(players)))
+        twilight = bool(log and log.street_code == TWILIGHT)
+        self.show_lives.setVisible(twilight)
+        self.show_freeze.setVisible(bool(log and log.show_freeze_option))
+        if tuple(self._player_rows) != tuple(player.name for player in players):
+            self.players_widget.set_cards([])
+            for card in self._player_rows.values():
+                card.hide()
+                card.deleteLater()
+            self._player_rows = {}
+            for player in players:
+                card = _PlayerCard(self.language, lambda mark, name=player.name: self.player_marks.set(self.party_id, name, mark))
+                card.setParent(self.players_widget)
+                card.show()
+                self._player_rows[player.name] = card
+            self.players_widget.set_cards(list(self._player_rows.values()))
+        marks = self.player_marks.for_party(self.party_id)
+        for player in players:
+            self._player_rows[player.name].update_player(
+                player, log, marks.get(clean(player.name).casefold(), ""),
+                twilight and self.show_lives.isChecked(), log.show_freeze_option and self.show_freeze.isChecked(),
+                clean(player.name).casefold() == clean(log.unique_freeze).casefold() and bool(log.unique_freeze)
+                and player.freeze == "confirmed" and not log.is_over and player.status in ACTIVE_STATUSES,
+            )
+        self._filter_players()
+
+    def _filter_players(self):
+        terms = [clean(part).casefold() for part in re.split("[,;]+", self.filter.text()) if clean(part)]
+        found = False
+        for name, label in self._player_rows.items():
+            visible = not terms or any(term in clean(name).casefold() for term in terms)
+            label.setVisible(visible)
+            found = found or visible
+        self.players_widget.reflow(force=True)
+        self.filter_notice.set_message("No matching players.")
+        self.filter_notice.setVisible(bool(self._player_rows and not found))
+        show_warning = bool(self._view.log and self._view.log.unmatched_damage and self.show_lives.isChecked())
+        self.roster_notice.set_message("Some hits in the log could not be matched to the roster.")
+        self.roster_notice.setVisible(show_warning)
+
+    def _render_context(self):
+        view = self._view
+        self.context.setVisible(bool(view.game_id))
+        game_id = escape(view.game_id)
+        link = f'<a style="color:#245da5" href="https://www.mafiaonline.ru/log/{game_id}">№ {game_id}</a>' if game_id else ""
+        if link != self.party_link.text():
+            self.party_link.setText(link)
+        listed = next((party for party in view.parties if party.game_id == view.game_id), None)
+        street = self._street_name(view.log.street_code, view.log.street) if view.log else ""
+        if not street and listed:
+            street = self._street_name(listed.street_code)
+        self.street.setText(street)
+        state = view.log.state if view.log else "active" if listed else ""
+        caption = _PARTY_STATES.get(state, "")
+        self.party_state.set_message(caption)
+        self.party_state.setVisible(bool(caption))
+
+    def set_status(self, text, is_error=False):
+        self.status_label.set_message(text)
+        self.status_label.setVisible(bool(text))
+
+    def begin_selection(self, game_id):
+        self._manual_id = game_id
+        if self.party_controls.field.text() != game_id:
+            self.party_controls.field.setText(game_id)
+        self._clear_input_error()
+        if game_id and game_id != self.party_id:
+            self.present(LiveLogView(self._view.parties, game_id, status="loading", catalogue_stale=self._view.catalogue_stale))
+        else:
+            self.party_controls.present(self._view.parties, game_id)
+
+    def present(self, view):
+        previous = self._view
+        changed_party = previous.game_id != view.game_id
+        self._view = view
+        if changed_party:
+            self.filter.clear()
+            self.page_scroll.verticalScrollBar().setValue(0)
+            self.transcript.set_messages((), live=False)
+        self.party_controls.present(view.parties, self._manual_id)
+        if view.log is not previous.log or changed_party or view.parties != previous.parties:
+            self._render_context()
+        roster = view.log.roster_key if view.log else None
+        previous_roster = previous.log.roster_key if previous.log else None
+        if roster != previous_roster or changed_party:
+            self._render_players()
+        messages = view.log.messages if view.log else ()
+        self.feed.setVisible(bool(messages))
+        self.transcript.set_messages(messages, live=bool(view.log and not view.log.is_over))
+        status = _MESSAGES.get(view.status, "")
+        if view.catalogue_stale and (not status or view.status == "empty"):
+            status = "The party list is out of date."
+        elif not status and not messages:
+            status = "The log has no messages yet."
+        self.set_status(status)
+        self.retry.setVisible(view.catalogue_stale or view.status in {"not_found", "unavailable", "stale"})
+
+    def reset(self):
+        self._manual_id = ""
+        self.party_controls.reset()
+        self._clear_input_error()
+        self._roster_touched = False
+        self.roster_toggle.setChecked(True)
+        self.show_lives.setChecked(True)
+        self.show_freeze.setChecked(True)
+        self.present(LiveLogView(()))
