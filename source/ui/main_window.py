@@ -1862,7 +1862,8 @@ class MainWindow(QMainWindow):
         return True
 
     def eventFilter(self, obj, event):
-        if self.capture_emergency_key and event.type() == QEvent.KeyPress and self.isActiveWindow():
+        # Qt can still deliver application events while a window is being destroyed.
+        if event.type() == QEvent.KeyPress and getattr(self, "capture_emergency_key", False) and self.isActiveWindow():
             return self._apply_captured_key(event.key())
         return super().eventFilter(obj, event)
 

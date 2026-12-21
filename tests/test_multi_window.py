@@ -74,6 +74,14 @@ class ModeWindowsTests(unittest.TestCase):
             QTest.qWait(5)
         self.assertTrue(condition())
 
+    def test_application_event_filter_tolerates_window_teardown(self):
+        del self.window.capture_emergency_key
+        try:
+            self.assertFalse(self.window.eventFilter(self.window, QEvent(QEvent.User)))
+            self.assertFalse(self.window.eventFilter(self.window, QEvent(QEvent.KeyPress)))
+        finally:
+            self.window.capture_emergency_key = False
+
     def test_new_window_mode_pairs_in_both_languages_and_three_window_sizes(self):
         root = self.window
         sizes = ((640, 360), (980, 720), (1280, 800))
