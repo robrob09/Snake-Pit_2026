@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt5.QtCore import QPoint, Qt
+from PyQt5.QtCore import QEventLoop, QPoint, Qt
 from PyQt5.QtWidgets import QApplication, QPushButton, QScrollArea, QToolButton
 
 from test_calc import catalogue, game, listed
@@ -223,6 +223,8 @@ class WindowLayoutTests(unittest.TestCase):
             for ping in (29, 129, 33, 999, 27, 1000, 31):
                 with self.subTest(width=width, ping=ping):
                     page.set_presence_state({"in_game": True, "ping_ms": ping})
+                    # A narrow header can queue further layout passes as the scrollbar appears.
+                    self.app.processEvents(QEventLoop.AllEvents, 1000)
                     self.verify_bounds(window, width, 420)
                     geometry = (page.turn_picker.mapTo(page, QPoint()), page.scroll.viewport().size(),
                                 page.copy_line.mapTo(page, QPoint()), page.in_game_label.size())

@@ -1,8 +1,7 @@
-name: Windows release
+name: Windows build
 
 on:
-  push:
-    tags: ["v*.*.*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -44,20 +43,3 @@ jobs:
           name: windows-zip
           path: SnakePit.zip
           retention-days: 3
-
-  publish:
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: windows-zip
-      - name: Publish the versioned Windows archive
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "$GITHUB_REF_NAME" SnakePit.zip --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "SnakePit $GITHUB_REF_NAME" \
-            --notes "В калькуляторе выбывшие игроки перемещаются вниз. Личные метки доступны только в живом логе. При повторном входе в лог включается автовыбор партии. Завершённые партии открываются на последнем сообщении."
