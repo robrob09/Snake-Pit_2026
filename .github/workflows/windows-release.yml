@@ -1,0 +1,63 @@
+name: Windows release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Build Windows executable
+        run: |
+          python -m pip install -r requirements.txt pyinstaller==6.22.3
+          python -m pip check
+          python scripts/build_portable.py
+      - name: Package only the executable and public defaults
+        run: |
+          @'
+          from zipfile import ZipFile, ZIP_DEFLATED
+
+          with ZipFile("SnakePit.zip", "w", ZIP_DEFLATED) as bundle:
+              bundle.write("dist/SnakePit/SnakePit.exe", "SnakePit.exe")
+              bundle.writestr("AppData/auth.json", "{}")
+              bundle.writestr("AppData/settings.json", "{}")
+              bundle.write("source/resources/default_anti_afk_messages.json", "AppData/anti_afk_messages.json")
+              bundle.write("source/resources/party-start.mp3", "AppData/party-start.mp3")
+          with ZipFile("SnakePit.zip") as bundle:
+              assert bundle.testzip() is None
+              assert bundle.getinfo("SnakePit.exe").file_size > 0
+          '@ | python -
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-zip
+          path: SnakePit.zip
+          retention-days: 3
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-zip
+      - name: Publish the versioned Windows archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" SnakePit.zip --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "SnakePit $GITHUB_REF_NAME" \
+            --notes "В калькуляторе выбывшие игроки перемещаются вниз. Личные метки доступны только в живом логе. При повторном входе в лог включается автовыбор партии. Завершённые партии открываются на последнем сообщении."
