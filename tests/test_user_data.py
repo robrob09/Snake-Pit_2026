@@ -162,6 +162,18 @@ class UserDataTests(unittest.TestCase):
             export_logs(destination)
         self.assertEqual(destination.read_bytes(), b"previous")
 
+    def test_windows_lock_retries_transient_access_denial_within_deadline(self):
+        with patch("core.paths.os") as system, patch("core.paths.QLockFile") as lock_type:
+            system.name = "nt"
+            lock = lock_type.return_value
+            lock.error.return_value = lock_type.PermissionError
+            lock.tryLock.side_effect = [False, True, False]
+            with paths.file_lock(self.csv):
+                self.assertEqual(lock.tryLock.call_count, 2)
+            lock.unlock.assert_called_once()
+            with self.assertRaises(OSError), paths.file_lock(self.csv, timeout_ms=0):
+                self.fail("Entered the critical section without a lock")
+
     def test_concurrent_processes_merge_settings_and_rows_while_exporting(self):
         self.assertTrue(TimingCsv(FILENAME, _FIELDS, 4).record([row(1)]))
         ctx = multiprocessing.get_context("spawn")

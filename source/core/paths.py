@@ -68,8 +68,12 @@ def file_lock(path, timeout_ms=5000):
     # Qt's exponential backoff can starve short journal writes under contention.
     # Sleep outside Qt so another Python thread can finish and release the lock.
     deadline = time.monotonic() + timeout_ms / 1000
+    retryable = {QLockFile.LockFailedError}
+    if os.name == "nt":
+        # Windows can deny access while another process is deleting the lock file.
+        retryable.add(QLockFile.PermissionError)
     while not lock.tryLock(0):
-        if lock.error() != QLockFile.LockFailedError or time.monotonic() >= deadline:
+        if lock.error() not in retryable or time.monotonic() >= deadline:
             raise OSError("Could not lock user data")
         time.sleep(0.01)
     try:
