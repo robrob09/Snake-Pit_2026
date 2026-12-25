@@ -24,6 +24,13 @@ from ui.main_window import MainWindow
 CORPUS = Path(__file__).resolve().parents[1] / "AppData" / "parser-corpus"
 
 
+def displayed_players(log):
+    players = calculate_day_lives(log)
+    active = ("alive", "pending_jail")
+    return (tuple(player for player in players if player.status in active)
+            + tuple(player for player in players if player.status not in active))
+
+
 class ArchivedTransitionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -298,7 +305,7 @@ class ArchivedTransitionTests(unittest.TestCase):
         self.calc._poll(0)
         self.assertEqual(picker.currentText(), f"№{a.game_id}")
         first_id, first_view = self.calc._published[0]
-        self.assertEqual(page.model.players, calculate_day_lives(live_a))
+        self.assertEqual(page.model.players, displayed_players(live_a))
 
         picker.setFocus()
         QTest.keyClick(picker, Qt.Key_Up)
@@ -306,12 +313,12 @@ class ArchivedTransitionTests(unittest.TestCase):
         self.window.on_calc_state(first_id, first_view)
         self.assertEqual(page.model.players, ())
         self.calc._poll(0.2)
-        self.assertEqual(page.model.players, calculate_day_lives(live_b))
+        self.assertEqual(page.model.players, displayed_players(live_b))
 
         page.party_input.setText(archived.game_id)
         QTest.keyClick(page.party_input, Qt.Key_Return)
         self.calc._poll(0.4)
-        self.assertEqual((picker.currentData(), page.model.players), (archived.game_id, calculate_day_lives(archived)))
+        self.assertEqual((picker.currentData(), page.model.players), (archived.game_id, displayed_players(archived)))
         self.poll(b.game_id, 1, live_b)
         self.calc._poll(1)
         self.assertEqual(picker.currentData(), archived.game_id)
@@ -319,7 +326,7 @@ class ArchivedTransitionTests(unittest.TestCase):
         self.window.find_freeze_action.trigger()
         self.window.calc_action.trigger()
         self.calc._poll(1.2)
-        self.assertEqual((picker.currentData(), page.model.players), (b.game_id, calculate_day_lives(live_b)))
+        self.assertEqual((picker.currentData(), page.model.players), (b.game_id, displayed_players(live_b)))
 
         self.client.fetch_current_parties.return_value = {"ok": True, "parties": ()}
         self.poll("", 2)
@@ -356,7 +363,7 @@ class ArchivedTransitionTests(unittest.TestCase):
                 self.calc._poll(1)
                 self.calc._poll(1.2)
                 expected = live_b if selection == "auto" else a
-                self.assertEqual((picker.currentData(), page.model.players), (expected.game_id, calculate_day_lives(expected)))
+                self.assertEqual((picker.currentData(), page.model.players), (expected.game_id, displayed_players(expected)))
                 self.window.find_freeze_action.trigger()
                 # Replay the same match from the start in the next Calc session.
                 self.worker = LogMonitorWorker(self.client)

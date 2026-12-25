@@ -127,8 +127,11 @@ class CalcUiTests(unittest.TestCase):
         self.assertAlmostEqual(self.widget.table.font().pointSizeF(), self.app.font().pointSizeF())
         self.assertLess(hp.data(Qt.FontRole).pointSizeF(), self.widget.table.font().pointSizeF())
         self.present(game(hit("Лера", 20), jail("Лера", "Бандитка")))
+        self.assertEqual(self.widget.model.index(0, 0).data(), PLAYERS[1])
+        bottom = self.widget.model.rowCount() - 1
+        hp = self.widget.model.index(bottom, 1)
         self.assertEqual(hp.data(), "#")
-        self.assertEqual(self.widget.model.index(0, 0).data(PLAYER_ROLE), "Мафия")
+        self.assertEqual(self.widget.model.index(bottom, 0).data(PLAYER_ROLE), "Мафия")
         self.assertIn("Мафия", hp.data(Qt.ToolTipRole))
         self.assertTrue(hp.data(Qt.FontRole).italic())
         self.assertTrue(hp.data(Qt.FontRole).bold())
@@ -146,7 +149,7 @@ class CalcUiTests(unittest.TestCase):
             ("Мафия", "#", 355), ("Честный", "#", 218), ("Маньяк", "#", 266),
             ("Ниндзя", "#", 44), ("Врач", "⚰️", 218),
         )
-        for row, (label, mark, expected_hue) in enumerate(expected):
+        for row, (label, mark, expected_hue) in enumerate(expected, start=model.rowCount() - len(expected)):
             with self.subTest(role=label):
                 player, lives = model.index(row, 0), model.index(row, 1)
                 self.assertEqual((player.data(PLAYER_ROLE), lives.data()), (label, mark))
@@ -154,8 +157,9 @@ class CalcUiTests(unittest.TestCase):
                 self.assertLess(abs(color.hue() - expected_hue), 8)
                 self.assertTrue(0 < color.alpha() < 128)
                 self.assertEqual(lives.data(Qt.BackgroundRole).color(), color)
-        self.assertIsNone(model.index(5, 0).data(Qt.BackgroundRole))
-        self.assertEqual(model.index(4, 0).data(Qt.BackgroundRole), model.index(1, 0).data(Qt.BackgroundRole))
+        self.assertIsNone(model.index(0, 0).data(Qt.BackgroundRole))
+        self.assertEqual(model.index(model.rowCount() - 1, 0).data(Qt.BackgroundRole),
+                         model.index(model.rowCount() - 4, 0).data(Qt.BackgroundRole))
 
     def test_death_and_timeout_show_icon_and_role(self):
         self.present(game(
@@ -164,6 +168,7 @@ class CalcUiTests(unittest.TestCase):
         ))
         for row, sign, hint, role in ((0, "⚰️", "Убит", "Маньяк"), (1, "🕒", "Тайм-аут", "Врач")):
             with self.subTest(sign=sign):
+                row += self.widget.model.rowCount() - 2
                 index = self.widget.model.index(row, 1)
                 self.assertEqual(index.data(), sign)
                 self.assertIn(hint, index.data(Qt.AccessibleTextRole))
@@ -202,7 +207,7 @@ class CalcUiTests(unittest.TestCase):
 
         name = "Ш" * ((usual_width - 24) // table.fontMetrics().horizontalAdvance("Ш"))
         self.present(game(jail(PLAYERS[1], "Внебрачная дочь босса"), players=(name, *PLAYERS[1:])))
-        child = self.widget.model.index(1, 0)
+        child = self.widget.model.index(self.widget.model.rowCount() - 1, 0)
         self.assertEqual(child.data(PLAYER_ROLE), "ВДБ")
         self.assertIn("Внебрачное дитя босса", child.data(Qt.ToolTipRole))
         self.assertGreater(table.width(), usual_width)
@@ -225,7 +230,10 @@ class CalcUiTests(unittest.TestCase):
         table = self.widget.table
         viewport = table.viewport()
         delegate = table.itemDelegateForColumn(0)
-        first, second = (table.visualRect(self.widget.model.index(row, 0)) for row in range(2))
+        table.scrollToBottom()
+        count = self.widget.model.rowCount()
+        first, second = (table.visualRect(self.widget.model.index(row, 0))
+                         for row in range(count - 2, count))
         name_rect, role_rect = delegate._label_rects(first, True)
         self.assertEqual(role_rect.left(), delegate._label_rects(second, True)[1].left())
         self.assertLess(role_rect.width(), name_rect.width())

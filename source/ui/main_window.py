@@ -232,7 +232,7 @@ class MainWindow(QMainWindow):
         )
         self.anti_freeze_page = AntiFreezePage(self.language)
         self.find_freeze_page = FindFreezePage(self.icon_paths["copy"], self.language)
-        self.calc_page = CalcPage(self.language, self.player_marks)
+        self.calc_page = CalcPage(self.language)
         self.live_log_page = LiveLogPage(self.language, self.player_marks)
         self.stack.addWidget(self.auth_page)
         self.stack.addWidget(self.mode_picker_page)
@@ -888,9 +888,7 @@ class MainWindow(QMainWindow):
 
         previous_mode = self.app_mode
         shared_party = ""
-        if mode == "livelog" and previous_mode in {"calc", "findfreeze"}:
-            shared_party = self._page_for_app_mode().party_id
-        elif previous_mode == "livelog" and mode in {"calc", "findfreeze"}:
+        if previous_mode == "livelog" and mode in {"calc", "findfreeze"}:
             shared_party = self.live_log_page.party_id
         self._clear_transient_error(restore_status=False)
         self._cancel_status_timers()
@@ -944,7 +942,7 @@ class MainWindow(QMainWindow):
             self.calc_page.set_presence_state(self.last_game_state)
             self._request_calc_party(shared_party)
         elif mode == "livelog":
-            self._request_live_log(shared_party)
+            self._request_live_log("")
 
         self._refresh_emergency_caption()
         self._switch_page(self._page_for_app_mode())

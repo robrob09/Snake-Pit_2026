@@ -105,11 +105,11 @@ The form, presence and live HTML log use independent connections with one reques
 
 Open **Mode → Calc** to watch a Twilight Alley party. Calc follows your current Twilight game, the newest active one with your displayed nickname or passport, or the newest active Twilight game, in that order. Select a party from the list or enter its number and confirm with Enter or ✓. That choice stays open after the party ends. Reopen Calc to resume automatic selection. The picker is blank when no current party is available. The log refresh uses the shared app setting with a 200 ms default.
 
-Starting daytime lives are 20 for 6–8 players, 25 for 9–11 and 30 for 12–22. Bold italic text marks players awaiting jail or who have left play. Jail, timeout and death replace the number with a status symbol. Revealed roles appear between the nickname and the lives or status symbol.
+Starting daytime lives are 20 for 6–8 players, 25 for 9–11 and 30 for 12–22. Players who have left play move below active players. Bold italic text marks players awaiting jail or who have left play. Personal marks are available only in the live log. Jail, timeout and death replace the number with a status symbol. Revealed roles appear between the nickname and the lives or status symbol.
 
 ### Live log
 
-Open **Mode → Live log** to follow a public log on any street. Use the party list, number or log link to pin a game, or choose **Automatic selection** to follow current parties. The roster shows player states and revealed roles with optional freeze indicators and Twilight Alley daytime lives. Filter the roster by nicknames or aliases separated by commas. The feed follows updates at the bottom and offers a jump back to new messages while you read history. Archived logs open at the beginning.
+Open **Mode → Live log** to follow a public log on any street. Use the party list, number or log link to pin a game, or choose **Automatic selection** to follow current parties. The roster shows player states and revealed roles with optional freeze indicators and Twilight Alley daytime lives. Filter the roster by nicknames or aliases separated by commas. The feed follows updates at the bottom and offers a jump back to new messages while you read history. Logs open at the newest message, including finished games.
 
 ### Local user data
 

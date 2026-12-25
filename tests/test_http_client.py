@@ -644,12 +644,12 @@ class LoopbackTests(unittest.TestCase):
         window.calc_action.trigger()
         model = window.calc_page.model
 
-        def await_hp(expected):
+        def await_hp(expected, row=0):
             deadline = time.monotonic() + 2
-            while model.index(0, 1).data() != expected and time.monotonic() < deadline:
+            while model.index(row, 1).data() != expected and time.monotonic() < deadline:
                 app.processEvents()
                 time.sleep(0.01)
-            self.assertEqual(model.index(0, 1).data(), expected)
+            self.assertEqual(model.index(row, 1).data(), expected)
 
         def await_status(expected):
             deadline = time.monotonic() + 2
@@ -668,7 +668,8 @@ class LoopbackTests(unittest.TestCase):
             await_hp("0")
             await_status("ready")
             source["/log/101"] = game_html(hit("Лера", 29), hit("Лера", 1, "00:13"), jail("Лера", "Босс"), players=names)
-            await_hp("#")
+            await_hp("#", row=len(names) - 1)
+            self.assertEqual(model.index(len(names) - 1, 0).data(), names[0])
             self.assertTrue(all(method == "GET" for method, _ in self.requests))
             self.assertNotIn(("GET", "/log/102"), self.requests)
         finally:

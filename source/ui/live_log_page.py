@@ -121,13 +121,13 @@ class _Transcript(QTextEdit):
         if follow:
             self.jump_to_end()
 
-    def set_messages(self, messages, *, live):
+    def set_messages(self, messages):
         if messages == self._messages:
             return
         bar = self.verticalScrollBar()
         previous_count = len(self._messages)
         previous_position = bar.value()
-        follow = self._near_end() if previous_count else live
+        follow = not previous_count or self._near_end()
         prefix = len(messages) >= previous_count and messages[:previous_count] == self._messages
         self._messages = messages
         self._updating = True
@@ -764,7 +764,7 @@ class LiveLogPage(QWidget):
         if changed_party:
             self.filter.clear()
             self.page_scroll.verticalScrollBar().setValue(0)
-            self.transcript.set_messages((), live=False)
+            self.transcript.set_messages(())
         self.party_controls.present(view.parties, self._manual_id)
         if view.log is not previous.log or changed_party or view.parties != previous.parties:
             self._render_context()
@@ -774,7 +774,7 @@ class LiveLogPage(QWidget):
             self._render_players(animate_departures=not changed_party, reset_order=changed_party)
         messages = view.log.messages if view.log else ()
         self.feed.setVisible(bool(messages))
-        self.transcript.set_messages(messages, live=bool(view.log and not view.log.is_over))
+        self.transcript.set_messages(messages)
         status = _MESSAGES.get(view.status, "")
         if view.catalogue_stale and (not status or view.status == "empty"):
             status = "The party list is out of date."

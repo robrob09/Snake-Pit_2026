@@ -459,14 +459,14 @@ class LiveLogUiTests(unittest.TestCase):
         self.page.filter.clear()
         self.assertEqual(grid.cards, [*cards[3:], *cards[:3]])
 
-    def test_calculator_and_live_log_share_marks_in_both_directions(self):
+    def test_only_live_log_uses_player_marks(self):
         from core.calc import CalcView, calculate_day_lives
         from core.player_marks import PlayerMarks
         from ui.calc_page import CalcPage, PLAYER_ROLE
 
         marks = PlayerMarks()
         log_page = LiveLogPage(self.page.language, marks)
-        calc = CalcPage(self.page.language, marks)
+        calc = CalcPage(self.page.language)
         self.addCleanup(log_page.close)
         self.addCleanup(calc.close)
         log = game()
@@ -474,20 +474,13 @@ class LiveLogUiTests(unittest.TestCase):
         calc.present(CalcView((), log.game_id, calculate_day_lives(log), "ready",
                               mark_options=build_live_log(log).mark_options))
         index = calc.model.index(0, 0)
-        calc._open_mark_menu(index)
-        self.assertNotIn("Точный маньяк", [action.text() for action in calc.mark_menu.actions()])
-        next(action for action in calc.mark_menu.actions() if action.text() == "Точная мафия").trigger()
-        self.assertIn("Метка: Маф", index.data(PLAYER_ROLE))
-        self.assertIsNotNone(index.data(Qt.BackgroundRole))
-        self.assertEqual(log_page._player_rows[PLAYERS[0]].role_button.text(), "Маф")
         log_page._player_rows[PLAYERS[0]].actions["citizen"].trigger()
-        self.assertIn("Метка: Мир", index.data(PLAYER_ROLE))
-        calc._open_mark_menu(index)
-        next(action for action in calc.mark_menu.actions() if action.text() == "Снять метку").trigger()
+        self.assertEqual(log_page._player_rows[PLAYERS[0]].role_button.text(), "Мир")
         self.assertEqual(index.data(PLAYER_ROLE), "")
-        self.assertEqual(log_page._player_rows[PLAYERS[0]].role_button.text(), "?")
+        self.assertIsNone(index.data(Qt.BackgroundRole))
+        self.assertFalse(hasattr(calc, "mark_menu"))
 
-    def test_follows_live_messages_preserves_history_position_and_opens_archive_at_top(self):
+    def test_follows_live_messages_preserves_history_position_and_opens_archive_at_end(self):
         lines = [f"00:15 [Даша] Реплика {index}" for index in range(240)]
         self.show(game(*lines[:180]))
         bar = self.page.transcript.verticalScrollBar()
@@ -503,7 +496,7 @@ class LiveLogUiTests(unittest.TestCase):
         self.assertTrue(self.page.jump.isHidden())
         self.assertEqual(bar.value(), bar.maximum())
         self.show(game(*lines, game_id="102", finished=True))
-        self.assertEqual(bar.value(), 0)
+        self.assertEqual(bar.value(), bar.maximum())
         self.assertTrue(self.page.jump.isHidden())
 
     def test_party_context_and_statuses_retranslate_without_reloading_messages(self):
@@ -593,7 +586,10 @@ class LiveLogUiTests(unittest.TestCase):
             window.calc_action.trigger()
             self.assertEqual(window.calc_page.party_id, "101")
             window.live_log_action.trigger()
-            self.assertEqual(window.live_log_page.party_id, "101")
+            self.assertEqual(window.live_log_page.party_id, "")
+            self.assertEqual(window.live_log_page.filter.text(), "")
+            window.live_log_page.party_selected.emit("101")
+            worker._poll(2)
             window.find_freeze_action.trigger()
             self.assertEqual(window.find_freeze_page.party_id, "101")
             self.assertEqual(second.app_mode, "livelog")
