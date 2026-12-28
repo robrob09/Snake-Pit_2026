@@ -276,16 +276,21 @@ class ArchivedTransitionTests(unittest.TestCase):
         self.calc._poll(2)
         self.assertTrue(page.timeline.is_over)
         self.assertEqual(page.party_picker.currentData(), "202")
-        self.assertFalse(page.auto_advance.isEnabled())
+        self.assertTrue(page.auto_advance.isEnabled())
         self.assertEqual(page._cards["Вера"].property("freezeState"), "possible")
         self.pick_turn(0)
         self.window._publish_game_state(live_state)
         self.calc._poll(3)
         self.assertEqual((page.party_id, page.turn_picker.currentData()), ("202", ("day", 1)))
 
+        page.auto_advance.setChecked(True)
+        self.calc._poll(4)
+        self.assertTrue(page.auto_advance.isChecked())
+        self.assertEqual((page.party_id, page.turn_picker.currentData()), ("101", ("day", 2)))
+
         self.window._show_mode_picker()
         self.window.find_freeze_action.trigger()
-        self.calc._poll(4)
+        self.calc._poll(5)
         self.assertTrue(page.auto_advance.isChecked())
         self.assertEqual((page.party_id, page.turn_picker.currentData()), ("101", ("day", 2)))
         self.assertEqual(page._cards["Вера"].property("freezeState"), "possible")
@@ -323,6 +328,10 @@ class ArchivedTransitionTests(unittest.TestCase):
         self.calc._poll(1)
         self.assertEqual(picker.currentData(), archived.game_id)
 
+        self.pick_item(picker, picker.findData(""))
+        self.calc._poll(1.1)
+        self.assertEqual((picker.currentData(), page.model.players), (b.game_id, displayed_players(live_b)))
+
         self.window.find_freeze_action.trigger()
         self.window.calc_action.trigger()
         self.calc._poll(1.2)
@@ -331,7 +340,7 @@ class ArchivedTransitionTests(unittest.TestCase):
         self.client.fetch_current_parties.return_value = {"ok": True, "parties": ()}
         self.poll("", 2)
         self.calc._poll(2)
-        self.assertEqual((picker.currentText(), page.status_label.text(), page.model.players), ("", "", ()))
+        self.assertEqual((picker.currentData(), page.status_label.text(), page.model.players), ("", "", ()))
 
     def test_calc_choosing_the_current_party_keeps_its_final_while_untouched_auto_moves_on(self):
         a, b = self.archive(4449136), self.archive(4698887)

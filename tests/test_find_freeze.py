@@ -316,8 +316,8 @@ class FindFreezePageTests(unittest.TestCase):
         widget.set_timeline(history([*third, "Ход № 4.", system("01:10", "Наступил день.")]))
         self.assertEqual(picker.currentText(), "Turns 1–2")
         widget.auto_advance.setChecked(True)
-        self.assertFalse(widget.auto_advance.isChecked())
-        self.assertEqual(picker.currentText(), "Turns 1–2")
+        self.assertTrue(widget.auto_advance.isChecked())
+        self.assertEqual(picker.currentText(), "Turn 4")
         widget.reset_selection_to_default()
         self.assertEqual(picker.currentText(), "Turn 4")
 

@@ -295,7 +295,7 @@ class CalcPage(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(18, 5, 18, 5)
         root.setSpacing(3)
-        header = self.party_controls = PartySelector(self.language, "Twilight Alley party")
+        header = self.party_controls = PartySelector(self.language, "Twilight Alley party", auto_choice=True)
         self.party_picker, self.party_input, self.party_submit = header.picker, header.field, header.submit
         header.party_selected.connect(self.party_selected)
         header.row.addStretch(1)

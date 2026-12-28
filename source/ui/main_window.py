@@ -950,7 +950,7 @@ class MainWindow(QMainWindow):
             self.mode_picker_page.focus_selected()
 
     def _select_calc_party(self, game_id):
-        if self.app_mode == "calc" and game_id:
+        if self.app_mode == "calc":
             self._request_calc_party(game_id)
 
     def _request_calc_party(self, game_id, *, keep_view=False):

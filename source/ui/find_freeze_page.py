@@ -328,7 +328,6 @@ class FindFreezePage(QWidget):
         self._catalogue_stale = False
         self._party_status = ""
         self._manual_turn = None
-        self._manual_selection_locked = False
         self._stale = False
         self._own_freeze = "", None
         self._cards = {}
@@ -577,20 +576,12 @@ class FindFreezePage(QWidget):
     def _lock_selection(self):
         with QSignalBlocker(self.auto_advance):
             self.auto_advance.setChecked(False)
-        self._manual_selection_locked = True
-        self.auto_advance.setEnabled(False)
         self._update_auto_follow_tooltip()
 
     def _update_auto_follow_tooltip(self):
-        hint = ("Auto-follow resumes when you reopen FindFreeze" if self._manual_selection_locked
-                else "Follow current parties and turns automatically")
-        self.auto_advance.setToolTip(self.language.text(hint))
+        self.auto_advance.setToolTip(self.language.text("Follow current parties and turns automatically"))
 
     def _toggle_auto_advance(self, checked):
-        if checked and self._manual_selection_locked:
-            with QSignalBlocker(self.auto_advance):
-                self.auto_advance.setChecked(False)
-            return
         self._manual_turn = None if checked else self.turn_picker.currentData()
         self._follow_latest()
         self.follow_changed.emit(checked)
@@ -605,7 +596,6 @@ class FindFreezePage(QWidget):
     def reset_selection_to_default(self):
         self.turn_picker.hidePopup()
         self.scroll.verticalScrollBar().setValue(0)
-        self._manual_selection_locked = False
         with QSignalBlocker(self.auto_advance):
             self.auto_advance.setChecked(True)
         self.auto_advance.setEnabled(True)
