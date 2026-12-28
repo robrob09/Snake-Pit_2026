@@ -1033,11 +1033,8 @@ class CalcWorker(QThread):
             monitor = self._monitors.get(window_id)
             if not isinstance(monitor, monitor_type):
                 monitor = self._monitors[window_id] = monitor_type(self)
-            if isinstance(request, FreezeRequest):
+            if isinstance(request, (FreezeRequest, LiveLogRequest)):
                 view = monitor.poll(request, presence, recent_own_id, finals, now, still_open=still_open)
-                result = request.generation, view
-            elif isinstance(request, LiveLogRequest):
-                view = monitor.poll(request, finals, now, still_open=still_open)
                 result = request.generation, view
             else:
                 final, _ = finals.get(request[1] or monitor.selected, (None, None))

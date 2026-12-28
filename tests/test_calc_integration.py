@@ -147,7 +147,7 @@ class CalcUiTests(unittest.TestCase):
         model = self.widget.model
         expected = (
             ("Мафия", "#", 355), ("Честный", "#", 218), ("Маньяк", "#", 266),
-            ("Ниндзя", "#", 44), ("Врач", "⚰️", 218),
+            ("Ниндзя", "#", 44), ("Врач", "🪦", 218),
         )
         for row, (label, mark, expected_hue) in enumerate(expected, start=model.rowCount() - len(expected)):
             with self.subTest(role=label):
@@ -166,7 +166,7 @@ class CalcUiTests(unittest.TestCase):
             "00:30 [ОМОНОВЕЦ] Маньяк Лера убита мафией.",
             "00:31 [ОМОНОВЕЦ] Врач Даша вышла из партии по тайм-ауту.",
         ))
-        for row, sign, hint, role in ((0, "⚰️", "Убит", "Маньяк"), (1, "🕒", "Тайм-аут", "Врач")):
+        for row, sign, hint, role in ((0, "🪦", "Убит", "Маньяк"), (1, "🕒", "Тайм-аут", "Врач")):
             with self.subTest(sign=sign):
                 row += self.widget.model.rowCount() - 2
                 index = self.widget.model.index(row, 1)

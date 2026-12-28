@@ -26,6 +26,10 @@ def main():
     app.setApplicationName(APP_NAME)
     configure_app_font(app)
 
+    if sys.platform == "win32" and "--layout-smoke-test" in sys.argv:
+        from ui.smoke import run_windows_layout_smoke_test
+        return run_windows_layout_smoke_test(app, sys.argv[sys.argv.index("--layout-smoke-test") + 1])
+
     if sys.platform == "linux" and "--smoke-test" in sys.argv:
         from ui.smoke import run_smoke_test
         return run_smoke_test(app)

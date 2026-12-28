@@ -109,7 +109,7 @@ Starting daytime lives are 20 for 6–8 players, 25 for 9–11 and 30 for 12–2
 
 ### Live log
 
-Open **Mode → Live log** to follow a public log on any street. Use the party list, number or log link to pin a game, or choose **Automatic selection** to follow current parties. The roster shows player states and revealed roles with optional freeze indicators and Twilight Alley daytime lives. Filter the roster by nicknames or aliases separated by commas. The feed follows updates at the bottom and offers a jump back to new messages while you read history. Logs open at the newest message, including finished games.
+Open **Mode → Live log** to follow a public log on any street. **Automatic selection** switches to your newest active party as soon as it starts, even if another game is open. Use the party list, number or log link to pin a game. The roster shows player states and revealed roles with optional freeze indicators and Twilight Alley daytime lives. Filter the roster by nicknames or aliases separated by commas. The feed follows updates at the bottom and offers a jump back to new messages while you read history. Logs open at the newest message, including finished games.
 
 ### Local user data
 

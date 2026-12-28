@@ -24,7 +24,7 @@ PLAYER_ROLE = Qt.UserRole + 1
 MAX_NICKNAME_EXPANSION = 96  # Logical pixels beyond the usual two-thirds table width.
 SHORT_RUSSIAN_ROLES = {"citizen": "Честный", "child": "ВДБ"}
 EMOJI_FONT = "Segoe UI Emoji"
-STATUS_MARKS = {"jailed": "#", "dead": "⚰️", "timeout": "🕒", "left": "—"}
+STATUS_MARKS = {"jailed": "#", "dead": "🪦", "timeout": "🕒", "left": "—"}
 STATUS_LABELS = {
     "jailed": "Jailed",
     "dead": "Dead",

@@ -4,8 +4,8 @@ import re
 from PyQt5.QtCore import QEasingCurve, QParallelAnimationGroup, QPropertyAnimation, QSize, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QFont, QIcon, QKeySequence, QPainter, QPen, QPixmap, QTextBlockFormat, QTextCharFormat, QTextOption
 from PyQt5.QtWidgets import (
-    QActionGroup, QBoxLayout, QCheckBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMenu, QScrollArea, QShortcut,
-    QSizePolicy, QTextEdit, QToolButton, QVBoxLayout, QWidget,
+    QActionGroup, QCheckBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QLineEdit, QMenu, QScrollArea, QShortcut,
+    QSizePolicy, QSplitter, QSplitterHandle, QTextEdit, QToolButton, QVBoxLayout, QWidget,
 )
 
 from core.live_log import ACTIVE_STATUSES, LiveLogView
@@ -432,6 +432,40 @@ class _PlayerGrid(QWidget):
         self.reflow()
 
 
+class _LiveSplitterHandle(QSplitterHandle):
+    def __init__(self, orientation, parent):
+        super().__init__(orientation, parent)
+        self.setCursor(Qt.SplitVCursor)
+        self.setAccessibleName("Resize players and log")
+        self.setAttribute(Qt.WA_Hover)
+
+    def enterEvent(self, event):
+        super().enterEvent(event)
+        self.update()
+
+    def leaveEvent(self, event):
+        super().leaveEvent(event)
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor("#7891ac" if self.underMouse() else "#b0c0d2"))
+        painter.drawRoundedRect(self.width() // 2 - 22, self.height() // 2 - 2, 44, 4, 2, 2)
+
+
+class _LiveSplitter(QSplitter):
+    def createHandle(self):
+        return _LiveSplitterHandle(self.orientation(), self)
+
+    def minimumSizeHint(self):
+        return QSize(0, 130)
+
+    def sizeHint(self):
+        return QSize(400, 420)
+
+
 class LiveLogPage(QWidget):
     party_selected = pyqtSignal(str)
     retry_requested = pyqtSignal()
@@ -446,6 +480,8 @@ class LiveLogPage(QWidget):
         self._unread = 0
         self._player_rows = {}
         self._roster_touched = False
+        self._split_initialized = False
+        self._roster_size = None
         self._build_ui()
         self.language.changed.connect(self._retranslate)
         self._retranslate()
@@ -506,13 +542,15 @@ class LiveLogPage(QWidget):
         status.addWidget(self.retry)
         root.addLayout(status)
 
-        panes = QWidget()
+        panes = _LiveSplitter(Qt.Vertical)
+        self.splitter = panes
+        panes.setObjectName("liveSplitter")
+        panes.setHandleWidth(10)
+        panes.setChildrenCollapsible(False)
+        panes.splitterMoved.connect(self._splitter_moved)
         panes.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
-        self._panes = QBoxLayout(QBoxLayout.TopToBottom, panes)
-        self._panes.setContentsMargins(0, 0, 0, 0)
-        self._panes.setSpacing(8)
         self._build_roster()
-        self._panes.addWidget(self.roster)
+        panes.addWidget(self.roster)
         feed = QFrame()
         feed.setObjectName("livePanel")
         layout = QVBoxLayout(feed)
@@ -530,7 +568,10 @@ class LiveLogPage(QWidget):
         self.transcript = _Transcript()
         self.transcript.unread_changed.connect(self._show_unread)
         layout.addWidget(self.transcript, 1)
-        self._panes.addWidget(feed, 1)
+        feed.setMinimumHeight(72)
+        panes.addWidget(feed)
+        panes.setStretchFactor(0, 1)
+        panes.setStretchFactor(1, 1)
         self.feed = feed
         root.addWidget(panes, 1)
         self.setStyleSheet("""
@@ -582,7 +623,10 @@ class LiveLogPage(QWidget):
         panel.addWidget(self.roster_toggle, alignment=Qt.AlignLeft)
         self.roster_body = QWidget()
         self.roster_body.setObjectName("liveRosterBody")
+        self.roster_body.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.roster_body.setMinimumWidth(0)
         body = QVBoxLayout(self.roster_body)
+        body.setSizeConstraint(QLayout.SetNoConstraint)
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(4)
         self.filter = QLineEdit()
@@ -609,7 +653,15 @@ class LiveLogPage(QWidget):
         self.roster_notice.setObjectName("liveRosterNote")
         self.roster_notice.setWordWrap(True)
         body.addWidget(self.roster_notice)
-        panel.addWidget(self.roster_body, 1)
+        self.roster_scroll = QScrollArea()
+        self.roster_scroll.setObjectName("liveRosterScroll")
+        self.roster_scroll.setFrameShape(QFrame.NoFrame)
+        self.roster_scroll.setWidgetResizable(True)
+        self.roster_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.roster_scroll.setMinimumSize(0, 0)
+        self.roster_scroll.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+        self.roster_scroll.setWidget(self.roster_body)
+        panel.addWidget(self.roster_scroll, 1)
         escape_key = QShortcut(QKeySequence(Qt.Key_Escape), self.roster_body)
         escape_key.setContext(Qt.WidgetWithChildrenShortcut)
         escape_key.activated.connect(self._close_roster)
@@ -625,8 +677,37 @@ class LiveLogPage(QWidget):
 
     def _expand_roster(self, expanded):
         self.roster_toggle.setArrowType(Qt.DownArrow if expanded else Qt.RightArrow)
-        self.roster_body.setVisible(expanded)
-        self.roster.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred if expanded else QSizePolicy.Fixed)
+        if not expanded and hasattr(self, "splitter"):
+            self._roster_size = self.splitter.sizes()[0]
+        self.roster_scroll.setVisible(expanded)
+        if expanded:
+            self.roster.setMaximumHeight(16777215)
+            if hasattr(self, "splitter") and self._split_initialized and self._roster_size:
+                self._set_roster_size(self._roster_size)
+        else:
+            self.roster.setMaximumHeight(self.roster.sizeHint().height())
+            if hasattr(self, "splitter"):
+                self._set_roster_size(self.roster.sizeHint().height())
+
+    def _set_roster_size(self, height):
+        total = sum(self.splitter.sizes())
+        if total:
+            height = max(0, min(height, total))
+            self.splitter.setSizes([height, total - height])
+
+    def _splitter_moved(self, position, index):
+        if self.roster_toggle.isChecked():
+            self._roster_size = self.splitter.sizes()[0]
+
+    def _initialize_split(self):
+        if self._split_initialized or not self.roster.isVisible() or not self.feed.isVisible():
+            return
+        total = sum(self.splitter.sizes())
+        if not total:
+            return
+        self._split_initialized = True
+        wanted = self.roster_body.sizeHint().height() + self.roster_toggle.sizeHint().height() + 22
+        self._set_roster_size(min(wanted, int(total * 0.60)))
 
     def _close_roster(self):
         self._mark_roster_touched()
@@ -638,7 +719,11 @@ class LiveLogPage(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        self._panes.setDirection(QBoxLayout.TopToBottom)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._view.log and self._view.log.players and self._view.log.messages:
+            QTimer.singleShot(0, self._initialize_split)
 
     def _retranslate(self):
         tr = self.language.text
@@ -774,6 +859,8 @@ class LiveLogPage(QWidget):
             self._render_players(animate_departures=not changed_party, reset_order=changed_party)
         messages = view.log.messages if view.log else ()
         self.feed.setVisible(bool(messages))
+        if view.log and view.log.players and messages:
+            QTimer.singleShot(0, self._initialize_split)
         self.transcript.set_messages(messages)
         status = _MESSAGES.get(view.status, "")
         if view.catalogue_stale and (not status or view.status == "empty"):
@@ -788,6 +875,8 @@ class LiveLogPage(QWidget):
         self.party_controls.reset()
         self._clear_input_error()
         self._roster_touched = False
+        self._split_initialized = False
+        self._roster_size = None
         self.roster_toggle.setChecked(True)
         self.show_lives.setChecked(True)
         self.show_freeze.setChecked(True)

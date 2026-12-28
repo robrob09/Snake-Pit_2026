@@ -10,9 +10,9 @@ from PyQt5.QtCore import QPoint, Qt
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication
 
-from core.freeze import FreezeTracker, analyze_freeze, build_freeze_timeline
+from core.freeze import FreezeTracker, FreezeView, analyze_freeze, build_freeze_timeline
 from core.log_parser import LogPageParser
-from ui.find_freeze_page import FindFreezePage
+from ui.find_freeze_page import FindFreezePage, _summary
 
 
 BOSS = system("58:40", "Наступила ночь. Ход босса.")
@@ -359,6 +359,14 @@ class FindFreezePageTests(unittest.TestCase):
         self.app.processEvents()
         self.assertEqual(widget._cards["Вера"].property("freezeState"), "possible")
         self.assertEqual(widget._cards["Даша"].property("freezeState"), "possible")
+        self.assertIn("[Вера] (you are frozen)", widget.copy_line.text())
+        self.assertIn("(you are frozen)", widget._cards["Вера"].text())
+        self.assertNotIn("you are frozen", widget._cards["Даша"].text())
+
+        widget.language.select("ru")
+        self.assertIn("[Вера] (вы в морозе)", widget.copy_line.text())
+        self.assertIn("(вы в морозе)", widget._cards["Вера"].text())
+        widget.language.select("en")
 
         widget.set_timeline(timeline, own_name="Вера", own_status="alive")
         self.app.processEvents()
@@ -367,6 +375,7 @@ class FindFreezePageTests(unittest.TestCase):
         self.assertEqual(widget._cards["Вера"].property("freezeState"), "quiet")
         self.assertIn("(No activity)", widget._cards["Вера"].text())
         self.assertNotIn("Possible freeze", widget.copy_line.text())
+        self.assertNotIn("you are frozen", widget.copy_line.text())
         self.assertEqual(names(timeline.current.assessment.possible), ("Вера", "Даша"))
 
         widget.turn_picker.setCurrentIndex(0)
@@ -374,6 +383,22 @@ class FindFreezePageTests(unittest.TestCase):
         widget.set_timeline(timeline, stale=True, own_name="Вера", own_status="alive")
         widget.reset_selection_to_default()
         self.assertEqual(widget._cards["Вера"].property("freezeState"), "possible")
+
+        widget.set_timeline(timeline, stale=True, own_name="Вера", own_status="frozen")
+        self.assertNotIn("you are frozen", widget.copy_line.text())
+        widget.set_timeline(timeline, own_name="Вера", own_status="frozen")
+        widget.turn_picker.setCurrentIndex(0)
+        self.assertNotIn("you are frozen", widget.copy_line.text())
+
+    def test_personal_freeze_without_public_candidate_and_departure_snapshot(self):
+        tr = self.widget.language.text
+        summary, cards = _summary(FreezeView("acted"), ("Вера",), tr, own_name="вера", own_status="frozen")
+        self.assertIn("[Вера] (you are frozen)", summary)
+        self.assertEqual(cards["Вера"], ("confirmed", "you are frozen", True))
+        summary, cards = _summary(FreezeView("dead", departure_snapshot=True), ("Вера",), tr,
+                                  own_name="Вера", own_status="frozen")
+        self.assertNotIn("you are frozen", summary)
+        self.assertNotIn("Вера", cards)
 
     def test_last_quiet_candidate_is_not_proven_if_the_boss_might_not_have_frozen_anyone(self):
         rows = [*DAY_1, BOSS, system("59:39", "Ход мафии."), *DAY_2]

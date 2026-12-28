@@ -282,6 +282,7 @@ RUSSIAN = {
     "left while frozen": "выход из партии в морозе",
     "Possibly frozen": "Возможный мороз",
     "No activity": "Нет активности",
+    "you are frozen": "вы в морозе",
     "You · role icon": "Вы · значок роли",
     "Confirmed freeze": "Точный мороз",
     "Confirmed freezes": "Точные морозы",

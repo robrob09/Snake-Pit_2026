@@ -2,6 +2,7 @@ from dataclasses import dataclass
 
 from .calc import DEPARTURES, calculate_day_lives
 from .freeze import EMPTY_ASSESSMENT, build_freeze_timeline, can_have_boss
+from .log_parser import clean
 from .parties import CATALOGUE_INTERVAL, TWILIGHT, CurrentParty
 from .role_marks import MARK_FACTIONS, log_mark_factions
 
@@ -133,6 +134,9 @@ class LiveLogMonitor:
         self._catalogue = ()
         self._catalogue_at = 0
         self._catalogue_stale = False
+        self._nickname = ""
+        self._identity_at = 0
+        self._ended = set()
         self._request = None
         self._selected = ""
         self._clear_log()
@@ -173,7 +177,26 @@ class LiveLogMonitor:
             delay = min(12, 2 ** self._failures)
         self._log_at = now + max(delay, result.get("retry_after", 0))
 
-    def poll(self, request, finals, now, *, still_open):
+    def _auto_select(self, parties, own_id, recent_own_id, resume_auto, now):
+        # Presence can announce a new game before the public catalogue lists it.
+        listed = {party.game_id for party in parties}
+        if own_id and own_id not in listed and own_id not in self._ended:
+            return own_id
+
+        # The catalogue is ordered by start time, then game ID, newest first.
+        # An older game can still be active on the authenticated street.
+        nickname = clean(self._nickname).casefold()
+        for party in parties:
+            if party.game_id in (own_id, recent_own_id) or nickname in party.names:
+                return party.game_id
+
+        selected = "" if resume_auto else self._selected
+        may_advance = self._status == "not_found" or self._failures >= 3 or now >= self._advance_at
+        if parties and (not selected or selected not in listed and not self._catalogue_stale and may_advance):
+            return parties[0].game_id
+        return selected
+
+    def poll(self, request, presence, recent_own_id, finals, now, *, still_open):
         resume_auto = self._request is not None and self._request.manual_id and not request.manual_id
         if request is not self._request:
             self._request = request
@@ -190,16 +213,26 @@ class LiveLogMonitor:
         if not still_open():
             return None
 
+        if nickname := presence.get("nickname"):
+            self._nickname = nickname
+        elif not request.manual_id and self._catalogue and now >= self._identity_at:
+            identity = self.client.fetch_display_name()
+            if identity["ok"]:
+                self._nickname = identity["nickname"]
+            self._identity_at = now + max(CATALOGUE_INTERVAL, identity.get("retry_after", 0))
+            if not still_open():
+                return None
+
+        own_id = presence.get("party_id") or ""
+        self._ended.intersection_update({p.game_id for p in self._catalogue} | {own_id})
+        if self._log and self._log.is_over:
+            self._ended.add(self._selected)
+        self._ended.update(game_id for game_id, (log, _) in finals.items() if _archived(log))
         parties = tuple(
             party for party in self._catalogue
-            if not (party.game_id == self._selected and self._log and self._log.is_over)
-            and not _archived(finals.get(party.game_id, (None, None))[0])
+            if party.game_id not in self._ended
         )
-        selected = request.manual_id or ("" if resume_auto else self._selected)
-        listed = any(party.game_id == selected for party in parties)
-        may_advance = self._status == "not_found" or self._failures >= 3 or now >= self._advance_at
-        if not request.manual_id and parties and (not selected or not listed and not self._catalogue_stale and may_advance):
-            selected = parties[0].game_id
+        selected = request.manual_id or self._auto_select(parties, own_id, recent_own_id, resume_auto, now)
         if selected != self._selected:
             self._selected = selected
             self._clear_log()

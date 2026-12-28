@@ -12,7 +12,7 @@ from test_log_parser import system
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PyQt5.QtCore import QAbstractAnimation, QPoint, Qt
-from PyQt5.QtGui import QFont
+from PyQt5.QtGui import QFont, QMouseEvent
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QScrollArea
 
@@ -167,11 +167,61 @@ class LiveLogMonitorTests(unittest.TestCase):
         self.client = Mock()
         self.catalogue = available(listed(101, street="ul4"), listed(99))
         self.client.fetch_current_parties.side_effect = lambda: {"ok": True, "all_parties": self.catalogue}
+        self.client.fetch_display_name.return_value = {"ok": True, "nickname": "Наблюдатель"}
         self.monitor = LiveLogMonitor(self.client)
         self.request = LiveLogRequest(1)
 
-    def poll(self, now, *, finals=None, request=None):
-        return self.monitor.poll(request or self.request, finals or {}, now, still_open=lambda: True)
+    def poll(self, now, *, finals=None, request=None, presence=None, recent_own_id=""):
+        return self.monitor.poll(request or self.request, presence or {}, recent_own_id, finals or {}, now,
+                                 still_open=lambda: True)
+
+    def test_auto_follows_newest_personal_start_even_while_another_party_is_open(self):
+        self.client.fetch_log_state.side_effect = lambda game_id: {"ok": True, "log": game(game_id=game_id)}
+        self.client.fetch_display_name.return_value = {"ok": True, "nickname": "  МоЙ   ник  "}
+        self.assertEqual(self.poll(0).game_id, "101")
+        older = listed(102, "мой ник", street="ul4", start="2026-11-26 16:01:00")
+        other = listed(104, "Другой", start="2026-11-26 16:04:00")
+        self.catalogue = available(listed(101), older, other)
+        self.assertEqual(self.poll(1).game_id, "102")
+        # The authenticated game can still point at the first street.
+        presence = {"party_id": "102", "nickname": "МОЙ НИК"}
+        self.catalogue = available(older, other, listed(99, "Мой ник", start="2026-11-26 16:03:00"))
+        self.assertEqual(self.poll(2, presence=presence).game_id, "99")
+        self.assertEqual(self.poll(3, presence=presence).game_id, "99")
+        finals = {"99": (game(game_id="99", finished=True), None)}
+        self.assertEqual(self.poll(4, presence=presence, finals=finals).game_id, "102")
+        self.assertEqual(self.poll(5, presence=presence).game_id, "102")
+
+    def test_auto_uses_last_own_match_even_if_identity_is_temporarily_unavailable(self):
+        self.client.fetch_display_name.return_value = {"ok": False, "retry_after": 6}
+        self.client.fetch_log_state.side_effect = lambda game_id: {"ok": True, "log": game(game_id=game_id)}
+        self.assertEqual(self.poll(0, recent_own_id="99").game_id, "99")
+        self.catalogue = available(listed(101), listed(99), listed(202, "Паспорт"))
+        self.client.fetch_display_name.return_value = {"ok": True, "nickname": "паспорт"}
+        self.assertEqual(self.poll(1, recent_own_id="99").game_id, "99")
+        self.assertEqual(self.poll(6, recent_own_id="99").game_id, "202")
+
+    def test_manual_selection_stays_pinned_until_auto_resumes_with_own_game(self):
+        self.client.fetch_log_state.side_effect = lambda game_id: {"ok": True, "log": game(game_id=game_id)}
+        self.request = LiveLogRequest(1, "101")
+        presence = {"party_id": "99", "nickname": "Паспорт"}
+        self.assertEqual(self.poll(0, presence=presence).game_id, "101")
+        self.assertEqual(self.poll(1, presence=presence, request=LiveLogRequest(2)).game_id, "99")
+        self.client.fetch_display_name.assert_not_called()
+
+    def test_worker_switches_immediately_on_join_before_catalogue_or_archive_update(self):
+        self.client.fetch_log_state.side_effect = lambda game_id: {"ok": True, "log": game(game_id=game_id)}
+        worker = CalcWorker(self.client, self.client)
+        published = []
+        worker.view_changed.connect(lambda window, generation, view: published.append((window, view.game_id)))
+        worker.set_request(0, self.request)
+        worker.set_request(1, LiveLogRequest(1, "101"))
+        worker._poll(0)
+        worker.update_game_state({"party_id": "202"})
+        worker._poll(0.1)
+        worker.update_game_state({"party_id": "303"})
+        worker._poll(0.2)
+        self.assertEqual(published, [(0, "101"), (1, "101"), (0, "202"), (0, "303")])
 
     def test_automatic_selection_stays_on_current_until_final_archive_and_wait(self):
         initial = game(street="Улица Правосудия")
@@ -278,6 +328,7 @@ class LiveLogUiTests(unittest.TestCase):
         self.page = LiveLogPage(Language("ru"))
         self.page.resize(960, 680)
         self.page.show()
+        self.addCleanup(self.page.deleteLater)
         self.addCleanup(self.page.close)
 
     def show(self, log):
@@ -402,7 +453,7 @@ class LiveLogUiTests(unittest.TestCase):
             self.assertEqual(card.role_button.text(), "?")
             self.assertNotIn(PLAYERS[0].casefold(), PlayerMarks(store).for_party(log.game_id))
 
-    def test_roster_reflows_above_feed_without_an_inner_scroll_area(self):
+    def test_roster_reflows_above_feed_in_its_scroll_area(self):
         names = tuple(f"Игрок {index}" for index in range(22))
         self.show(game("00:20 [Игрок 1] Привет", players=names))
         for width, minimum_columns in ((420, 2), (960, 4)):
@@ -410,13 +461,63 @@ class LiveLogUiTests(unittest.TestCase):
             for _ in range(5):
                 self.app.processEvents()
             self.assertGreaterEqual(self.page.players_widget.columns, minimum_columns)
-            self.assertIsNone(self.page.roster.findChild(QScrollArea))
+            self.assertIs(self.page.roster.findChild(QScrollArea), self.page.roster_scroll)
             self.assertEqual(len([card for card in self.page._player_rows.values() if card.isVisible()]), 22)
             card = self.page._player_rows[names[0]]
             self.assertLessEqual(card.role_button.geometry().left(), 2)
             self.assertGreaterEqual(card.role_button.height(), card.height() - 4)
             self.assertLess(self.page.roster.mapTo(self.page.page_scroll.widget(), QPoint()).y(),
                             self.page.feed.mapTo(self.page.page_scroll.widget(), QPoint()).y())
+
+    def test_splitter_resizes_panels_and_roster_scrolls_without_recreating_cards(self):
+        names = tuple(f"Игрок {index}" for index in range(22))
+        self.show(game("00:20 [Игрок 1] Привет", players=names))
+        for width, height in ((420, 400), (520, 600), (960, 720), (1280, 900)):
+            with self.subTest(size=(width, height)):
+                self.page.resize(width, height)
+                for _ in range(5):
+                    self.app.processEvents()
+                splitter = self.page.splitter
+                cards = tuple(self.page._player_rows.values())
+                total = sum(splitter.sizes())
+                splitter.setSizes([total // 4, total - total // 4])
+                self.app.processEvents()
+                small = splitter.sizes()
+                self.assertGreater(self.page.roster_scroll.verticalScrollBar().maximum(), 0)
+                splitter.setSizes([total * 3 // 4, total - total * 3 // 4])
+                self.app.processEvents()
+                large = splitter.sizes()
+                self.assertGreater(large[0], small[0])
+                self.assertLess(large[1], small[1])
+                self.assertEqual(cards, tuple(self.page._player_rows.values()))
+                self.assertGreaterEqual(self.page.transcript.height(), 44)
+                self.page.roster_toggle.click()
+                self.app.processEvents()
+                self.assertTrue(self.page.roster_scroll.isHidden())
+                self.page.roster_toggle.click()
+                self.app.processEvents()
+                self.assertFalse(self.page.roster_scroll.isHidden())
+
+    def test_dragging_the_handle_changes_available_space(self):
+        names = tuple(f"Игрок {index}" for index in range(22))
+        self.show(game("00:20 [Игрок 1] Привет", players=names))
+        for _ in range(5):
+            self.app.processEvents()
+        splitter = self.page.splitter
+        handle = splitter.handle(1)
+        before = splitter.sizes()
+        start = handle.rect().center()
+        QTest.mousePress(handle, Qt.LeftButton, pos=start)
+        target = handle.mapToGlobal(start) + QPoint(0, 40)
+        move = QMouseEvent(QMouseEvent.MouseMove, handle.mapFromGlobal(target), target,
+                           Qt.NoButton, Qt.LeftButton, Qt.NoModifier)
+        QApplication.sendEvent(handle, move)
+        release = QMouseEvent(QMouseEvent.MouseButtonRelease, handle.mapFromGlobal(target), target,
+                              Qt.LeftButton, Qt.NoButton, Qt.NoModifier)
+        QApplication.sendEvent(handle, release)
+        self.app.processEvents()
+        self.assertGreater(splitter.sizes()[0], before[0])
+        self.assertLess(splitter.sizes()[1], before[1])
 
     def test_departed_cards_move_to_the_end_without_recreating_them(self):
         self.page.resize(520, 720)
@@ -583,13 +684,26 @@ class LiveLogUiTests(unittest.TestCase):
             second.live_log_page.party_selected.emit("101")
             worker._poll(1)
             public.fetch_log_state.assert_called_once_with("101")
+            # Resume automatic selection in one window while the other stays pinned.
+            worker.update_game_state({"party_id": "202", "nickname": "Паспорт"})
+            picker = second.live_log_page.party_controls.picker
+            picker.activated[int].emit(picker.findData(""))
+            worker._poll(1.1)
+            self.assertEqual(picker.currentData(), "")
+            self.assertEqual([item.live_log_page.party_id for item in (window, second)], ["101", "202"])
+            public.fetch_current_parties.return_value["all_parties"] = available(
+                listed(202), listed(99, "Паспорт", start="2026-11-26 16:01:00"), listed(101),
+            )
+            worker._poll(2.1)
+            self.assertEqual(picker.currentData(), "")
+            self.assertEqual([item.live_log_page.party_id for item in (window, second)], ["101", "99"])
             window.calc_action.trigger()
             self.assertEqual(window.calc_page.party_id, "101")
             window.live_log_action.trigger()
             self.assertEqual(window.live_log_page.party_id, "")
             self.assertEqual(window.live_log_page.filter.text(), "")
             window.live_log_page.party_selected.emit("101")
-            worker._poll(2)
+            worker._poll(3)
             window.find_freeze_action.trigger()
             self.assertEqual(window.find_freeze_page.party_id, "101")
             self.assertEqual(second.app_mode, "livelog")

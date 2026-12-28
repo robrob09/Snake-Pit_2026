@@ -99,6 +99,12 @@ def _summary(view, players, tr, *, own_name="", own_status=None):
         past.update(confirmed)
         confirmed.clear()
     own = next((name for name in players if name.casefold() == own_name.casefold()), "") if own_name else ""
+    own_frozen = own_status == "frozen" and not view.departure_snapshot
+    own_frozen = own if own_frozen else ""
+    if own_frozen in past:
+        # A previous departure or release must not label a current personal status.
+        past.discard(own_frozen)
+        confirmed.add(own_frozen)
     personally_clear = (
         own_status == "alive" and not view.departure_snapshot
         and own in (confirmed | pending) and own not in retired
@@ -121,18 +127,30 @@ def _summary(view, players, tr, *, own_name="", own_status=None):
             pending.discard(unique)
     cards = {}
     exact, possible, previous = [], [], []
+
+    def player_label(name):
+        label = f"[{name}]"
+        return f"{label} ({tr('you are frozen')})" if name == own_frozen else label
+
     for name in players:
         if name in confirmed:
             cards[name] = "confirmed" if name == unique else "known", ""
-            exact.append(f"[{name}]")
+            exact.append(player_label(name))
         elif name in pending:
             note = tr("may have died while frozen") if name in possible_deaths else ""
             cards[name] = "possible", note
-            possible.append(f"({note}) [{name}]" if note else f"[{name}]")
+            possible.append(f"({note}) {player_label(name)}" if note else player_label(name))
         elif name in past:
             note = tr(DEPARTURE_REASONS[departed[name]]) if name in departed else tr("The freeze was lifted")
             cards[name] = "confirmed" if name == unique else "historical", note
-            previous.append(f"[{name}] ({note})" if name in departed else f"[{name}]")
+            previous.append(f"{player_label(name)} ({note})" if name in departed else player_label(name))
+    if own_frozen:
+        note = tr("you are frozen")
+        if own_frozen not in cards:
+            cards[own_frozen] = "confirmed", ""
+            exact.append(player_label(own_frozen))
+        state, existing_note = cards[own_frozen]
+        cards[own_frozen] = state, f"{existing_note} · {note}" if existing_note else note, True
     if personally_clear:
         cards[own] = "quiet", tr("No activity"), True
 

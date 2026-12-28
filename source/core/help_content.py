@@ -48,13 +48,14 @@ HELP_CONTENT = {
             "After leaving, you can still watch that party while it is listed. "
             "Choose a party from the list or enter its number and press Enter or ✓ to open its log. "
             "The chosen party stays open after it ends. Reopen Calc to resume automatic selection.\n\n"
-            "A bold italic zero means the player is awaiting jail. #, 🕒 and ⚰ mark jail, timeout and death. "
+            "A bold italic zero means the player is awaiting jail. #, 🕒 and 🪦 mark jail, timeout and death. "
             "The role appears when the log reveals it. Select a player to add or remove a personal mark; "
             "the same mark is shown in Live log for that party."
         ),
         "livelog": (
             "Live log brings together the public chat, game events and player roster. Automatic selection "
-            "opens the latest current party. To keep watching one party after it finishes, pick it from the "
+            "switches to each new party you join. If you have several in progress, it follows the one that "
+            "started most recently. To keep watching one party after it finishes, pick it from the "
             "list or enter its number or log link and press Enter or ✓.\n\n"
             "Expand Players to see states and revealed roles. Filter by nicknames or aliases separated by commas. "
             "On Twilight Alley you can show lives, including zero while a player awaits jail. "
@@ -115,13 +116,14 @@ HELP_CONTENT = {
             "Выберите партию из списка "
             "или введите её номер и нажмите Enter или ✓. Выбранная партия остаётся открытой после завершения. "
             "Чтобы возобновить автоподбор, откройте режим заново.\n\n"
-            "Ноль полужирным курсивом означает, что игрок ждёт посадки. # означает посадку, 🕒 — тайм-аут, ⚰ — смерть. "
+            "Ноль полужирным курсивом означает, что игрок ждёт посадки. # означает посадку, 🕒 — тайм-аут, 🪦 — смерть. "
             "Роль видна, если она раскрыта в логе. Нажмите на игрока, чтобы поставить или снять личную метку; "
             "она появится и в живом логе этой партии."
         ),
         "livelog": (
             "В «Живом логе» видны публичные реплики, события партии и состав игроков. Автовыбор открывает "
-            "самую свежую текущую партию. Чтобы партия осталась открытой после завершения, выберите её "
+            "каждую вашу новую партию. Если вы играете в нескольких партиях одновременно, откроется та, "
+            "которая началась последней. Чтобы партия осталась открытой после завершения, выберите её "
             "из списка или введите номер либо ссылку на лог и нажмите Enter или ✓.\n\n"
             "Раскройте «Игроки», чтобы увидеть статусы и раскрытые роли. В фильтр можно вписать несколько "
             "ников или псевдонимов через запятую. В партиях Сумеречного переулка можно вывести дневные "
