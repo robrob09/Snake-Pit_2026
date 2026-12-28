@@ -4,7 +4,7 @@ import re
 from PyQt5.QtCore import QEasingCurve, QParallelAnimationGroup, QPropertyAnimation, QSize, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QFont, QIcon, QKeySequence, QPainter, QPen, QPixmap, QTextBlockFormat, QTextCharFormat, QTextOption
 from PyQt5.QtWidgets import (
-    QActionGroup, QCheckBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QLineEdit, QMenu, QScrollArea, QShortcut,
+    QActionGroup, QCheckBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QMenu, QScrollArea, QShortcut,
     QSizePolicy, QSplitter, QSplitterHandle, QTextEdit, QToolButton, QVBoxLayout, QWidget,
 )
 
@@ -620,7 +620,17 @@ class LiveLogPage(QWidget):
         self.roster_toggle.setChecked(True)
         self.roster_toggle.toggled.connect(self._expand_roster)
         self.roster_toggle.clicked.connect(self._mark_roster_touched)
-        panel.addWidget(self.roster_toggle, alignment=Qt.AlignLeft)
+        header = QHBoxLayout()
+        header.setSpacing(6)
+        header.addWidget(self.roster_toggle)
+        self.show_lives = QCheckBox()
+        self.show_freeze = QCheckBox()
+        for control in (self.show_lives, self.show_freeze):
+            control.setChecked(True)
+            control.toggled.connect(self._render_players)
+            header.addWidget(control)
+        header.addStretch()
+        panel.addLayout(header)
         self.roster_body = QWidget()
         self.roster_body.setObjectName("liveRosterBody")
         self.roster_body.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
@@ -629,24 +639,6 @@ class LiveLogPage(QWidget):
         body.setSizeConstraint(QLayout.SetNoConstraint)
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(4)
-        self.filter = QLineEdit()
-        self.filter.setClearButtonEnabled(True)
-        self.filter.textChanged.connect(self._filter_players)
-        body.addWidget(self.filter)
-        self.filter_notice = MessageLabel(self.language)
-        self.filter_notice.setObjectName("liveRosterNote")
-        self.filter_notice.hide()
-        body.addWidget(self.filter_notice)
-        options = QHBoxLayout()
-        options.setSpacing(8)
-        self.show_lives = QCheckBox()
-        self.show_freeze = QCheckBox()
-        for control in (self.show_lives, self.show_freeze):
-            control.setChecked(True)
-            control.toggled.connect(self._render_players)
-            options.addWidget(control)
-        options.addStretch()
-        body.addLayout(options)
         self.players_widget = _PlayerGrid()
         body.addWidget(self.players_widget)
         self.roster_notice = MessageLabel(self.language)
@@ -677,6 +669,8 @@ class LiveLogPage(QWidget):
 
     def _expand_roster(self, expanded):
         self.roster_toggle.setArrowType(Qt.DownArrow if expanded else Qt.RightArrow)
+        self.show_lives.setVisible(expanded and self.show_lives.property("available") is True)
+        self.show_freeze.setVisible(expanded and self.show_freeze.property("available") is True)
         if not expanded and hasattr(self, "splitter"):
             self._roster_size = self.splitter.sizes()[0]
         self.roster_scroll.setVisible(expanded)
@@ -730,8 +724,6 @@ class LiveLogPage(QWidget):
         self.feed_title.setText(tr("Log messages"))
         self.transcript.setAccessibleName(tr("Log messages"))
         self.players_widget.setAccessibleName(tr("Players"))
-        self.filter.setPlaceholderText(tr("Nicknames or aliases, separated by commas"))
-        self.filter.setAccessibleName(tr("Filter players by name or alias"))
         self.show_lives.setText(tr("Lives"))
         self.show_freeze.setText(tr("Show freeze"))
         self.retry.setText(tr("Retry"))
@@ -766,8 +758,9 @@ class LiveLogPage(QWidget):
         self.roster.setVisible(bool(players))
         self.roster_toggle.setText(self.language.text("Players ({count})", count=len(players)))
         twilight = bool(log and log.street_code == TWILIGHT)
-        self.show_lives.setVisible(twilight)
-        self.show_freeze.setVisible(bool(log and log.show_freeze_option))
+        for control, available in ((self.show_lives, twilight), (self.show_freeze, bool(log and log.show_freeze_option))):
+            control.setProperty("available", available)
+            control.setVisible(available and self.roster_toggle.isChecked())
         previously_departed = [card for card in self.players_widget.cards if card.property("departed")]
         if reset_order or tuple(self._player_rows) != tuple(player.name for player in players):
             self.players_widget.set_cards([])
@@ -795,18 +788,12 @@ class LiveLogPage(QWidget):
         departed = [card for card in previously_departed if card.property("departed")]
         departed.extend(card for card in cards if card.property("departed") and card not in previously_departed)
         self.players_widget.cards = active + departed
-        self._filter_players(previous_positions=previous_positions)
+        self._refresh_roster(previous_positions=previous_positions)
 
-    def _filter_players(self, *, previous_positions=None):
-        terms = [clean(part).casefold() for part in re.split("[,;]+", self.filter.text()) if clean(part)]
-        found = False
-        for name, label in self._player_rows.items():
-            visible = not terms or any(term in clean(name).casefold() for term in terms)
-            label.setVisible(visible)
-            found = found or visible
+    def _refresh_roster(self, *, previous_positions=None):
+        for label in self._player_rows.values():
+            label.show()
         self.players_widget.reflow(previous_positions)
-        self.filter_notice.set_message("No matching players.")
-        self.filter_notice.setVisible(bool(self._player_rows and not found))
         show_warning = bool(self._view.log and self._view.log.unmatched_damage and self.show_lives.isChecked())
         self.roster_notice.set_message("Some hits in the log could not be matched to the roster.")
         self.roster_notice.setVisible(show_warning)
@@ -847,7 +834,6 @@ class LiveLogPage(QWidget):
         changed_party = previous.game_id != view.game_id
         self._view = view
         if changed_party:
-            self.filter.clear()
             self.page_scroll.verticalScrollBar().setValue(0)
             self.transcript.set_messages(())
         self.party_controls.present(view.parties, self._manual_id)

@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:snakepit:semantic-event:0.1",
+  "title": "SnakePit atomic semantic event (pilot draft)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "game_id", "event_id", "family", "kind", "speech_act", "status", "speaker", "recipient", "subject", "target", "claim_source", "role", "result", "polarity", "evidence_indices", "first_recognizable_idx", "emitted_at_idx", "cutoff_idx", "mode", "level", "confidence", "related_claim_ids", "group_id", "rule_version", "rule_id", "rationale", "unknown_reason"],
+  "properties": {
+    "schema_version": {"const": "0.1"},
+    "game_id": {"type": "integer", "minimum": 1},
+    "event_id": {"type": "string", "minLength": 1},
+    "family": {"enum": ["role", "check", "freeze", "healing", "whisper", "action", "pchi_signal", "other"]},
+    "kind": {"enum": ["claim", "report", "denial", "dispute", "retraction", "clarification", "history", "no_check", "freeze_ended", "no_heal", "protection_request", "transition_whisper", "observed_move", "important_move", "finish_off", "decisive_move", "ordinary_move", "possible_rule_inconsistency", "not_assessable", "non_event", "ambiguous"]},
+    "speech_act": {"enum": ["assertion", "report", "question", "request", "plan", "opinion", "joke", "quote", "denial", "retraction", "system", "inference", "other", "unknown"]},
+    "status": {"enum": ["observed", "claimed", "inferred", "unknown"]},
+    "speaker": {"$ref": "#/$defs/participant"},
+    "recipient": {"$ref": "#/$defs/participant"},
+    "subject": {"$ref": "#/$defs/participant"},
+    "target": {"$ref": "#/$defs/participant"},
+    "claim_source": {"$ref": "#/$defs/participant"},
+    "role": {"type": ["string", "null"]},
+    "result": {"type": ["string", "null"], "description": "Claimed result or observed action; never inferred from final roster."},
+    "polarity": {"enum": ["positive", "negative", "uncertain", "not_applicable"]},
+    "evidence_indices": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/index"}},
+    "first_recognizable_idx": {"$ref": "#/$defs/index"},
+    "emitted_at_idx": {"$ref": "#/$defs/index"},
+    "cutoff_idx": {"$ref": "#/$defs/index"},
+    "deadline_idx": {"type": ["integer", "null"], "minimum": 0, "description": "Gold/evaluation metadata only, not a feature."},
+    "mode": {"enum": ["causal", "retrospective"]},
+    "level": {"enum": ["high", "review", "context", "none"]},
+    "confidence": {"type": ["number", "null"], "minimum": 0, "maximum": 1, "description": "Calibrated probability only when empirically supported; otherwise null."},
+    "related_claim_ids": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+    "group_id": {"type": ["string", "null"]},
+    "rule_version": {"type": ["string", "null"]},
+    "rule_id": {"type": ["string", "null"]},
+    "rationale": {"type": "string", "minLength": 1},
+    "unknown_reason": {"type": ["string", "null"]}
+  },
+  "$defs": {
+    "index": {"type": "integer", "minimum": 0},
+    "participant": {"oneOf": [{"type": "null"}, {"type": "object", "additionalProperties": false, "required": ["id", "alias", "candidates"], "properties": {"id": {"type": ["string", "null"]}, "alias": {"type": ["string", "null"]}, "candidates": {"type": "array", "uniqueItems": true, "items": {"type": "string", "minLength": 1}}}}]}
+  },
+  "allOf": [
+    {"if": {"properties": {"family": {"const": "pchi_signal"}}}, "then": {"properties": {"level": {"enum": ["review", "context", "none"]}}, "description": "No categorical automated PCHI warning in the pilot."}},
+    {"if": {"properties": {"status": {"const": "unknown"}}}, "then": {"properties": {"unknown_reason": {"type": "string", "minLength": 1}, "level": {"enum": ["review", "context", "none"]}}}},
+    {"if": {"properties": {"status": {"const": "inferred"}}}, "then": {"properties": {"rule_version": {"type": "string", "minLength": 1}, "rule_id": {"type": "string", "minLength": 1}}}}
+  ],
+  "$comment": "E010 must additionally enforce evidence_indices <= cutoff_idx, first_recognizable_idx <= emitted_at_idx <= cutoff_idx, actual public row existence, roster membership at cutoff, actor and relation linkage, rule compatibility, and mode separation; JSON Schema alone cannot prove these cross-field or semantic facts."
+}

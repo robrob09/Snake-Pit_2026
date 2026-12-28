@@ -303,7 +303,7 @@ def _fetch(db, downloader, pool, args):
     saved = {date.fromisoformat(day) for (day,) in db.execute("SELECT day FROM days WHERE status='saved'")}
     days = [args.last - timedelta(days=i) for i in range((args.last - args.first).days + 1)]
     failures = 0
-    for count, (day, games, error) in enumerate(downloader.batch(pool, (d for d in days if d not in saved or d == current_date()), lambda day: read_day(downloader, day)), 1):
+    for count, (day, games, error) in enumerate(downloader.batch(pool, (d for d in days if args.refresh_index or d not in saved or d == current_date()), lambda day: read_day(downloader, day)), 1):
         register_day(db, day, games, error)
         failures = failures + 1 if error else 0
         if failures >= 24:
@@ -347,6 +347,7 @@ def main():
     fetch_args.add_argument("--rate", type=float, default=2.0)
     fetch_args.add_argument("--limit", type=int)
     fetch_args.add_argument("--discover", action="store_true")
+    fetch_args.add_argument("--refresh-index", action="store_true", help="re-read all daily indexes in the selected date range")
     stage = fetch_args.add_mutually_exclusive_group()
     stage.add_argument("--seeds-only", action="store_true")
     stage.add_argument("--index-only", action="store_true")

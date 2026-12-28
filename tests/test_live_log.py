@@ -355,7 +355,7 @@ class LiveLogUiTests(unittest.TestCase):
         self.assertEqual(emphasized(document.lastBlock().previous()), ["Даша", "Лера", "−7"])
         self.assertEqual(emphasized(document.lastBlock()), ["Даша", "Лера", "Иван"])
 
-    def test_roster_filter_display_options_and_status_changes_do_not_touch_feed(self):
+    def test_roster_display_options_and_status_changes_do_not_touch_feed(self):
         names = ("Лёд", "Тихий Лис", *PLAYERS[2:])
         rows = (hit("Лёд", 20, actor="Тихий Лис"), "00:21 [Тихий Лис] Всем привет")
         self.show(game(*rows, players=names))
@@ -363,11 +363,10 @@ class LiveLogUiTests(unittest.TestCase):
         player = self.page._player_rows["Лёд"]
         self.assertIn("♥ 0", player.meta_label.full_text)
         self.assertIn("Ожидает посадки", player.meta_label.full_text)
-        self.page.filter.setText("  ЛЁД  ; тихий    ЛИ,лёд")
-        self.assertEqual([name for name, row in self.page._player_rows.items() if row.isVisible()], list(names[:2]))
-        self.page.filter.setText("Другой игрок")
-        self.assertTrue(self.page.filter_notice.isVisible())
-        self.page.filter.clear()
+        self.assertFalse(hasattr(self.page, "filter"))
+        self.assertTrue(all(row.isVisible() for row in self.page._player_rows.values()))
+        self.assertTrue(self.page.show_lives.isVisible())
+        self.assertEqual(self.page.show_freeze.isVisible(), bool(self.page._view.log.show_freeze_option))
         self.page.show_lives.setChecked(False)
         self.assertNotIn("♥", player.meta_label.full_text)
         self.page.show_lives.setChecked(True)
@@ -377,13 +376,13 @@ class LiveLogUiTests(unittest.TestCase):
         self.assertIn("Врач", player.extra_label.full_text)
         self.assertNotIn("♥", player.meta_label.full_text)
         self.page.roster_toggle.click()
-        self.assertFalse(self.page.filter.isVisible())
+        self.assertFalse(self.page.show_lives.isVisible())
+        self.assertFalse(self.page.show_freeze.isVisible())
         self.assertTrue(self.page.transcript.isVisible())
         self.page.roster_toggle.click()
-        self.assertTrue(self.page.filter.isVisible())
-        self.page.filter.setText("Лёд")
+        self.assertTrue(self.page.show_lives.isVisible())
+        self.assertEqual(self.page.show_freeze.isVisible(), bool(self.page._view.log.show_freeze_option))
         self.show(game(game_id="102", street="Улица Ожидания"))
-        self.assertEqual(self.page.filter.text(), "")
         self.assertFalse(self.page.show_lives.isVisible())
         self.assertNotIn("Всем привет", self.page.transcript.toPlainText())
 
@@ -555,9 +554,7 @@ class LiveLogUiTests(unittest.TestCase):
         self.page.present(replace(view, log=updated))
         self.app.processEvents()
         self.assertEqual(grid._movement.state(), QAbstractAnimation.Stopped)
-        self.page.filter.setText(original.players[2].name)
-        self.assertEqual(grid.grid.count(), 1)
-        self.page.filter.clear()
+        self.assertEqual(grid.grid.count(), len(cards))
         self.assertEqual(grid.cards, [*cards[3:], *cards[:3]])
 
     def test_only_live_log_uses_player_marks(self):
@@ -701,7 +698,7 @@ class LiveLogUiTests(unittest.TestCase):
             self.assertEqual(window.calc_page.party_id, "101")
             window.live_log_action.trigger()
             self.assertEqual(window.live_log_page.party_id, "")
-            self.assertEqual(window.live_log_page.filter.text(), "")
+            self.assertFalse(hasattr(window.live_log_page, "filter"))
             window.live_log_page.party_selected.emit("101")
             worker._poll(3)
             window.find_freeze_action.trigger()
