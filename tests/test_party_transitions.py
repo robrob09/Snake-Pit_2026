@@ -148,7 +148,7 @@ class ArchivedTransitionTests(unittest.TestCase):
         self.poll(a.game_id, 2, self.prefix(a, 6))
         self.assertEqual(picker.currentText(), pinned_turn)
         self.assertEqual(page.turn_notice.text(), "Current turn: 6")
-        self.window.finish_off_action.trigger()
+        self.window.fast_vote_action.trigger()
         self.window.find_freeze_action.trigger()
         self.assertTrue(page.auto_advance.isChecked())
         self.assertEqual(picker.currentText(), "Turn 6")
@@ -159,7 +159,7 @@ class ArchivedTransitionTests(unittest.TestCase):
         self.poll(b.game_id, 3)
         self.assertTrue(picker.popup_open)
         self.assertEqual(page.party_id, a.game_id)
-        self.window.finish_off_action.trigger()
+        self.window.fast_vote_action.trigger()
         self.window.find_freeze_action.trigger()
         self.assertFalse(picker.popup_open)
         self.assertEqual(page.boss_status.text(), "Waiting for game log")
@@ -173,7 +173,7 @@ class ArchivedTransitionTests(unittest.TestCase):
 
         self.poll(active.game_id, 5, active)
         self.assertEqual(page.party_id, b.game_id)
-        self.window.finish_off_action.trigger()
+        self.window.fast_vote_action.trigger()
         self.window.find_freeze_action.trigger()
         self.poll("", 6)
         self.assertEqual((page.party_id, picker.currentText()), (active.game_id, "Turn 3"))
@@ -383,8 +383,8 @@ class ArchivedTransitionTests(unittest.TestCase):
 
     def test_finish_off_drops_previous_day_and_target_when_party_changes(self):
         a, b = self.archive(4449136), self.archive(4698887)
-        self.window.finish_off_action.trigger()
-        page = self.window.finish_off_page
+        self.window.fast_vote_action.trigger()
+        page = self.window.session_page
         preview = self.prefix(a, 2)
         opening = next(phase for phase in reversed(preview.phases) if phase.name == "day" and phase.turn == 2)
         before = replace(preview, events=preview.events[:opening.open_index], phases=preview.phases[:-1])
@@ -402,14 +402,14 @@ class ArchivedTransitionTests(unittest.TestCase):
         self.poll(a.game_id, 0.3, preview, can_vote=True, options=[{"name": preview.players[0], "value": "1"}])
         self.assertTrue(page.phase_label.text().startswith("Day 2"))
         page.targets_combo.setCurrentIndex(0)
-        self.assertTrue(page.start_button.isEnabled())
+        self.assertTrue(page.finish_button.isEnabled())
         page.targets_combo.showPopup()
 
         self.poll(b.game_id, 1)
         self.assertIsNone(page.turn_timing)
         self.assertEqual(page.targets_combo.currentIndex(), -1)
         self.assertFalse(page.targets_combo.view().isVisible())
-        self.assertFalse(page.start_button.isEnabled())
+        self.assertFalse(page.finish_button.isEnabled())
         self.poll(b.game_id, 2, self.prefix(b, 4))
         self.assertEqual(page.turn_timing.party_id, b.game_id)
         self.assertTrue(page.phase_label.text().startswith("Day 4"))
@@ -428,7 +428,7 @@ class ArchivedTransitionTests(unittest.TestCase):
         timer.timeout.connect(lambda: ticks.append(timer.isActive()))
         timer.start()
         for _ in range(4):
-            for mode in ("finishoff", "findfreeze", "calc"):
+            for mode in ("prefire", "findfreeze", "calc"):
                 window._switch_app_mode(mode)
                 self.assertIs(window.stack.currentWidget(), window._page_for_app_mode(mode))
                 self.assertTrue(fade.isVisible())

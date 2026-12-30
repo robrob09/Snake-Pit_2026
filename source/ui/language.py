@@ -7,10 +7,9 @@ from .russian import RUSSIAN
 
 LANGUAGES = {"ru": "Russian", "en": "English (US)"}
 MODE_NAMES = {
-    "prefire": "Prefire",
-    "finishoff": "FinishOff",
+    "prefire": "Vote Assist",
+    "antifreeze": "Chat Assist",
     "antiafk": "AntiAFK",
-    "antifreeze": "AntiFreeze",
     "findfreeze": "FindFreeze",
     "calc": "Calc",
     "livelog": "Live log",

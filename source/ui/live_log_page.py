@@ -144,7 +144,8 @@ class _Transcript(QTextEdit):
             self.jump_to_end()
         else:
             bar.setValue(previous_position)
-            unread = self._unread + max(0, len(messages) - previous_count) if previous_count else 0
+            # A correction can remove a previously highlighted unread row.
+            unread = max(0, self._unread + len(messages) - previous_count)
             self._set_unread(0 if self._near_end() else unread)
         self._updating = False
 
@@ -161,6 +162,8 @@ class _Transcript(QTextEdit):
             block.setTextIndent(-gutter)
         if message.kind == "turn":
             block.setBackground(QColor("#eef3f9"))
+        if message.important:
+            block.setBackground(QColor("#fff0ed"))
         if new_block:
             cursor.insertBlock(block)
         else:
@@ -170,7 +173,7 @@ class _Transcript(QTextEdit):
             clock.setForeground(QColor("#526882"))
             cursor.insertText(message.clock + "\t", clock)
         body = QTextCharFormat()
-        body.setForeground(QColor("#243447"))
+        body.setForeground(QColor("#a32428" if message.important else "#243447"))
         bold = QTextCharFormat(body)
         bold.setFontWeight(QFont.DemiBold)
         if message.kind == "turn":
@@ -216,12 +219,12 @@ class _PlayerCard(QFrame):
         self.setObjectName("livePlayer")
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(1, 1, 7, 1)
-        layout.setSpacing(6)
+        layout.setContentsMargins(1, 1, 4, 1)
+        layout.setSpacing(4)
         self.role_button = QToolButton()
         self.role_button.setObjectName("livePlayerRole")
-        self.role_button.setFixedWidth(56)
-        self.role_button.setMinimumHeight(36)
+        self.role_button.setFixedWidth(47)
+        self.role_button.setMinimumHeight(30)
         self.role_button.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
         self.role_button.setIcon(QIcon(str(get_resource_path("resources/icons/down.svg"))))
         self.role_button.setIconSize(QSize(8, 8))
@@ -286,8 +289,8 @@ class _PlayerCard(QFrame):
         self.freeze_label.setTextFormat(Qt.PlainText)
         badge_layout.addWidget(self.freeze_label)
         details = QVBoxLayout()
-        details.setContentsMargins(0, 4, 0, 4)
-        details.setSpacing(2)
+        details.setContentsMargins(0, 2, 0, 2)
+        details.setSpacing(1)
         details.addWidget(self.name_label)
         details.addWidget(self.meta_label)
         details.addWidget(self.extra_label)
@@ -365,7 +368,7 @@ class _PlayerGrid(QWidget):
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self.grid = QGridLayout(self)
         self.grid.setContentsMargins(0, 0, 0, 0)
-        self.grid.setSpacing(5)
+        self.grid.setSpacing(3)
         self.cards = []
         self.columns = 0
         self._visible_cards = ()
@@ -497,8 +500,8 @@ class LiveLogPage(QWidget):
         self.page_scroll.setObjectName("livePageScroll")
         self.page_scroll.viewport().setObjectName("livePageViewport")
         self.page_scroll.widget().setObjectName("livePageBody")
-        root.setContentsMargins(16, 10, 16, 12)
-        root.setSpacing(6)
+        root.setContentsMargins(12, 7, 12, 9)
+        root.setSpacing(4)
         self.party_controls = PartySelector(
             self.language, "Current parties", auto_choice=True, paste_link=True, party_label=self._party_label,
         )
@@ -554,12 +557,15 @@ class LiveLogPage(QWidget):
         feed = QFrame()
         feed.setObjectName("livePanel")
         layout = QVBoxLayout(feed)
-        layout.setContentsMargins(9, 6, 9, 8)
+        layout.setContentsMargins(6, 3, 6, 5)
         layout.setSpacing(2)
         header = QHBoxLayout()
         self.feed_title = QLabel()
         self.feed_title.setObjectName("liveHeading")
         header.addWidget(self.feed_title, 1)
+        self.important_only = QCheckBox()
+        self.important_only.toggled.connect(self._filter_changed)
+        header.addWidget(self.important_only)
         self.jump = QToolButton()
         self.jump.setObjectName("liveTextButton")
         self.jump.clicked.connect(self._jump_to_end)
@@ -611,7 +617,7 @@ class LiveLogPage(QWidget):
         self.roster = QFrame()
         self.roster.setObjectName("livePanel")
         panel = QVBoxLayout(self.roster)
-        panel.setContentsMargins(9, 6, 9, 8)
+        panel.setContentsMargins(6, 3, 6, 5)
         panel.setSpacing(4)
         self.roster_toggle = QToolButton()
         self.roster_toggle.setObjectName("liveRosterToggle")
@@ -722,10 +728,13 @@ class LiveLogPage(QWidget):
     def _retranslate(self):
         tr = self.language.text
         self.feed_title.setText(tr("Log messages"))
+        self.important_only.setText(tr("Only important"))
+        self.transcript.setPlaceholderText(tr("No important messages yet.") if self.important_only.isChecked() else "")
         self.transcript.setAccessibleName(tr("Log messages"))
         self.players_widget.setAccessibleName(tr("Players"))
         self.show_lives.setText(tr("Lives"))
-        self.show_freeze.setText(tr("Show freeze"))
+        self.show_freeze.setText(tr("Freeze"))
+        self.show_freeze.setToolTip(tr("Show freeze"))
         self.retry.setText(tr("Retry"))
         self._render_context()
         self._render_players()
@@ -829,6 +838,17 @@ class LiveLogPage(QWidget):
         else:
             self.party_controls.present(self._view.parties, game_id)
 
+    def _filter_changed(self):
+        self.transcript.setPlaceholderText(self.language.text("No important messages yet.") if self.important_only.isChecked() else "")
+        self.transcript.set_messages(())
+        self._show_messages()
+
+    def _show_messages(self):
+        messages = self._view.log.messages if self._view.log else ()
+        if self.important_only.isChecked():
+            messages = tuple(message for message in messages if message.important)
+        self.transcript.set_messages(messages)
+
     def present(self, view):
         previous = self._view
         changed_party = previous.game_id != view.game_id
@@ -847,7 +867,7 @@ class LiveLogPage(QWidget):
         self.feed.setVisible(bool(messages))
         if view.log and view.log.players and messages:
             QTimer.singleShot(0, self._initialize_split)
-        self.transcript.set_messages(messages)
+        self._show_messages()
         status = _MESSAGES.get(view.status, "")
         if view.catalogue_stale and (not status or view.status == "empty"):
             status = "The party list is out of date."
@@ -866,4 +886,5 @@ class LiveLogPage(QWidget):
         self.roster_toggle.setChecked(True)
         self.show_lives.setChecked(True)
         self.show_freeze.setChecked(True)
+        self.important_only.setChecked(False)
         self.present(LiveLogView(()))

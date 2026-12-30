@@ -3,16 +3,24 @@ DEFAULT_HELP_MODE_KEY = "prefire"
 HELP_CONTENT = {
     "en": {
         "prefire": (
-            "Join a party, choose a voting mode and a target, then press Start. "
+            "Join a party, choose a voting mode and a target, then press Auto vote. "
             "The app waits until it can vote for that player.\n\n"
             "• Single once (A) sends one vote and stops.\n"
             "• Single loop (B) votes for the same player each time voting opens.\n"
-            "• Multiple targets (C) votes in order. Use Add to build the queue. "
-            "The app stops after the last target.\n\n"
-            "To change targets, stop voting with Stop or the emergency key."
-        ),
-        "finishoff": (
-            "When you can act, choose a target and press Start. The app schedules one action "
+            "• Multiple targets (C) assigns each row to a turn. In each phase the first matching row plays. "
+            "Other rows stay in the queue. The list of night actions follows your role.\n\n"
+            "The stop list covers all modes. Click a name to remove it. × clears the list and ↶ undoes the clear. "
+            "Expand the list to control teammates and public checks. Claims may be false. "
+            "Manual edits take priority for this game, even after toggling detection.\n\n"
+            "Day reactions watch new votes only. They stop after one send or at day end.\n"
+            "• Anti-finish protects the selected player in the last six seconds by default. "
+            "It only sends a vote that ties the score, preferring your mafia marks in Live log.\n"
+            "• Auto reply votes for the first eligible player who votes against you. As a citizen, if a player marked "
+            "mafia is available, you only reply to a marked player.\n"
+            "• Follow a player copies that player's next vote. The stop list still applies to the target.\n"
+            "• Jail together reacts to the vote that clinches the selected target. The server may close the form first.\n\n"
+            "To change targets, stop voting with Stop or the emergency key.\n\n"
+            "For a single target, press Finish off. The app schedules one action "
             "near the end of the current turn and shows the time on your computer’s clock. The boss turn lasts one minute. "
             "Other night turns last two minutes. If the tracker missed the opening, "
             "it estimates the start from the log and marks the send time as approximate.\n\n"
@@ -32,7 +40,12 @@ HELP_CONTENT = {
             "Type a chat message of up to 255 characters, set the send interval and press Start. "
             "The app repeats that message during play, pauses on the square and resumes in your next party.\n\n"
             "Stop and the emergency key keep the draft so you can start again. "
-            "Reset clears the message."
+            "Reset clears the message.\n\n"
+            "AntiCheck addresses the speaker of a new result within 6 seconds of a system transition. "
+            "Enter only your reply. The 3 s option also includes lines just before the announcement. "
+            "Include whispers counts public whisper notices as possible checks. A visible result following "
+            "a nickname always counts. Exclude authors by name. Both tools have separate Start and Stop buttons. "
+            "The emergency key stops actions in all windows."
         ),
         "findfreeze": (
             "Auto-follow opens your current party first. Outside a party, it looks for your displayed nickname in the latest "
@@ -41,7 +54,7 @@ HELP_CONTENT = {
             "Manually choosing a party or turn pauses Auto-follow. Check Auto-follow to resume it.\n\n"
             "The candidate list updates through the commissioner turn. A player who may have died while frozen is marked in the summary. "
             "The turn in which the boss is jailed preserves its last candidates. Green marks a single confirmed active freeze. "
-            "Hover over the summary to scroll through long text. The copy button copies the full summary."
+            "Hover over the summary to scroll through long text. Copy the full summary or just the to[nickname] addresses in the second row."
         ),
         "calc": (
             "The table shows daytime lives in Twilight Alley. Calc follows your party first. "
@@ -61,24 +74,33 @@ HELP_CONTENT = {
             "On Twilight Alley you can show lives, including zero while a player awaits jail. "
             "Use the freeze option to see confirmed and possible freezes. Select the role button on a player "
             "card to add or remove a personal citizen, mafia, maniac or yakuza mark. Known roles color the entire card, "
-            "departed players are shaded, and snowflakes indicate freeze evidence. Marks are saved on this device "
+            "departed players have a separate background, and snowflakes indicate freeze evidence. Marks are saved on this device "
             "for each party and are separate from roles revealed by the log.\n\n"
+            "Important statements are highlighted in red. Only important filters the transcript. "
             "The live feed follows new messages at the bottom. Scroll up to read older messages, then "
             "use New messages to return to the bottom. Archived logs open at the beginning."
         ),
     },
     "ru": {
         "prefire": (
-            "Войдите в партию, выберите режим голосования и цель, затем нажмите «Старт». "
+            "Войдите в партию, выберите режим и цель, затем нажмите «Автоголос». "
             "Приложение дождётся, когда можно будет проголосовать за выбранного игрока.\n\n"
             "• «Один раз» — один голос, затем остановка.\n"
             "• «Повторять» — голос за того же игрока при каждом новом голосовании.\n"
-            "• «Очередь целей» — голоса по порядку. Нажимайте «Добавить», чтобы собрать очередь. "
-            "После последней цели голосование остановится.\n\n"
-            "Чтобы сменить цели, нажмите «Стоп» или клавишу остановки."
-        ),
-        "finishoff": (
-            "Когда ход доступен, выберите цель и нажмите «Старт». Приложение запланирует одно действие ближе к концу "
+            "• «Очередь целей» — перед добавлением выберите ход. Сработает первая подходящая строка, "
+            "остальные дождутся своего хода. Ночные действия зависят от вашей роли.\n\n"
+            "Стоп-лист действует на все ходы. Нажмите ник, чтобы убрать игрока. Кнопка × очищает список, "
+            "↶ возвращает имена после очистки. Нажмите «Стоп-лист», чтобы настроить автопополнение. "
+            "Вскрытия могут быть ложными. Ручные правки действуют всю партию, даже после переключения галочек.\n\n"
+            "Дневные режимы реагируют на новые голоса. Остановка после одного хода или в конце дня.\n"
+            "• «Антидобив» защищает выбранного игрока. По умолчанию учитывает последние шесть секунд. "
+            "Сравняет только при угрозе посадки. Приоритет у отметки «Мафия» в живом логе.\n"
+            "• «Автоответ» голосует в первого доступного игрока, который пошёл в вас. Если вы за честных "
+            "и доступна отмеченная мафия, ответ возможен только в отмеченного мафиози.\n"
+            "• «Ход за игроком» повторяет его следующий голос с проверкой цели по стоп-листу.\n"
+            "• «Досадить вместе» реагирует на закрывающий голос в выбранного игрока. Сервер может успеть закрыть форму.\n\n"
+            "Чтобы сменить цели, нажмите «Стоп» или клавишу остановки.\n\n"
+            "Для одной цели нажмите «Добив». Приложение запланирует одно действие ближе к концу "
             "текущего хода и покажет время по часам компьютера. Ход босса длится минуту, остальные ночные ходы — две минуты. "
             "Если трекер пропустил начало хода, он оценит его по логу "
             "и пометит время отправки как приблизительное.\n\n"
@@ -98,7 +120,12 @@ HELP_CONTENT = {
         "antifreeze": (
             "Введите сообщение длиной до 255 символов, задайте интервал и нажмите «Старт». "
             "Приложение повторяет сообщение во время партии. На площади отправка приостанавливается и возобновляется в вашей следующей партии.\n\n"
-            "Кнопка «Стоп» и клавиша остановки сохраняют введённый текст. «Сбросить» очищает поле."
+            "Кнопка «Стоп» и клавиша остановки сохраняют введённый текст. «Сбросить» очищает поле.\n\n"
+            "Антиком адресует ответ автору новой проверки в течение 6 секунд после системного перехода. "
+            "Введите только текст ответа. Галочка «За 3 с до перехода» добавляет реплики перед переходом. "
+            "Ответ уйдёт, когда переход появится в логе. «Учитывать шёпот» включает обычные уведомления о шёпоте. "
+            "Если за ником виден результат, он учитывается всегда. Исключения по имени действуют для обоих вариантов. "
+            "У антимороза и антикома отдельные кнопки запуска и остановки. Экстренная клавиша останавливает все окна."
         ),
         "findfreeze": (
             "Автопереход в первую очередь открывает вашу текущую партию. Вне партии он выбирает самую свежую из идущих "
@@ -108,7 +135,7 @@ HELP_CONTENT = {
             "Ручной выбор партии или хода приостанавливает автопереход. Чтобы продолжить, включите его снова.\n\n"
             "Список кандидатов обновляется и на ходе комиссара. В сводке отмечаются игроки, которые могли погибнуть в морозе. "
             "В ходе, на котором посадили босса, остаётся его последний список кандидатов. Зелёным отмечается единственный подтверждённый действующий мороз. "
-            "Наведите курсор на сводку, чтобы прокрутить длинный текст. Кнопка копирования сохраняет всю строку."
+            "Наведите курсор на сводку, чтобы прокрутить длинный текст. Скопируйте сводку целиком или только адресатов to[ник] из второй строки."
         ),
         "calc": (
             "Таблица показывает дневные жизни игроков Сумеречного переулка. "
@@ -129,9 +156,10 @@ HELP_CONTENT = {
             "ников или псевдонимов через запятую. В партиях Сумеречного переулка можно вывести дневные "
             "жизни, включая ноль у игрока, который ждёт посадки. Отметка мороза показывает подтверждённый или возможный мороз. "
             "Нажмите кнопку роли на карточке, чтобы поставить или снять метку мира, мафии, маньяка или якудзы. "
-            "Цвет всей карточки показывает известную роль или личную метку. Карточки выбывших темнее, "
+            "Цвет всей карточки показывает известную роль или личную метку. Карточки выбывших выделены фоном, "
             "а снежинки отмечают подтверждённый или возможный мороз. "
             "Метки сохраняются на этом устройстве отдельно для каждой партии и отличаются от роли, раскрытой в логе.\n\n"
+            "Важные реплики выделены красным. Галочка «Только важные» фильтрует сообщения. "
             "Во время партии лента следует за новыми сообщениями. Прокрутите её вверх, чтобы прочитать историю, "
             "а затем нажмите «К новым сообщениям», чтобы вернуться в конец. Архивный лог открывается с начала."
         ),

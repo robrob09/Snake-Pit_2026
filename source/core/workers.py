@@ -7,6 +7,8 @@ from math import isfinite
 
 from PyQt5.QtCore import QThread, pyqtSignal
 
+from .anti_check import CheckSession, addressed_message
+from .critical_phrases import name_key
 from .calc import CalcMonitor
 from .messages import Message, request_error
 from .finish_off import TurnTiming, TurnTracker, form_matches_turn, phase_duration, read_turn_phase, turn_actors
@@ -15,6 +17,8 @@ from .live_log import LiveLogMonitor, LiveLogRequest
 from .parties import CATALOGUE_INTERVAL
 from .refresh import DEFAULT_REFRESH_MS, REFRESH_STEP_MS
 from .turn_closures import TurnClosureLog
+from .vote_reactions import DayReaction, REACTIVE, day_form_ready, day_open
+from .vote_safety import key, matches_action
 
 
 def _report_chat_failure(result, generation, stop_sending, worker_error):
@@ -81,9 +85,14 @@ class FastVoteWorker(QThread):
     vote_done = pyqtSignal(object)
     queue_completed = pyqtSignal(object)
 
-    def __init__(self, client):
+    def __init__(self, client, safety=None):
         super().__init__()
         self.client = client
+        self.safety = safety
+        self._game = {}
+        self._reaction = None
+        self._actions = ()
+        self._completed = set()
         self._run_thread = True
         self._vote_active = False
         self._interval_ms = DEFAULT_REFRESH_MS
@@ -110,8 +119,40 @@ class FastVoteWorker(QThread):
             self._interval_ms = max(REFRESH_STEP_MS, value)
         self._wake_event.set()
 
-    def start_voting(self, mode, targets, party_id):
+    def update_game_state(self, state):
         with self._lock:
+            previous = self._game
+            self._game = state
+            wake = self._vote_active and (
+                (self._reaction is not None and (
+                    previous.get("log") is not state.get("log")
+                    or previous.get("nickname") != state.get("nickname")
+                    or day_form_ready(state) and not day_form_ready(previous)
+                ))
+                or previous.get("turn_timing") != state.get("turn_timing")
+                or previous.get("finish_off_acted") != state.get("finish_off_acted")
+                or previous.get("stale") != state.get("stale")
+                or previous.get("party_id") != state.get("party_id")
+            )
+        if wake:
+            self._wake_event.set()
+
+    def start_voting(self, mode, targets, party_id, *, actions=(), seconds=6):
+        with self._lock:
+            if mode in REACTIVE:
+                if not day_open(self._game) or self._game["party_id"] != party_id or not self.safety:
+                    return False
+                if self._game.get("finish_off_acted") or self.client.finish_off_turn == self._game["turn_timing"].key:
+                    return False
+                if (mode != "reply" and len(targets) != 1) or not self._game.get("nickname"):
+                    return False
+                self._reaction = DayReaction(self._game, mode, targets[0] if targets else "", seconds)
+            else:
+                self._reaction = None
+            if actions and (mode != "C" or len(actions) != len(targets)):
+                return False
+            self._actions = tuple(actions)
+            self._completed.clear()
             self._mode = mode
             self._party_id = party_id
             self._generation += 1
@@ -129,8 +170,9 @@ class FastVoteWorker(QThread):
 
         self._wake_event.set()
         self.active_changed.emit(True)
-        self._emit_status("Prefire started.")
+        self._emit_status("Watching for new votes." if mode in REACTIVE else "Prefire started.")
         self._emit_queue_state()
+        return True
 
     def stop_voting(self, status_text="Prefire stopped.", generation=None):
         with self._lock:
@@ -158,6 +200,10 @@ class FastVoteWorker(QThread):
                 "interval_ms": self._interval_ms,
                 "party_id": self._party_id,
                 "generation": self._generation,
+                "game": self._game,
+                "reaction": self._reaction,
+                "actions": self._actions,
+                "completed": frozenset(self._completed),
                 "mode": self._mode,
                 "queue": self._queue.copy(),
                 "position": self._position,
@@ -171,31 +217,33 @@ class FastVoteWorker(QThread):
             if self._generation == generation:
                 self._wait_vote_window_close = False
 
-    def _record_vote(self, generation):
+    def _record_vote(self, generation, index):
         with self._lock:
             if not self._run_thread or not self._vote_active or self._generation != generation:
                 return None
             self._wait_vote_window_close = True
             if self._mode == "C":
-                self._position += 1
+                self._completed.add(index)
+                self._position = next((i for i in range(len(self._queue)) if i not in self._completed), len(self._queue))
             has_more = self._mode == "B" or (self._mode == "C" and self._position < len(self._queue))
             self._success_count += 1
             return self._success_count, has_more
 
-    def _next_target(self, snapshot):
-        if snapshot["mode"] == "C":
-            if snapshot["position"] < len(snapshot["queue"]):
-                return snapshot["queue"][snapshot["position"]]
-            return ""
-        return snapshot["single_target"]
+    def _next_index(self, snapshot):
+        for i in range(len(snapshot["queue"])):
+            if i in snapshot["completed"]:
+                continue
+            if not snapshot["actions"] or matches_action(snapshot["game"], snapshot["actions"][i]):
+                return i
+        return -1
 
     def _build_queue_state(self, snapshot):
         mode = snapshot["mode"]
         queue = snapshot["queue"]
         if mode == "C":
-            completed_count = snapshot["position"]
-            current_index = snapshot["position"] if snapshot["vote_active"] and snapshot["position"] < len(queue) else -1
-            next_target = queue[snapshot["position"]] if snapshot["position"] < len(queue) else ""
+            completed_count = len(snapshot["completed"])
+            current_index = self._next_index(snapshot) if snapshot["vote_active"] else -1
+            next_target = queue[current_index] if current_index >= 0 else ""
         else:
             completed_count = 0
             current_index = 0 if snapshot["vote_active"] and queue else -1
@@ -204,6 +252,8 @@ class FastVoteWorker(QThread):
             "mode": mode,
             "queue": queue,
             "completed_count": completed_count,
+            "completed": snapshot["completed"],
+            "actions": snapshot["actions"],
             "current_index": current_index,
             "next_target": next_target,
             "success_count": snapshot["success_count"],
@@ -217,6 +267,7 @@ class FastVoteWorker(QThread):
             state["mode"],
             tuple(state["queue"]),
             state["completed_count"],
+            state["completed"],
             state["current_index"],
             state["next_target"],
             state["success_count"],
@@ -241,6 +292,93 @@ class FastVoteWorker(QThread):
         with self._lock:
             return self._run_thread and self._vote_active and self._generation == generation
 
+    def _vote_block(self, snapshot, target, form, index=None):
+        if not self.safety:
+            return ""
+        state = snapshot["game"]
+        if reason := self.safety.block_reason(state, target, form=form):
+            return reason
+        timing = state.get("turn_timing")
+        if not timing or not form_matches_turn(timing, form.get("vote_phase"), form.get("request_at")):
+            return "Waiting for vote window."
+        if snapshot["actions"]:
+            current = dict(state, role=form.get("role") or state.get("role"))
+            if index is None or index < 0 or not matches_action(current, snapshot["actions"][index]):
+                return "Waiting for the selected action."
+        if state.get("finish_off_acted") or self.client.finish_off_turn == timing.key:
+            return "You have already acted this turn."
+        if key(state.get("nickname")) in timing.actors:
+            return "You have already acted this turn."
+        if timing.phase.name == "day" and key(target) == key(state.get("nickname")):
+            return "The selected target is unavailable. Click was not performed."
+        return ""
+
+    def _still_valid(self, snapshot, target, form, index=None):
+        if not self._can_send(snapshot["generation"]):
+            return False
+        if not self.safety:
+            return True
+        with self._lock:
+            latest = self._game
+        if (latest.get("log") is not snapshot["game"].get("log")
+                or latest.get("turn_timing") != snapshot["game"].get("turn_timing")):
+            return False
+        if snapshot["reaction"] and (
+            not latest.get("can_vote") or latest.get("vote_revision") != form.get("vote_revision")
+            or latest.get("options") != form.get("options")
+        ):
+            return False
+        return not self._vote_block(dict(snapshot, game=latest), target, form, index)
+
+    def _react(self, snapshot):
+        game = snapshot["game"]
+        generation = snapshot["generation"]
+        decision = snapshot["reaction"].evaluate(game, self.safety.snapshot())
+        if decision.finished:
+            self.stop_voting(decision.reason, generation)
+            return
+        if not decision.target:
+            if decision.reason:
+                self._emit_status(decision.reason)
+            self._wake_event.wait()
+            return
+        # The monitor already has the authenticated form. Do not fetch a
+        # second page, poll again or round-trip through the GUI on a trigger.
+        form = dict(game, request_at=game.get("vote_request_at"))
+        timing = game["turn_timing"]
+        end = timing.started_at + timing.duration_seconds if timing.observed_live else None
+        reason = self._vote_block(snapshot, decision.target, form)
+        option = find_vote_option(form.get("options", ()), decision.target)
+        if reason or not option or not form.get("can_vote") or form.get("request_at") is None:
+            self._emit_status(reason or "Voting is unavailable. Click was not performed.")
+            return
+        result = self.client.send_vote(
+            snapshot["party_id"], option["value"],
+            lambda: self._still_valid(snapshot, decision.target, form), form_revision=game.get("vote_revision"),
+            finish_off_turn=snapshot["reaction"].turn, reuse_poll_connection=True, deadline=end,
+        )
+        if not self._can_send(generation):
+            return
+        if result["ok"]:
+            self._vote_succeeded(snapshot, option, 0)
+        elif result.get("uncertain"):
+            self.stop_voting("Vote outcome unknown. Verify it in the game before restarting.", generation)
+        else:
+            if self.stop_voting("", generation):
+                self.worker_error.emit(Message("Could not vote. {reason}", reason=request_error(result)))
+
+    def _vote_succeeded(self, snapshot, option, index):
+        generation = snapshot["generation"]
+        recorded = self._record_vote(generation, index)
+        if recorded is None:
+            return
+        count, has_more = recorded
+        payload = {"target": option["name"], "count": count, "mode": snapshot["mode"], "has_more": has_more}
+        self.vote_done.emit(payload)
+        self._emit_queue_state()
+        if not has_more and self.stop_voting("", generation):
+            self.queue_completed.emit(payload)
+
     def run(self):
         failures = 0
         while True:
@@ -254,6 +392,9 @@ class FastVoteWorker(QThread):
                 continue
 
             generation = snapshot["generation"]
+            if snapshot["reaction"]:
+                self._react(snapshot)
+                continue
             cycle_start = time.monotonic()
             state = self.client.fetch_vote_state(reader="prefire", party_id=snapshot["party_id"], max_age_ms=snapshot["interval_ms"])
             if not self._can_send(generation):
@@ -281,14 +422,16 @@ class FastVoteWorker(QThread):
                 self._sleep_cycle(cycle_start, snapshot["interval_ms"])
                 continue
 
-            next_target = self._next_target(snapshot)
+            index = self._next_index(snapshot)
+            next_target = snapshot["queue"][index] if index >= 0 else ""
             self._emit_queue_state()
             if not next_target:
-                self._emit_status("No target selected.")
+                self._emit_status("Waiting for the selected action." if snapshot["actions"] else "No target selected.")
                 self._sleep_cycle(cycle_start, snapshot["interval_ms"])
                 continue
 
-            if snapshot["wait_close"] and not state["can_vote"]:
+            if snapshot["wait_close"] and (not state["can_vote"] or self.safety and
+                    snapshot["game"].get("turn_timing") and self.client.finish_off_turn != snapshot["game"]["turn_timing"].key):
                 self._clear_wait_close(generation)
 
             if snapshot["wait_close"]:
@@ -302,13 +445,19 @@ class FastVoteWorker(QThread):
 
             option = find_vote_option(state["options"], next_target)
             if option is None:
-                self._emit_status(f"Waiting for target '{next_target}'.")
+                self._emit_status("Waiting for vote window.")
                 self._sleep_cycle(cycle_start, snapshot["interval_ms"])
                 continue
 
+            if reason := self._vote_block(snapshot, next_target, state, index):
+                self._emit_status(reason)
+                self._sleep_cycle(cycle_start, snapshot["interval_ms"])
+                continue
+            timing = snapshot["game"].get("turn_timing")
             result = self.client.send_vote(
-                state["game_id"], option["value"], lambda: self._can_send(generation), form_revision=state.get("revision"),
-                reuse_poll_connection=True,
+                state["game_id"], option["value"], lambda: self._still_valid(snapshot, next_target, state, index),
+                form_revision=state.get("revision"), reuse_poll_connection=True,
+                finish_off_turn=timing.key if timing else None,
             )
             if not self._can_send(generation):
                 continue
@@ -321,7 +470,7 @@ class FastVoteWorker(QThread):
                     self.stop_voting("Session expired. Prefire stopped.", generation)
                 elif result["error"] == "party changed before vote":
                     self.stop_voting("Party changed. Prefire stopped.", generation)
-                elif result["error"] == "vote form changed":
+                elif result["error"] in {"vote form changed", "vote cancelled", "finish-off turn already used"}:
                     self._sleep_cycle(cycle_start, snapshot["interval_ms"])
                 else:
                     if result.get("error_kind") != "backoff":
@@ -329,29 +478,7 @@ class FastVoteWorker(QThread):
                     self._sleep_cycle(cycle_start, max(snapshot["interval_ms"], 500), result.get("retry_after", 0))
                 continue
 
-            recorded = self._record_vote(generation)
-            if recorded is None:
-                continue
-            success_count, has_more = recorded
-
-            self.vote_done.emit(
-                {
-                    "target": option["name"],
-                    "count": success_count,
-                    "mode": snapshot["mode"],
-                    "has_more": has_more,
-                }
-            )
-            self._emit_queue_state()
-
-            if not has_more and self.stop_voting("", generation):
-                self.queue_completed.emit(
-                    {
-                        "mode": snapshot["mode"],
-                        "target": option["name"],
-                        "count": success_count,
-                    }
-                )
+            self._vote_succeeded(snapshot, option, index)
 
             self._sleep_cycle(cycle_start, snapshot["interval_ms"])
 
@@ -401,9 +528,10 @@ class FinishOffWorker(QThread):
     PRECISE_WAIT_SECONDS = 0.024
     FINAL_SPIN_SECONDS = 0.001
 
-    def __init__(self, client):
+    def __init__(self, client, safety=None):
         super().__init__()
         self.client = client
+        self.safety = safety
         self._lock = threading.Lock()
         self._wake = threading.Event()
         self._stopped = False
@@ -458,6 +586,8 @@ class FinishOffWorker(QThread):
             return self.UNVERIFIED
         if timing.key != vote.turn_key or not timing.phase.is_open:
             return ended
+        if self.safety and (reason := self.safety.block_reason(state, vote.target)):
+            return reason
         if state.get("finish_off_acted") or self.client.finish_off_turn == vote.turn_key:
             return self.ALREADY_VOTED
         if timing.started_at is None:
@@ -482,6 +612,7 @@ class FinishOffWorker(QThread):
             now = time.monotonic()
             return (
                 self._vote is vote and not self._blocked and self._state.get("turn_timing") == timing
+                and (not self.safety or not self.safety.block_reason(self._state, vote.target))
                 and click_at <= now <= click_at + self.MAX_LATENESS
                 and now - checked_at <= self.MAX_CHECK_AGE
                 and now - log_at <= self.MAX_LOG_AGE
@@ -634,6 +765,8 @@ class FinishOffWorker(QThread):
             current = TurnTiming(log.game_id, phase, phase_duration(log, phase.name))
             if log.game_id != vote.party_id:
                 reason = self.PARTY_CHANGED
+            elif self.safety and (block := self.safety.verify_scheduled(self._state, vote.target, log, form)):
+                reason = block
             elif phase.name in {"waiting", "before_day"} or phase.number < timing.phase.number and phase.name != "over":
                 reason = self.UNVERIFIED
             elif current.key != vote.turn_key:
@@ -935,6 +1068,128 @@ class AntiFreezeWorker(QThread):
             self.message_sent.emit(message)
 
 
+class AntiCheckWorker(QThread):
+    """Consume the existing log stream off the GUI and polling threads."""
+
+    status_changed = pyqtSignal(object, bool)
+    active_changed = pyqtSignal(bool)
+
+    def __init__(self, client):
+        super().__init__()
+        self.client = client
+        self._wake = threading.Condition()
+        self._closed = False
+        self._session = None
+        self._state = {}
+        self._baseline = None
+
+    def update_game_state(self, state):
+        with self._wake:
+            self._state = state
+            if self._session is None:
+                return
+            if state.get("party_id") != self._session.party_id or not state.get("in_party"):
+                self._session = self._baseline = None
+                self.active_changed.emit(False)
+            self._wake.notify_all()
+
+    def arm(self, options):
+        with self._wake:
+            state = self._state
+            if self._closed or self._session or not state.get("in_party") or not state.get("party_id"):
+                return False
+            self._session = CheckSession(state["party_id"], options)
+            self._baseline = state
+            self._wake.notify_all()
+        self.active_changed.emit(True)
+        return True
+
+    def stop_sending(self):
+        with self._wake:
+            self._session = self._baseline = None
+            self._wake.notify_all()
+        self.active_changed.emit(False)
+
+    def stop_thread(self):
+        with self._wake:
+            self._closed = True
+        self.stop_sending()
+
+    def _current(self, session):
+        with self._wake:
+            return not self._closed and self._session is session
+
+    def _can_send(self, session, actor):
+        with self._wake:
+            state = self._state
+            log = state.get("log")
+            return (session is not None and self._current(session) and not state.get("stale") and state.get("in_party")
+                    and state.get("party_id") == session.party_id and state.get("nickname")
+                    and log and log.complete and not log.is_over and log.game_id == session.party_id
+                    and session.still_eligible(log, actor)
+                    and name_key(state["nickname"]) != name_key(actor))
+
+    def _respond(self, session, actor):
+        try:
+            message = addressed_message(actor, session.options.phrase)
+        except ValueError as error:
+            self.status_changed.emit(str(error), True)
+            return
+        while self._can_send(session, actor):
+            result = self.client.send_chat_message(message, session.party_id, lambda: self._can_send(session, actor))
+            if not self._current(session):
+                return
+            if result["ok"]:
+                self.status_changed.emit(Message("Sent: {message}", message=message), False)
+                return
+            if result.get("uncertain") or result.get("session_lost"):
+                self.stop_sending()
+                self.status_changed.emit("Message outcome unknown. Check the game chat before restarting."
+                                         if result.get("uncertain") else "Connection lost. Please sign in again.", True)
+                return
+            if not self._can_send(session, actor):
+                return
+            if result.get("error_kind") != "backoff" and result.get("http_status") != 429:
+                self.status_changed.emit(Message("Could not send a message. {reason}", reason=request_error(result)), True)
+                return
+            delay = result.get("retry_after", 0)
+            if not delay:
+                self.status_changed.emit(request_error(result), True)
+                return
+            with self._wake:
+                self._wake.wait_for(lambda: not self._can_send(session, actor), delay)
+
+    def run(self):
+        last_state = None
+        last_session = None
+        while True:
+            with self._wake:
+                self._wake.wait_for(lambda: self._closed or self._session is not None and (
+                    self._state is not last_state or self._session is not last_session))
+                if self._closed:
+                    return
+                session = last_session = self._session
+                state = last_state = self._state
+                baseline, self._baseline = self._baseline, None
+            try:
+                if baseline:
+                    session.update(baseline.get("log"), baseline.get("nickname"), baseline=True)
+                log = state.get("log")
+                if state.get("stale") or not log or not log.complete or not state.get("nickname"):
+                    self.status_changed.emit("Waiting for a fresh game log.", False)
+                    continue
+                initial = session.previous is None
+                authors = session.update(log, state["nickname"])
+                if initial or baseline:
+                    self.status_changed.emit("Watching for checks", False)
+                for author in authors:
+                    self._respond(session, author)
+            except Exception as exc:
+                if self._current(session):
+                    self.stop_sending()
+                    self.status_changed.emit(Message("Check recognition stopped: {reason}", reason=str(exc)), True)
+
+
 class CalcWorker(QThread):
     view_changed = pyqtSignal(int, int, object)
 
@@ -1074,6 +1329,7 @@ class LogMonitorWorker(QThread):
     def __init__(self, client, interval_ms=DEFAULT_REFRESH_MS):
         super().__init__()
         self.client = client
+        self.vote_safety = None
         self._stopped = threading.Event()
         self._wake = threading.Event()
         self._presence_wake = threading.Event()
@@ -1116,6 +1372,8 @@ class LogMonitorWorker(QThread):
         return min(5.0, 0.25 * 2 ** min(failures, 5))
 
     def _publish(self, state):
+        if self.vote_safety is not None:
+            self.vote_safety.observe(state)
         players = state.get("players", [])
         if players != self._last_players:
             self._last_players = players
@@ -1226,6 +1484,10 @@ class LogMonitorWorker(QThread):
         if self._party_finished:
             state.update(in_party=False, party_id="", game_id="", role="", own_status=None, options=[], can_vote=False, players=[])
         nickname = self._identity[1] if self._identity[0] == state["party_id"] else ""
+        if not nickname and state.get("own_name") and state["party_id"]:
+            nickname = state["own_name"]
+            self._identity = state["party_id"], nickname
+            self.client.remember_display_name(state["party_id"], nickname)
         state["nickname"] = nickname
         if not self._party_finished and self._turn_timing and self._turn_timing.phase.is_open:
             timing = self._turn_timing

@@ -1,4 +1,4 @@
-from contextlib import redirect_stdout
+from contextlib import closing, redirect_stdout
 from hashlib import sha256
 from io import StringIO
 import json
@@ -35,7 +35,7 @@ class CriticalReviewTests(unittest.TestCase):
                   "games": [{"game_id": 1, "day": "2026-01-01", "reviewed": True,
                   "events": [{"index": 2, "kind": "chat", "text": "я ком"}],
                   "annotations": [{"index": 2, "importance": "yes", "meaning": "claim"}]}]}
-        with sqlite3.connect(":memory:") as db:
+        with closing(sqlite3.connect(":memory:")) as db:
             db.execute("CREATE TABLE metadata(key TEXT,value TEXT)")
             db.executemany("INSERT INTO metadata VALUES (?,?)", [("dataset_sha256", "dataset"),
                            ("detector_sha256", "detector"), ("parser_sha256", "parser")])
@@ -74,7 +74,7 @@ class CriticalReviewTests(unittest.TestCase):
                   "events": [{"index": 2, "kind": "chat", "text": "маф", "at": 20},
                              {"index": 4, "kind": "chat", "text": "я ком", "at": 50}],
                   "annotations": [{"index": 2, "importance": "yes", "meaning": "possible check"}]}]}
-        with sqlite3.connect(":memory:") as db:
+        with closing(sqlite3.connect(":memory:")) as db:
             db.execute("CREATE TABLE metadata(key TEXT,value TEXT)")
             db.executemany("INSERT INTO metadata VALUES (?,?)", [("dataset_sha256", "dataset"),
                            ("detector_sha256", "detector"), ("parser_sha256", "parser")])
@@ -107,7 +107,7 @@ class CriticalReviewTests(unittest.TestCase):
                       {"index": 3, "importance": "yes", "meaning": "check", "semantic_groups": [
                           {"meaning": "possible check", "kinds": ["weak_check", "retrospective_check_candidate"],
                            "target": "Боря", "result_families": ["honest"], "result_negated": False}]}]}]}
-        with sqlite3.connect(":memory:") as db:
+        with closing(sqlite3.connect(":memory:")) as db:
             db.execute("CREATE TABLE metadata(key TEXT,value TEXT)")
             db.executemany("INSERT INTO metadata VALUES (?,?)", [("dataset_sha256", "dataset"),
                            ("detector_sha256", "detector"), ("parser_sha256", "parser")])
@@ -150,7 +150,7 @@ class CriticalReviewTests(unittest.TestCase):
             sampling.linked_public_event(log, 1, 2)
 
     def test_date_selection_is_inclusive_and_parameterized(self):
-        with sqlite3.connect(":memory:") as db:
+        with closing(sqlite3.connect(":memory:")) as db:
             db.execute("CREATE TABLE games(id INTEGER, day TEXT)")
             db.executemany("INSERT INTO games VALUES (?,?)", [(1, "2025-12-31"), (2, "2026-01-01"), (3, "2026-12-15"), (4, "2026-12-16")])
             where, params = sampling.game_day_filter("2026-01-01", "2026-12-15")
@@ -165,7 +165,7 @@ class CriticalReviewTests(unittest.TestCase):
             path.write_text(json.dumps(review), encoding="utf-8")
             excluded = sampling.reviewed_game_ids([path])
         self.assertEqual(excluded, {12, 13, 14})
-        with sqlite3.connect(":memory:") as db:
+        with closing(sqlite3.connect(":memory:")) as db:
             db.execute("CREATE TABLE games(id INTEGER, day TEXT)")
             db.executemany("INSERT INTO games VALUES (?,?)", [(12, "2026-01-01"), (15, "2026-01-01")])
             db.execute("CREATE TEMP TABLE excluded_games(id INTEGER PRIMARY KEY)")

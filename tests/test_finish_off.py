@@ -610,13 +610,51 @@ class FinishOffUiTests(unittest.TestCase):
             action_seen = "fatality" in timing.actors
             widget.set_presence_state(with_timing(timing, finish_off_acted=action_seen, finish_off_targets=("A La Magnifique",)))
             widget.targets_combo.setCurrentIndex(0)
-            self.assertEqual(not widget.targets_block.isHidden(), available)
-            self.assertEqual(widget.start_button.isEnabled(), available)
+            self.assertFalse(widget.targets_block.isHidden())
+            self.assertEqual(widget.finish_button.isEnabled(), available)
+
+    def test_one_target_drives_both_vote_buttons_and_queue_has_no_timed_action(self):
+        page = FinishOffPage({})
+        self.addCleanup(page.close)
+        choices, late = [], []
+        page.start_requested.connect(choices.append)
+        page.finish_requested.connect(late.append)
+        timing = TurnTiming("101", read_turn_phase(snapshot(DAY_1)), 120, 10)
+        state = with_timing(timing, players=["Анна", "Борис"], finish_off_targets=("Борис",))
+        page.set_presence_state(state)
+        page.targets_combo.setCurrentIndex(page.targets_combo.findText("Борис"))
+        page.start_button.click()
+        self.assertEqual(choices, [{"mode": "A", "targets": ["Борис"]}])
+        page.set_running(True)
+        page.finish_button.click()
+        self.assertEqual(late, [])
+        self.assertTrue(page.stop_button.isEnabled())
+        page.set_running(False)
+        page.finish_button.click()
+        self.assertEqual(late, [{"target": "Борис", "offset_ms": None}])
+        page.set_running(True)
+        self.assertFalse(page.start_button.isEnabled())
+        self.assertFalse(page.offset_spin.isEnabled())
+        page.set_running(False)
+        page.set_presence_state(dict(state, stale=True))
+        self.assertFalse(page.finish_button.isEnabled())
+        self.assertTrue(page.start_button.isEnabled())
+        page.set_presence_state(state)
+        page.target_mode_combo.setCurrentIndex(page.target_mode_combo.findData("C"))
+        self.assertTrue(page.finish_button.isHidden())
+        self.assertTrue(page.offset_spin.isHidden())
+        self.assertFalse(page.finish_button.isEnabled())
+        page.targets_combo.setCurrentIndex(0)
+        page.add_button.click()
+        self.assertTrue(page.start_button.isEnabled())
+        page.start_button.click()
+        self.assertEqual(choices[-1], {"mode": "C", "targets": ["Борис"]})
+        self.assertEqual(len(late), 1)
 
     def test_offsets_follow_automatic_defaults_until_the_user_edits_and_resets(self):
         widget = FinishOffPage({})
         requests = []
-        widget.start_requested.connect(requests.append)
+        widget.finish_requested.connect(requests.append)
         phase = read_turn_phase(snapshot(DAY_1))
         missed = TurnTiming("101", phase, 120, 10, estimated=True)
         live = replace(missed, estimated=False)
@@ -648,25 +686,25 @@ class FinishOffUiTests(unittest.TestCase):
         QApplication.sendEvent(offset, wheel)
         widget.set_presence_state(with_timing(live))
         self.assertEqual(offset.value(), -1980)
-        widget.set_available_players(["Анна"])
+        widget.set_presence_state(with_timing(live, finish_off_targets=("Анна",)))
         widget.targets_combo.setCurrentIndex(0)
-        widget.start_button.click()
+        widget.finish_button.click()
         self.assertEqual(requests[-1], {"target": "Анна", "offset_ms": -1980})
         widget.reset_offset_button.click()
         self.assertEqual(offset.value(), -2000)
-        widget.set_presence_state(with_timing(replace(missed, started_at=None, estimated=False)))
-        self.assertFalse(widget.start_button.isEnabled())
-        widget.start_button.click()
+        widget.set_presence_state(with_timing(replace(missed, started_at=None, estimated=False), finish_off_targets=("Анна",)))
+        self.assertFalse(widget.finish_button.isEnabled())
+        widget.finish_button.click()
         self.assertEqual(len(requests), 1)
-        widget.set_presence_state(with_timing(missed))
+        widget.set_presence_state(with_timing(missed, finish_off_targets=("Анна",)))
         self.assertEqual(offset.value(), -3000)
-        widget.start_button.click()
+        widget.finish_button.click()
         self.assertEqual(requests[-1], {"target": "Анна", "offset_ms": None})
 
     @patch("core.workers.TurnClosureLog")
     def test_manual_day_hit_closes_the_controls_even_when_the_form_still_has_targets(self, _closure_log):
         with tempfile.TemporaryDirectory() as workspace:
-            with patch("ui.main_window.get_user_data_path", side_effect=lambda name: Path(workspace) / name):
+            with patch("core.paths.get_app_data_dir", return_value=Path(workspace)):
                 window = MainWindow()
             client = window.client
             client.session, client.log_session = Mock(), Mock()
@@ -694,12 +732,12 @@ class FinishOffUiTests(unittest.TestCase):
             window.on_interval_changed(40)
             try:
                 window.start_workers()
-                window.finish_off_action.trigger()
-                finish = window.finish_off_page
-                self.wait_for(lambda: not finish.targets_block.isHidden())
+                window.fast_vote_action.trigger()
+                finish = window.session_page
+                self.wait_for(lambda: bool(finish._targets))
                 finish.targets_combo.setCurrentIndex(0)
-                self.assertTrue(finish.start_button.isEnabled())
-                finish.start_button.click()
+                self.assertTrue(finish.finish_button.isEnabled())
+                finish.finish_button.click()
                 self.wait_for(lambda: not finish.schedule_label.isHidden())
 
                 rows = [*DAY_1, system("00:02", "Борис нанёс удар по репутации жителя города Анна −4")]
@@ -707,17 +745,18 @@ class FinishOffUiTests(unittest.TestCase):
                 self.wait_for(lambda: window.last_game_state.get("finish_off_acted") is True)
                 self.wait_for(lambda: window._finish_off_vote is None)
                 self.assertTrue(window.last_game_state["can_vote"])
-                self.assertTrue(finish.targets_block.isHidden())
-                self.assertTrue(finish.start_button.isHidden())
-                self.assertFalse(finish.start_button.isEnabled())
+                self.assertFalse(finish.finish_button.isEnabled())
+                self.assertTrue(finish.start_button.isVisible())
+                self.assertTrue(finish.targets_block.isVisible())
                 self.assertIn("Already acted", finish.phase_label.text())
-                finish.start_button.click()
+                finish.finish_button.click()
                 client.session.post.assert_not_called()
 
                 rows, wall = [*rows, CLOSE, system("01:07", "Ход босса.")], 187.5
                 self.wait_for(lambda: finish.phase_label.text() == "Boss turn · 1 min" and not finish.targets_block.isHidden())
-                finish.targets_combo.setCurrentIndex(0)
-                self.assertTrue(finish.start_button.isEnabled())
+                self.wait_for(lambda: bool(finish._targets))
+                finish.targets_combo.setCurrentIndex(finish.targets_combo.findText(finish._targets[0]))
+                self.assertTrue(finish.finish_button.isEnabled())
                 client.session.post.assert_not_called()
             finally:
                 window.close()
@@ -726,7 +765,7 @@ class FinishOffUiTests(unittest.TestCase):
     @patch("core.workers.TurnClosureLog")
     def test_monitor_tracks_day_while_another_mode_is_open_and_cancels_from_the_ui(self, _closure_log):
         with tempfile.TemporaryDirectory() as workspace:
-            with patch("ui.main_window.get_user_data_path", side_effect=lambda name: Path(workspace) / name):
+            with patch("core.paths.get_app_data_dir", return_value=Path(workspace)):
                 window = MainWindow()
             client = window.client
             client.session = Mock()
@@ -755,32 +794,32 @@ class FinishOffUiTests(unittest.TestCase):
             window.on_interval_changed(40)
             try:
                 window.start_workers()
-                window.finish_off_action.trigger()
-                finish = window.finish_off_page
+                window.fast_vote_action.trigger()
+                finish = window.session_page
                 self.wait_for(lambda: finish.turn_timing is not None)
                 self.assertIn("first game day", finish.phase_label.text())
-                self.assertTrue(finish.targets_block.isHidden())
+                self.assertFalse(finish.finish_button.isEnabled())
 
                 window.anti_afk_action.trigger()
                 current = DAY_1[:1], 120.0
                 self.wait_for(lambda: finish.turn_timing.phase.name == "day")
                 self.assertIsNone(finish.turn_timing.started_at)
-                self.assertFalse(finish.start_button.isEnabled())
+                self.assertFalse(finish.finish_button.isEnabled())
                 current = DAY_1, 120.2
                 self.wait_for(lambda: finish.turn_timing.observed_live)
-                window.finish_off_action.trigger()
+                window.fast_vote_action.trigger()
                 self.assertIs(window.stack.currentWidget(), finish)
-                self.wait_for(lambda: not finish.targets_block.isHidden())
+                self.wait_for(lambda: bool(finish._targets))
                 self.assertEqual(finish.offset_spin.value(), -2000)
-                for mode in ("prefire", "finishoff", "antiafk", "antifreeze", "findfreeze"):
+                for mode in ("prefire", "antiafk", "antifreeze", "findfreeze"):
                     self.assertEqual(window._page_for_app_mode(mode).in_game_label.text(), "In game · Ping 42 ms")
                 finish.targets_combo.setCurrentIndex(finish.targets_combo.findText("Анна"))
-                finish.start_button.click()
+                finish.finish_button.click()
                 self.wait_for(lambda: bool(finish.schedule_label.text()))
                 self.assertRegex(finish.schedule_label.text(), r"^Click will be performed at \d\d:\d\d:\d\d\.\d{3}$")
                 current = [*DAY_1, CLOSE, NIGHT], 187
                 self.wait_for(lambda: finish.status_label.text() == FinishOffWorker.DAY_ENDED and finish.phase_label.text() == "Night · 2 min")
-                self.assertTrue(finish.targets_block.isHidden())
+                self.assertFalse(finish.finish_button.isEnabled())
                 self.assertTrue(finish.schedule_label.isHidden())
                 client.session.post.assert_not_called()
             finally:

@@ -5,6 +5,7 @@ as features for the live detector; selected phrases are not guaranteed checks.
 """
 import argparse
 import concurrent.futures
+from contextlib import closing
 import gzip
 from hashlib import sha256
 import json
@@ -56,7 +57,7 @@ def main():
     parser_path = ROOT / 'source/core/log_parser.py'
     detector_digest = sha256(detector_path.read_bytes()).hexdigest()
     parser_digest = sha256(parser_path.read_bytes()).hexdigest()
-    with sqlite3.connect(CORPUS / 'manifest.sqlite3') as db:
+    with closing(sqlite3.connect((CORPUS / 'manifest.sqlite3').resolve().as_uri() + '?mode=ro', uri=True)) as db:
         rows = list(db.execute("SELECT id,sha256 FROM logs WHERE status='saved' ORDER BY ((id * 2654435761) % 2147483647) LIMIT ?", (args.limit,)))
     ids = [row[0] for row in rows]
     dataset_digest = sha256(''.join(f'{gid}\t{digest}\n' for gid, digest in sorted(rows)).encode('utf-8')).hexdigest()

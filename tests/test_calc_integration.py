@@ -268,7 +268,7 @@ class CalcUiTests(unittest.TestCase):
         emitted = []
         self.widget.party_selected.connect(emitted.append)
         self.present(game())
-        self.assertEqual([picker.itemText(row) for row in range(picker.count())], ["№102 ВИП", "№101"])
+        self.assertEqual([picker.itemText(row) for row in range(picker.count())], ["Автовыбор", "№102 ВИП", "№101"])
         self.assertEqual(picker.currentText(), "№101")
         self.assertEqual(emitted, [])
         self.widget.set_presence_state({"in_game": True, "ping_ms": 28})
@@ -291,17 +291,18 @@ class CalcUiTests(unittest.TestCase):
         self.assertEqual(field.text(), "004718922")
         self.assertEqual(emitted, [])
         QTest.keyClick(field, Qt.Key_Return)
-        self.assertEqual((emitted, field.text()), (["4718922"], ""))
+        self.assertEqual((emitted, field.text()), (["4718922"], "4718922"))
         field.setText("4718923")
         QTest.mouseClick(button, Qt.LeftButton)
-        self.assertEqual((emitted, field.text()), (["4718922", "4718923"], ""))
+        self.assertEqual((emitted, field.text()), (["4718922", "4718923"], "4718923"))
 
-    def test_empty_current_party_has_blank_picker_and_table_clears(self):
+    def test_empty_current_party_keeps_auto_selection_and_table_clears(self):
         self.present(game())
         self.widget.present(CalcView((), "", (), "empty"))
-        self.assertEqual(self.widget.party_picker.currentText(), "")
+        self.assertEqual(self.widget.party_picker.currentText(), "Автовыбор")
+        self.assertEqual(self.widget.party_picker.currentData(), "")
         self.assertEqual(self.widget.status_label.text(), "")
-        self.assertFalse(self.widget.party_picker.isEnabled())
+        self.assertTrue(self.widget.party_picker.isEnabled())
         self.assertEqual(self.widget.model.rowCount(), 0)
 
     def test_popup_does_not_change_items_while_open_and_keeps_manual_result_in_list(self):

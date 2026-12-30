@@ -71,7 +71,7 @@ class WindowLayoutTests(unittest.TestCase):
         sizes = ((320, 360), (420, 300), (480, 480), (609, 512), (610, 512), (980, 720), (1280, 720), (2752, 1152))
         for language, (width, height) in product(("en", "ru"), sizes):
             self.window.language.select(language)
-            for mode in ("auth", None, "prefire", "finishoff", "antiafk", "antifreeze", "findfreeze", "calc", "livelog"):
+            for mode in ("auth", None, "prefire", "antiafk", "antifreeze", "findfreeze", "calc", "livelog"):
                 with self.subTest(language=language, mode=mode, width=width, height=height):
                     self.window.resize(width, height)
                     if mode == "auth":
@@ -93,6 +93,54 @@ class WindowLayoutTests(unittest.TestCase):
                     if mode == "antiafk":
                         self.window.anti_afk_page.message_table.set_messages(["Длинное сообщение " * 12 for _ in range(15)])
                     self.verify_bounds(self.window, max(width, 420), height)
+
+    def test_minimum_width_for_assist_controls_and_important_feed_with_unread_messages(self):
+        names = tuple(f"Игрок с длинным именем {i}" for i in range(13))
+        log = game("01:21 [Игрок с длинным именем 1] я комиссар", players=names)
+        state = dict(in_game=True, in_party=True, party_id=log.game_id, players=list(names),
+                     role="Честный житель", ping_ms=42, log=log, finish_off_targets=names,
+                     turn_timing=TurnTracker().observe(log, LogReceipt(1020, 38), 200))
+        window = self.window
+        window.resize(420, 596)
+        window.on_game_state(state)
+        for language in ("ru", "en"):
+            window.language.select(language)
+            vote = window.session_page
+            chat = window.anti_freeze_page
+            feed = window.live_log_page
+            for mode, controls in (
+                ("prefire", (vote.targets_combo, vote.start_button, vote.finish_button, vote.offset_spin, vote.stop_button)),
+                ("antifreeze", (chat.message_input, chat.check_start, chat.check_stop, chat.reply_input,
+                                chat.include_before, chat.include_whispers, chat.excluded_input, chat.exclusions_button)),
+                ("livelog", (feed.important_only, feed.jump, feed.roster_toggle, feed.transcript)),
+            ):
+                with self.subTest(mode=mode, language=language):
+                    window._switch_app_mode(mode)
+                    if mode == "prefire":
+                        vote.targets_combo.setCurrentIndex(0)
+                        vote.set_schedule(1278.1)
+                    if mode == "antifreeze":
+                        chat.reply_input.setText("MAF")
+                        chat.excluded_input.setText(", ".join(names))
+                        chat.set_check_running(True)
+                        chat.set_check_status("Watching for checks")
+                        chat.set_running(True)
+                        chat.set_status("Message sent.")
+                    if mode == "livelog":
+                        feed.present(LiveLogView((), log.game_id, build_live_log(log), "ready"))
+                        feed.important_only.setChecked(True)
+                        feed._show_unread(123)
+                    self.verify_bounds(window, 420, 596)
+                    for control in controls:
+                        self.assertTrue(control.isVisibleTo(window), type(control).__name__)
+                        x = control.mapTo(window, QPoint()).x()
+                        self.assertGreaterEqual(x, 0)
+                        self.assertLessEqual(x + control.width(), window.width(), type(control).__name__)
+                        self.assertGreater(control.width(), 0)
+                    if mode == "livelog":
+                        self.assertGreaterEqual(feed.transcript.viewport().height(), 4 * feed.transcript.fontMetrics().height())
+                        self.assertIn("я комиссар", feed.transcript.toPlainText())
+                        self.assertTrue(feed.roster_scroll.isVisibleTo(window))
 
     def test_mode_picker_cards_reflow_and_keep_their_labels_visible(self):
         picker = self.window.mode_picker_page
@@ -134,10 +182,10 @@ class WindowLayoutTests(unittest.TestCase):
                 picker.set_transferred_mode(notice)
                 self.window.resize(width, height)
                 self.verify_bounds(self.window, width, height)
-                for names in (("prefire", "finishoff"), ("antiafk", "antifreeze"), ("findfreeze", "calc")):
-                    first, second = (picker.buttons[name] for name in names)
-                    for card in (first, second):
-                        row = (first, second) if first.y() == second.y() else (card,)
+                for names in (("prefire", "antifreeze"), ("antiafk",), ("findfreeze", "calc"), ("livelog",)):
+                    cards = [picker.buttons[name] for name in names]
+                    for card in cards:
+                        row = [other for other in cards if other.y() == card.y()]
                         required = max(other.layout().totalHeightForWidth(other.width()) for other in row)
                         self.assertLessEqual(card.height(), max(60, required + 3), card.accessibleName())
                         self.assertEqual(card.title.mapTo(card, QPoint()).y(), 8)

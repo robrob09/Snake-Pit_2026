@@ -89,7 +89,7 @@ class FreezeTimeline:
 
 
 @dataclass
-class _VoteDay:
+class VoteDay:
     opening: LogEvent
     players: set[str]
     close_at: int | None = None
@@ -580,7 +580,7 @@ class FreezeTracker:
             if self.window is not None and not self.window.ended:
                 self._close_boss(event, interrupted=True)
             self.had_day = True
-            self.day = _VoteDay(event, self.alive.copy())
+            self.day = VoteDay(event, self.alive.copy())
         elif kind == "phase" and event.reason != "prepare" or kind == "auto_night":
             self._finish_day(event)
             opening = kind == "phase" and "boss" in event.roles

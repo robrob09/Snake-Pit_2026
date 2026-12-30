@@ -1,19 +1,17 @@
 ## SnakePit
 
-SnakePit is a PyQt5 desktop application for Mafia Online helper workflows, including Prefire, FinishOff, AntiAFK, AntiFreeze, FindFreeze and Calc modes.
+SnakePit is a PyQt5 desktop application for Mafia Online helper workflows, including Vote Assist, Chat Assist, AntiAFK, FindFreeze, Calc and Live log.
 
 ### Features
 
-- Prefire mode
-- FinishOff mode for one action near the end of the current day or night turn
-- AntiAFK mode
-- AntiFreeze mode
-- FindFreeze mode with live boss status, freeze candidates and turn history
-- Calc mode with live daytime lives and confirmed departures for Twilight Alley
-- Live log mode with public messages, daytime lives, player states and freeze indicators
+- Vote Assist with one target selector for immediate voting and a scheduled end-of-turn vote
+- Chat Assist with independent AntiFreeze and AntiCheck controls
+- AntiAFK with editable messages
+- FindFreeze with boss status, turn history, a summary and a copyable recipient list
+- Calc with live daytime lives and confirmed departures for Twilight Alley
+- Live log with highlighted public claims, an important-only filter and compact player cards
 - English and Russian interface and help
 - per-user data storage and CSV export
-- editable AntiAFK messages
 - standalone Linux x86-64 and Windows builds
 
 ### Repository structure
@@ -87,15 +85,27 @@ Click the current language flag at the top right to switch the interface and hel
 
 ### Multiple windows
 
-Choose a mode on the start screen after signing in. The **Mode** menu switches directly between modes. The **Mode** button and **Window → Choose mode** return to the start screen. **Window → New window** opens a separate mode picker. Selecting Prefire, FinishOff, AntiAFK or AntiFreeze in another window stops the previous game mode and returns that window to the picker. Each FindFreeze and Calc window keeps its own turn or party selection. All windows share the login, language and refresh interval. The emergency key stops the running action. Signing out or losing the connection returns all open windows to the sign-in page. Signing in from any window returns them all to the mode picker.
+Choose a mode on the start screen after signing in. The **Mode** menu switches directly between modes. The **Mode** button and **Window → Choose mode** return to the start screen. **Window → New window** opens a separate mode picker. Open Vote Assist in one window and Chat Assist in another to use both. Selecting a second voting window transfers the vote controls. Chat Assist and AntiAFK share the chat slot. Transferring a slot stops the old action and returns that window to the picker. Each FindFreeze and Calc window keeps its own turn or party selection. All windows share the login, language and refresh interval. The emergency key stops actions in every window. Signing out or losing the connection returns all open windows to the sign-in page. Signing in from any window returns them all to the mode picker.
 
 The bell to the left of the language flag plays one sound when your next party starts. It starts muted on each sign-in and applies to all open windows and modes. Use **Help → Open data folder** and replace `party-start.mp3` with your own MP3 to change the next alert. SnakePit can run without an audio backend.
 
-AntiFreeze pauses message sending on the square and resumes in your next party. FindFreeze follows your current party or, outside a party, the newest running game with a boss, prioritizing games that list your nickname. Use the party list or enter a party number to open a live or archived log and choose a turn. A manual party or turn selection pauses Auto-follow until you reopen FindFreeze. In automatic mode, Calc switches to your next Twilight party and can keep displaying the previous one while it is still listed.
+### Chat Assist
 
-### FinishOff
+AntiFreeze repeats its message at the selected interval, pauses on the square and resumes in the next party. AntiCheck has a separate Start and Stop. Enter only the reply body. The app addresses it to the public speaker as `to[Name] text`. Select excluded authors from the roster or enter comma-separated names before starting. Exclusions and your own display name take precedence over every kind of result.
 
-Open **Mode → FinishOff** when a game action is available, choose a target, and press **Start**. The app takes the day length from the log, uses 60 seconds for the boss turn and uses 120 seconds for other night turns. Once you act, the controls close until your next available turn. If the tracker misses the opening, it estimates the start from the log and marks the scheduled time as approximate. The offset ranges from −5000 to +5000 ms in 20 ms scroll steps. **Reset offset** or reopening the mode restores −2000 ms for an observed start and −3000 ms for an estimated start.
+AntiCheck starts with a silent baseline and stops when the party changes. A public result or a whisper notice can trigger one reply per author per transition. The default window is six seconds after a system warning or phase opening. The optional preceding three seconds are evaluated when the system event is received. Ordinary whispers are selected by default. A public whisper notice with a visible result after a roster nickname always qualifies. See [recognition rules and tests](docs/critical-information.md).
+
+### FindFreeze
+
+FindFreeze follows your current party or, outside a party, the newest running game with a boss, prioritizing games that list your nickname. Use the party list or enter a party number to open a live or archived log and choose a turn. A manual party or turn selection pauses Auto-follow until you reopen FindFreeze. The second copy button copies only current candidate addresses, for example `to[Player 1] to[Player 2]`.
+
+### Vote Assist
+
+Choose a single target, repeat, or queue targets for specific turns. The list offers day and the night actions available to your role. **Auto vote** waits for an eligible turn. **Finish off** schedules one vote near the end of the current open turn. The stop list applies to both. Stop cancels the active action.
+
+The four day modes watch new log entries until you act or the day ends. **Anti-finish** tries to save the selected player by tying the score. **Auto reply** answers a vote against you. **Follow a player** copies a selected player's next vote. **Jail together** waits for the deciding vote on the target while the form is open. See [Примеры голосования и защита целей](docs/vote-assist.md).
+
+The app reads the day length from the log. Boss turns last 60 seconds and other night turns last 120 seconds. If the tracker misses the opening, it estimates the start from the log and marks the scheduled time as approximate. The offset ranges from −5000 to +5000 ms in 20 ms scroll steps. **Auto** or reopening the mode restores −2000 ms for an observed start and −3000 ms for an estimated start.
 
 The game status shows the round-trip time of the presence request through the response headers. FinishOff measures the start between the last log poll without the system announcement and the first with it, using a monotonic clock. If monitoring starts after the announcement, FinishOff can estimate the start from the time printed in the log. The scheduler adds the turn length and selected offset, then subtracts half the round-trip time of the fresh form to estimate outbound latency. The polling interval and asymmetric network delays limit the precision of the server-side event time. The scheduled time is shown in the local time zone. The log and a fresh action form must confirm the same open turn before sending.
 
@@ -109,7 +119,7 @@ Starting daytime lives are 20 for 6–8 players, 25 for 9–11 and 30 for 12–2
 
 ### Live log
 
-Open **Mode → Live log** to follow a public log on any street. **Automatic selection** switches to your newest active party as soon as it starts, even if another game is open. Use the party list, number or log link to pin a game. The roster shows player states and revealed roles with optional freeze indicators and Twilight Alley daytime lives. Filter the roster by nicknames or aliases separated by commas. The feed follows updates at the bottom and offers a jump back to new messages while you read history. Logs open at the newest message, including finished games.
+Open **Mode → Live log** to follow a public log on any street. **Automatic selection** switches to your newest active party as soon as it starts, even if another game is open. Use the party list, number or log link to pin a game. The roster shows player states and revealed roles with optional freeze indicators and Twilight Alley daytime lives. Filter the roster by nicknames or aliases separated by commas. The feed follows updates at the bottom and offers a jump back to new messages while you read history. Important public statements have a red background. **Only important** hides other rows and continues to follow updates. Logs open at the newest message, including finished games.
 
 ### Local user data
 

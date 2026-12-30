@@ -62,6 +62,7 @@ class SessionPage(QWidget):
         self.language = language if language is not None else Language()
         self.icon_paths = icon_paths or {}
         self.queue_targets = []
+        self.queue_actions = []
         self.is_in_party = False
         self._running = False
         self._single_target = ""
@@ -134,6 +135,8 @@ class SessionPage(QWidget):
         self.target_label.setMinimumHeight(self.targets_combo.sizeHint().height())
 
         self.target_actions_widget = ResponsiveRow()
+        # _arrange_target_row reserves the button widths only when they fit.
+        # Otherwise let ResponsiveRow stack them inside the scroll viewport.
         target_actions = self.target_actions_widget.row
         self.add_button = QPushButton()
         self.add_button.setObjectName("secondaryButton")
@@ -149,7 +152,7 @@ class SessionPage(QWidget):
         target_actions.addStretch(1)
 
         self.target_row = QBoxLayout(QBoxLayout.TopToBottom)
-        self.target_row.setSpacing(8)
+        self.target_row.setSpacing(5)
         self.target_row.addWidget(self.target_controls_widget)
         self.target_row.addWidget(self.target_actions_widget)
         targets_layout.addLayout(self.target_row)
@@ -246,7 +249,17 @@ class SessionPage(QWidget):
             + self.target_actions_widget.horizontal_minimum_width()
             + self.target_row.spacing()
         )
-        self.target_row.setDirection(QBoxLayout.LeftToRight if available >= required else QBoxLayout.TopToBottom)
+        # ResponsiveRow otherwise yields all of its width to the expanding
+        # player selector when the form gains a scrollbar during a resize.
+        # A mode switch invalidates the layout's contentsRect until the next
+        # Qt pass. The frame itself already knows its usable width.
+        inside = self.targets_block.contentsRect().width() - inner.left() - inner.right()
+        fits = min(available, inside) >= required
+        minimum = self.target_actions_widget.horizontal_minimum_width() if fits else 0
+        if self.target_actions_widget.minimumWidth() != minimum:
+            self.target_actions_widget.setMinimumWidth(minimum)
+        self.target_row.setStretch(0, int(fits))
+        self.target_row.setDirection(QBoxLayout.LeftToRight if fits else QBoxLayout.TopToBottom)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -260,7 +273,13 @@ class SessionPage(QWidget):
 
     def _render_queue_config(self):
         if self._mode() == "C":
-            self.queue_table.set_queue_config(self.queue_targets)
+            self.queue_table.set_queue_config(self._queue_labels(self.queue_targets, self.queue_actions))
+
+    def _queue_labels(self, targets, actions):
+        return targets
+
+    def _selected_action(self):
+        return ""
 
     def _apply_mode_ui(self):
         queue_mode = self._mode() == "C"
@@ -348,6 +367,7 @@ class SessionPage(QWidget):
 
     def clear_targets(self, reset_mode=False, clear_status=False):
         self.queue_targets = []
+        self.queue_actions = []
         self._single_target = ""
         self._clear_combo_selection()
         if reset_mode:
@@ -394,6 +414,7 @@ class SessionPage(QWidget):
             return
 
         self.queue_targets.append(name)
+        self.queue_actions.append(self._selected_action())
         self._render_queue_config()
 
     def _remove_target_at(self, row):
@@ -406,6 +427,8 @@ class SessionPage(QWidget):
             return
 
         self.queue_targets.pop(row)
+        if row < len(self.queue_actions):
+            self.queue_actions.pop(row)
         self._render_queue_config()
 
     def _reset_targets(self):
@@ -423,6 +446,8 @@ class SessionPage(QWidget):
         else:
             targets = self.queue_targets.copy()
         payload = {"mode": mode, "targets": targets}
+        if mode == "C" and any(self.queue_actions):
+            payload["actions"] = self.queue_actions.copy()
         self.start_requested.emit(payload)
 
     def set_available_players(self, players):
@@ -500,7 +525,8 @@ class SessionPage(QWidget):
 
     def set_queue_state(self, queue_state):
         if self._mode() == "C":
-            self.queue_table.set_queue_state(queue_state)
+            labels = self._queue_labels(queue_state.get("queue", ()), queue_state.get("actions", ()))
+            self.queue_table.set_queue_state(dict(queue_state, queue=labels))
 
     def refresh_targets_view(self):
         self._render_queue_config()

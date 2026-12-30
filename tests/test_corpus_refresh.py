@@ -1,3 +1,4 @@
+from contextlib import closing
 from datetime import date
 from pathlib import Path
 import sqlite3
@@ -19,7 +20,7 @@ class StubDownloader:
 class CorpusRefreshTests(unittest.TestCase):
     def test_existing_days_are_rechecked_only_on_request(self):
         for refresh, expected in ((False, [date(2022, 1, 2)]), (True, [date(2022, 1, 2), date(2022, 1, 1)])):
-            with self.subTest(refresh=refresh), sqlite3.connect(":memory:") as db:
+            with self.subTest(refresh=refresh), closing(sqlite3.connect(":memory:")) as db:
                 db.executescript(SCHEMA)
                 db.execute("INSERT INTO days VALUES ('2022-01-01', 'saved', '')")
                 downloader = StubDownloader()

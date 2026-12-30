@@ -1,6 +1,7 @@
 """Count icon and object words; archived roles/checks are discovery proxies."""
 import argparse
 import concurrent.futures
+from contextlib import closing
 import gzip
 from hashlib import sha256
 import json
@@ -47,7 +48,7 @@ def main():
     if args.limit<1 or args.jobs<1:parser.error('--limit and --jobs must be positive')
     detector_path=ROOT/'source/core/critical_info.py';parser_path=ROOT/'source/core/log_parser.py'
     detector_digest=sha256(detector_path.read_bytes()).hexdigest();parser_digest=sha256(parser_path.read_bytes()).hexdigest()
-    with sqlite3.connect(CORPUS/'manifest.sqlite3') as db:
+    with closing(sqlite3.connect((CORPUS/'manifest.sqlite3').resolve().as_uri()+'?mode=ro', uri=True)) as db:
         rows=list(db.execute("select id,sha256 from logs where status='saved' order by ((id * 2654435761) % 2147483647) limit ?",(args.limit,)))
     ids=[x[0] for x in rows]
     dataset_digest=sha256(''.join(f'{gid}\t{digest}\n' for gid,digest in sorted(rows)).encode('utf-8')).hexdigest()

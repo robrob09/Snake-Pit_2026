@@ -1,5 +1,7 @@
 from dataclasses import dataclass
 
+from .critical_monitor import CriticalInfoMonitor
+from .critical_phrases import PhraseDetector, important_rows
 from .calc import DEPARTURES, calculate_day_lives
 from .freeze import EMPTY_ASSESSMENT, build_freeze_timeline, can_have_boss
 from .log_parser import clean
@@ -18,6 +20,7 @@ class LogMessage:
     actor: str = ""
     target: str = ""
     value: int | None = None
+    important: bool = False
 
 
 @dataclass(frozen=True)
@@ -65,9 +68,10 @@ class LiveLogView:
     catalogue_stale: bool = False
 
 
-def build_live_log(log, timeline=None):
+def build_live_log(log, timeline=None, *, monitor=None):
+    important = important_rows(log, monitor)
     messages = tuple(
-        LogMessage(event.clock, event.kind, event.text, event.actor, event.target, event.value)
+        LogMessage(event.clock, event.kind, event.text, event.actor, event.target, event.value, event.index in important)
         for event in log.events if log.is_over or not event.night_detail
     )
     pictures = {player.name.casefold(): player for player in log.picture_players}
@@ -142,6 +146,7 @@ class LiveLogMonitor:
         self._clear_log()
 
     def _clear_log(self):
+        self._phrases = CriticalInfoMonitor(PhraseDetector)
         self._source = self._log = None
         self._log_at = 0
         self._advance_at = float("inf")
@@ -154,7 +159,7 @@ class LiveLogMonitor:
             return
         if self._source is not log:
             self._source = log
-            self._log = build_live_log(log, timeline)
+            self._log = build_live_log(log, timeline, monitor=self._phrases)
         self._failures = 0
         if _archived(log):
             self._advance_at = now + 3

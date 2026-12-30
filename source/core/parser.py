@@ -14,6 +14,12 @@ _DISPLAY_NAME = re.compile(
 )
 _ROLE_IMAGE = re.compile(r"^/?images/(?:roles_new|roles/new)/[^/]+/(alive|frozen|dead|jailed|timeout|left)/[^/]+/[^/]+\.png$", re.I)
 _ROLE_IMAGE_HOSTS = {None, "st.mafiaonline.ru", "www.mafiaonline.ru", "mafiaonline.ru"}
+_TEAM_ICONS = {
+    "maf": "mafia", "mafia": "mafia", "boss": "boss", "kom": "commissioner",
+    "serzh": "sergeant", "sher": "sheriff", "sheriff": "sheriff",
+    "yak": "yakuza", "yakudza": "yakuza", "yakuza": "yakuza",
+    "ninja": "ninja", "samurai": "samurai",
+}
 
 
 class GamePageParser:
@@ -31,15 +37,19 @@ class GamePageParser:
         game_id = game_id_field.get("value", "").strip() if game_id_field else ""
         form = game_id_field.find_parent("form") if in_game else None
         role, own_status = GamePageParser.extract_own_role(soup)
-        if own_status is None and display_name:
-            own_status = GamePageParser.player_status(form if form is not None else soup, display_name)
         options = GamePageParser.extract_vote_options(form) if form is not None else []
+        statuses, roles, own_name = GamePageParser.visible_players(form if form is not None else soup)
+        if own_status is None:
+            own_status = statuses.get(GamePageParser.clean_text(display_name or own_name).casefold())
 
         return {
             "in_game": in_game,
             "game_id": game_id,
             "role": role if in_game else "",
             "own_status": own_status,
+            "own_name": own_name,
+            "statuses": statuses,
+            "visible_roles": roles,
             "options": options,
             "can_vote": bool(options),
             "vote_phase": GamePageParser.extract_vote_phase(soup) if in_game else "",
@@ -94,26 +104,76 @@ class GamePageParser:
                 yield role_td
 
     @staticmethod
-    def _role_image_status(node):
-        statuses = set()
+    def _role_images(node):
         for img in node.select("img[src]"):
-            try:
-                src = urlsplit(img["src"].strip())
-                if src.hostname in _ROLE_IMAGE_HOSTS and (image := _ROLE_IMAGE.fullmatch(src.path)):
-                    statuses.add(image[1].casefold())
-            except ValueError:
-                continue
+            # Saved game frames use a local src and keep the original role
+            # path in srcset. A nickname, costume or clan badge is not a role.
+            paths = [img["src"]]
+            paths.extend(part.split()[0] for part in img.get("srcset", "").split(",") if part.strip())
+            for path in paths:
+                try:
+                    src = urlsplit(path.strip())
+                except ValueError:
+                    continue
+                if src.hostname not in _ROLE_IMAGE_HOSTS or not (image := _ROLE_IMAGE.fullmatch(src.path)):
+                    continue
+                stem = re.sub(r"_[muw]$", "", src.path.rsplit("/", 1)[-1][:-4].casefold())
+                label = role_key(GamePageParser.clean_text(img.get("alt", ""))) or role_key(
+                    GamePageParser.clean_text(img.get("title", ""))
+                )
+                yield image[1].casefold(), _TEAM_ICONS.get(stem) or label
+                break
+
+    @staticmethod
+    def _role_image_status(node):
+        statuses = {status for status, _ in GamePageParser._role_images(node)}
         return next(iter(statuses)) if len(statuses) == 1 else None
+
+    @staticmethod
+    def visible_players(form):
+        """Only read the role and status actually displayed on this player's form."""
+        statuses, roles, own = {}, {}, []
+        for cell in form.select("td.game_ramkat"):
+            span = cell.select_one("span.ch, span.ich") or cell.find("span", recursive=False)
+            if span is None or not (nickname := GamePageParser.clean_text(span.get_text())):
+                continue
+            if "ich" in span.get("class", ()):
+                own.append(nickname)
+            name = nickname.casefold()
+            row = cell.find_parent("tr")
+            panel = row if row and len(row.select("td.game_ramkat")) == 1 else cell
+            icons = set(GamePageParser._role_images(panel))
+            if len(icons) == 1:
+                status, role = icons.pop()
+                statuses[name] = status
+                if role:
+                    roles[name] = role
+            # A hit can zero the visible HP before the jail row appears.
+            health = cell.select_one("span.health")
+            if health and re.fullmatch(r"[|\s]*0", health.get_text(strip=True)):
+                statuses[name] = "pending_jail"
+        return statuses, roles, own[0] if len(own) == 1 else ""
+
+    @staticmethod
+    def team_envelopes(payload):
+        users = payload.get("u")
+        if not isinstance(users, list):
+            return {}
+        colours = {}
+        for item in users:
+            if not isinstance(item, dict) or not isinstance(item.get("G"), dict) or not isinstance(item.get("n"), str):
+                continue
+            name = GamePageParser.clean_text(item["n"]).casefold()
+            flags = [code for code in ("b", "r", "y") if item["G"].get(code) in (1, "1", True)]
+            if name and len(flags) == 1:
+                colours[name] = flags[0]
+        return colours
 
     @staticmethod
     def player_status(form, display_name):
         nickname = GamePageParser.clean_text(display_name).casefold()
-        names = [name for name in form.select("td.game_ramkat > span")
-                 if GamePageParser.clean_text(name.get_text()).casefold() == nickname]
-        if len(names) == 1 and (row := names[0].find_parent("tr")) is not None:
-            if len(row.select("td.game_ramkat")) == 1:
-                return GamePageParser._role_image_status(names[0].parent) or GamePageParser._role_image_status(row)
-        return None
+        statuses, _, _ = GamePageParser.visible_players(form)
+        return statuses.get(nickname)
 
     @staticmethod
     def parse_display_name(page_html):

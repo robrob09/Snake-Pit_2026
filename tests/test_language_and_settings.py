@@ -128,7 +128,7 @@ class LanguageAndSettingsTests(unittest.TestCase):
         self.assertEqual(window.window_menu.title(), "Окно")
         self.assertEqual([action.text() for action in window.window_menu.actions()], ["Новое окно", "Выбрать режим"])
         self.assertEqual([action.text() for action in window.modes_group.actions()], [
-            "Автоголосование", "Добив", "Анти-АФК", "Антимороз", "Поиск мороза", "Калькулятор", "Живой лог",
+            "Помощник хода", "Помощник чата", "Анти-АФК", "Поиск мороза", "Калькулятор", "Живой лог",
         ])
         self.assertEqual(window.logout_button.text(), "Выйти")
         self.assertEqual(window.modes_button.text(), "Режим")
@@ -150,8 +150,8 @@ class LanguageAndSettingsTests(unittest.TestCase):
         missed = TurnTiming("101", phase, 120)
         live = replace(missed, started_at=time.monotonic())
         window.on_game_state(with_timing(missed, players=["Анна"]))
-        window.finish_off_action.trigger()
-        page = window.finish_off_page
+        window.fast_vote_action.trigger()
+        page = window.session_page
         self.assertEqual(page.offset_spin.value(), -2000)
 
         field = page.offset_spin.lineEdit()
@@ -169,7 +169,7 @@ class LanguageAndSettingsTests(unittest.TestCase):
         page.targets_combo.setCurrentIndex(page.targets_combo.findText("Анна"))
         self.assertEqual(page.offset_spin.value(), -1537)
         worker = window.finish_off_worker = Mock()
-        page.start_button.click()
+        page.finish_button.click()
         worker.start_voting.assert_called_once_with(live, "Анна", -1537)
         page.set_schedule(time.monotonic() + 20)
         self.switch_language("en")
@@ -177,11 +177,11 @@ class LanguageAndSettingsTests(unittest.TestCase):
         worker.stop_voting.assert_not_called()
         page.stop_button.click()
         self.assertEqual(page.offset_spin.value(), -1537)
-        window.finish_off_action.trigger()
+        window.fast_vote_action.trigger()
         self.assertEqual(page.offset_spin.value(), -1537)
 
         window.anti_afk_action.trigger()
-        window.finish_off_action.trigger()
+        window.fast_vote_action.trigger()
         self.assertEqual(page.offset_spin.value(), -2000)
         self.assertEqual(page.targets_combo.currentIndex(), -1)
         self.assertEqual(window.settings_store.load()["finish_off_offset_ms"], -4174)

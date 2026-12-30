@@ -1,4 +1,6 @@
 import os
+from pathlib import Path
+import tempfile
 import threading
 import time
 import unittest
@@ -229,6 +231,14 @@ class WorkerTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
         cls.app.setQuitOnLastWindowClosed(False)
 
+    def make_window(self):
+        workspace = tempfile.TemporaryDirectory()
+        self.addCleanup(workspace.cleanup)
+        paths = patch("core.paths.get_app_data_dir", return_value=Path(workspace.name))
+        paths.start()
+        self.addCleanup(paths.stop)
+        return MainWindow()
+
     def process_until(self, condition, timeout=1):
         limit = time.monotonic() + timeout
         while not condition() and time.monotonic() < limit:
@@ -376,7 +386,7 @@ class WorkerTests(unittest.TestCase):
             def stop_thread(self):
                 pass
 
-        window = MainWindow()
+        window = self.make_window()
         self.assertEqual(window.session_page.interval_spin.value(), 200)
         self.assertEqual(window.anti_afk_page.interval_spin.singleStep(), 20)
         worker = BusyWorker(window.client)
@@ -393,7 +403,7 @@ class WorkerTests(unittest.TestCase):
         self.assertFalse(window._closing_clients)
 
     def test_window_remains_responsive_while_session_cleanup_is_blocked(self):
-        window = MainWindow()
+        window = self.make_window()
         window.show()
         started = threading.Event()
         release = threading.Event()
@@ -418,7 +428,7 @@ class WorkerTests(unittest.TestCase):
             close.assert_called_once()
 
     def test_window_opens_find_freeze_and_drops_old_candidates_on_party_change(self):
-        window = MainWindow()
+        window = self.make_window()
         snapshot = LogPageParser.parse(page([
             system("58:50", "Наступила ночь. Ход босса."),
             system("58:52", "Босс Борис морозит Анна."),

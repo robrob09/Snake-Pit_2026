@@ -1,6 +1,7 @@
 from argparse import ArgumentParser
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
+from contextlib import closing
 from dataclasses import replace
 from datetime import datetime
 from difflib import SequenceMatcher
@@ -624,7 +625,7 @@ def _verify(task):
 def _saved_results(args):
     db_path = (args.corpus / "manifest.sqlite3").resolve()
     case_map = json.loads(args.cases.read_text(encoding="utf-8")) if args.cases.is_file() else {}
-    with sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True) as db:
+    with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)) as db:
         db.execute("BEGIN")
         status = dict(db.execute("SELECT status, count(*) FROM logs GROUP BY status"))
         day_status = dict(db.execute("SELECT status, count(*) FROM days GROUP BY status"))

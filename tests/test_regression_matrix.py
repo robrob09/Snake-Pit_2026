@@ -258,8 +258,8 @@ class FinishOffCaptionMatrix(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, patch("ui.main_window.get_user_data_path", side_effect=lambda name: Path(folder) / name), patch.object(MainWindow, "_ensure_user_json_defaults"):
             window = MainWindow()
             window._set_session_shell(True)
-            window._switch_app_mode("finishoff")
-            page = window.finish_off_page
+            window._switch_app_mode("prefire")
+            page = window.session_page
             self.addCleanup(window.client.close)
             self.addCleanup(window.deleteLater)
             messages = (

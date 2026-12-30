@@ -107,6 +107,8 @@ def _clean_phrase(text):
 class CriticalDecisionDetector:
     """Consume only observed rows; preserve raw evidence and alert revisions."""
 
+    collapse_check_repeats = True
+
     def __init__(self, players=()):
         self.base = CriticalInfoDetector(players)
         self.players = tuple(players)
@@ -435,6 +437,15 @@ class CriticalDecisionDetector:
             # check: «мир, прова» and «прова, чиж».
             text = re.sub(r",\s*(?=(?:прова|проверка)(?:\s*$|[.!;,]))", " ", text)
             text = re.sub(r"(?<=прова),\s*(?=(?:" + RESULT_FORMS + r")(?:\s*$|[.!;,]))", " ", text)
+            # A comma can separate the subject of an explicit check from
+            # its result. Require a complete result clause and a roster name
+            # so plain vocatives and unrelated clauses remain separate.
+            if "," in text and CHECK_WORD.search(text):
+                prefix, suffix = text.rsplit(",", 1)
+                result = _clean_phrase(suffix)
+                subject = _clean_phrase(CHECK_WORD.sub(" ", prefix.rsplit(",", 1)[-1]))
+                if subject in self.base.players and RESULT_LAST.fullmatch(result):
+                    text = prefix + " " + suffix
             for clause in re.split(r"[,;.!]+", text):
                 clause = _clean_phrase(clause)
                 if not clause or re.search(r"\bне\s+(?:прова|проверка)\b", clause):
@@ -557,7 +568,8 @@ class CriticalDecisionDetector:
             meaning = (kind.endswith("denial") or kind in DENIAL_KINDS or kind in {"role_dispute", "role_retraction"},
                        tuple((cue.family, cue.negated) for cue in signal.result_cues), signal.origin)
             previous = self.latest_notices.get(group)
-            if previous and previous[0] == self.turn and previous[1] == meaning:
+            repeated = previous and previous[0] == self.turn and previous[1] == meaning
+            if repeated and (self.collapse_check_repeats or group[1] != "check"):
                 old = previous[2]
                 if old.level == "high" or signal.level != "high":
                     return replace(signal, level="context", linked_index=old.event_index,

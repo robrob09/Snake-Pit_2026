@@ -48,6 +48,7 @@ class TargetQueueTable(FormTable):
         self._targets = []
         self._current_index = -1
         self._completed_count = 0
+        self._completed = None
         self._removable = True
         self._interaction_blocked = False
         self._blocked_tooltip = ""
@@ -96,9 +97,11 @@ class TargetQueueTable(FormTable):
         self._retranslate()
 
     def set_queue_config(self, targets):
+        self._completed = None
         self._render(targets, current_index=-1, completed_count=0)
 
     def set_queue_state(self, queue_state):
+        self._completed = queue_state.get("completed")
         self._render(
             queue_state.get("queue", []),
             current_index=queue_state.get("current_index", -1),
@@ -136,7 +139,8 @@ class TargetQueueTable(FormTable):
             item.setFlags(Qt.ItemIsEnabled)
             item.setToolTip(target)
             font = QFont(self.font())
-            if row < completed_count:
+            completed = row in self._completed if self._completed is not None else row < completed_count
+            if completed:
                 font.setItalic(True)
                 item.setForeground(QColor("#8a8a8a"))
                 item.setBackground(QColor("#f7f7f7"))

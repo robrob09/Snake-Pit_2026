@@ -355,6 +355,29 @@ class LiveLogUiTests(unittest.TestCase):
         self.assertEqual(emphasized(document.lastBlock().previous()), ["Даша", "Лера", "−7"])
         self.assertEqual(emphasized(document.lastBlock()), ["Даша", "Лера", "Иван"])
 
+    def test_only_important_reacts_to_later_messages_and_restores_every_row(self):
+        rows = ("01:00 [Даша] привет", "01:01 [Лера] я комиссар", "01:02 [Фёдор] я в морозе")
+        self.show(game(*rows))
+        check = self.page.important_only
+        self.assertFalse(check.isChecked())
+        original = self.page.transcript.toPlainText()
+        self.assertIn("привет", original)
+        check.click()
+        self.assertNotIn("привет", self.page.transcript.toPlainText())
+        self.assertIn("я комиссар", self.page.transcript.toPlainText())
+        self.assertIn("я в морозе", self.page.transcript.toPlainText())
+        self.show(game(*rows, "01:03 [Иван] привет", "01:04 [Лера] проверка Борис маф"))
+        self.assertIn("проверка Борис маф", self.page.transcript.toPlainText())
+        self.assertNotIn("привет", self.page.transcript.toPlainText())
+        check.click()
+        self.assertTrue(self.page.transcript.toPlainText().startswith(original))
+        self.assertEqual(self.page.transcript.toPlainText().count("привет"), 2)
+        check.click()
+        self.show(game("01:00 [Иван] привет", game_id="102"))
+        self.assertTrue(self.page.transcript.document().isEmpty())
+        check.click()
+        self.assertIn("Иван", self.page.transcript.toPlainText())
+
     def test_roster_display_options_and_status_changes_do_not_touch_feed(self):
         names = ("Лёд", "Тихий Лис", *PLAYERS[2:])
         rows = (hit("Лёд", 20, actor="Тихий Лис"), "00:21 [Тихий Лис] Всем привет")
@@ -479,7 +502,9 @@ class LiveLogUiTests(unittest.TestCase):
                 splitter = self.page.splitter
                 cards = tuple(self.page._player_rows.values())
                 total = sum(splitter.sizes())
-                splitter.setSizes([total // 4, total - total // 4])
+                # On wide displays all 22 players can fit in a quarter of the
+                # splitter. Exercise overflow at the smallest open roster size.
+                splitter.setSizes([1, total])
                 self.app.processEvents()
                 small = splitter.sizes()
                 self.assertGreater(self.page.roster_scroll.verticalScrollBar().maximum(), 0)
@@ -577,6 +602,26 @@ class LiveLogUiTests(unittest.TestCase):
         self.assertEqual(index.data(PLAYER_ROLE), "")
         self.assertIsNone(index.data(Qt.BackgroundRole))
         self.assertFalse(hasattr(calc, "mark_menu"))
+
+    def test_unread_count_tracks_corrected_important_rows(self):
+        rows = [f"00:15 [Даша] я комиссар {i}" for i in range(80)]
+        log = game(*rows)
+        original = build_live_log(log)
+        messages = tuple(replace(row, important=True) for row in original.messages)
+        self.page.important_only.setChecked(True)
+
+        def display(rows):
+            view = replace(original, messages=rows)
+            self.page.present(LiveLogView((), log.game_id, view, "ready"))
+            self.app.processEvents()
+
+        display(messages[:-1])
+        self.page.transcript.verticalScrollBar().setValue(90)
+        display(messages)
+        self.assertEqual(self.page._unread, 1)
+        display((*messages[:-1], replace(messages[-1], important=False)))
+        self.assertTrue(self.page.jump.isHidden())
+        self.assertEqual(self.page.transcript.verticalScrollBar().value(), 90)
 
     def test_follows_live_messages_preserves_history_position_and_opens_archive_at_end(self):
         lines = [f"00:15 [Даша] Реплика {index}" for index in range(240)]

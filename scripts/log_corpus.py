@@ -328,7 +328,7 @@ def _fetch(db, downloader, pool, args):
 
 
 def status(root):
-    with sqlite3.connect((root / "manifest.sqlite3").resolve().as_uri() + "?mode=ro", uri=True) as db:
+    with closing(sqlite3.connect((root / "manifest.sqlite3").resolve().as_uri() + "?mode=ro", uri=True)) as db:
         for table in ("days", "logs"):
             rows = db.execute(f"SELECT status, count(*) FROM {table} GROUP BY status")
             print(f"{table}: " + ", ".join(f"{name}={count}" for name, count in rows))

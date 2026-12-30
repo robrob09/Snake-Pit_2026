@@ -417,6 +417,17 @@ class FindFreezePage(QWidget):
         footer.addWidget(self.copy_button)
         layout.addLayout(footer)
 
+        recipients = QHBoxLayout()
+        recipients.setSpacing(8)
+        self.address_line = _SummaryLine()
+        self.address_button = QPushButton(QIcon(copy_icon), "")
+        self.address_button.setObjectName("freezeCopy")
+        self.address_button.setIconSize(QSize(20, 20))
+        self.address_button.clicked.connect(lambda: QApplication.clipboard().setText(self.address_line.text()))
+        recipients.addWidget(self.address_line, 1)
+        recipients.addWidget(self.address_button)
+        layout.addLayout(recipients)
+
         self.setStyleSheet("""
             QLabel#freezeBossStatus { color: #243447; }
             QLabel#freezeTurnNotice { color: #243447; font-weight: 700; }
@@ -456,6 +467,9 @@ class FindFreezePage(QWidget):
         self.stale_label.setText(tr("Last known state"))
         self.stale_label.setToolTip(tr("The log is out of date."))
         self.scroll.setAccessibleName(tr("Players"))
+        self.address_line.setAccessibleName(tr("Freeze recipients"))
+        self.address_button.setToolTip(tr("Copy recipients"))
+        self.address_button.setAccessibleName(tr("Copy recipients"))
         self.copy_line.setAccessibleName(tr("Freeze summary"))
         self.copy_button.setToolTip(tr("Copy summary"))
         self.copy_button.setAccessibleName(tr("Copy summary"))
@@ -657,6 +671,17 @@ class FindFreezePage(QWidget):
         self.turn_notice.setVisible(bool(notice))
         self.copy_line.setText(summary)
         self.copy_button.setEnabled(bool(summary))
+        retired = {p.name for p in view.assessment.eliminated} if self.timeline else set()
+        recipients = " ".join(
+            f"to[{name}]" for name, card in results.items()
+            if card[0] in {"possible", "confirmed", "known"} and name not in retired
+        )
+        if self.timeline and view.departure_snapshot:
+            recipients = ""
+        self.address_line.setText(recipients)
+        self.address_button.setEnabled(bool(recipients))
+        self.address_line.setVisible(bool(recipients))
+        self.address_button.setVisible(bool(recipients))
         for name, result in results.items():
             self._cards[name].set_result(*result)
         visible = tuple(results)

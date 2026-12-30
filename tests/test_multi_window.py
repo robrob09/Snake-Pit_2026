@@ -19,11 +19,11 @@ from test_log_parser import page, system
 
 from core.freeze import build_freeze_timeline
 from core.log_parser import LogPageParser
-from core.workers import CalcWorker
+from core.workers import CalcWorker, AntiCheckWorker
 from ui.main_window import MainWindow
 
 
-MODES = ("prefire", "finishoff", "antiafk", "antifreeze", "findfreeze", "calc", "livelog")
+MODES = ("prefire", "antifreeze", "antiafk", "findfreeze", "calc", "livelog")
 READ_ONLY = {"findfreeze", "calc", "livelog"}
 
 
@@ -100,7 +100,7 @@ class ModeWindowsTests(unittest.TestCase):
                 self.assertEqual(child.app_mode, second)
                 self.assertTrue(child.mode_actions[second].isChecked())
                 self.assertIn(button.accessibleName(), child.windowTitle())
-                if first not in READ_ONLY and second not in READ_ONLY:
+                if (first == second == "prefire") or {first, second} <= {"antiafk", "antifreeze"}:
                     self.assertIsNone(root.app_mode)
                     self.assertIs(root.stack.currentWidget(), root.mode_picker_page)
                     self.assertIn(root.mode_actions[first].text(), root.mode_picker_page.notice.text())
@@ -170,7 +170,7 @@ class ModeWindowsTests(unittest.TestCase):
         self.assertEqual(root.app_mode, "antifreeze")
         child = self.open_picker()
         self.assertFalse(any(card.isChecked() for card in child.mode_picker_page.buttons.values()))
-        child.mode_picker_page.buttons["finishoff"].click()
+        child.mode_picker_page.buttons["antiafk"].click()
         self.assertIs(root.stack.currentWidget(), root.mode_picker_page)
         self.assertTrue(previous.isChecked())
         self.assertTrue(root.mode_picker_page.notice.isVisible())
@@ -182,19 +182,19 @@ class ModeWindowsTests(unittest.TestCase):
         QTest.keyClick(previous, Qt.Key_Return)
         self.assertEqual(root.app_mode, "antifreeze")
         self.assertIs(child.stack.currentWidget(), child.mode_picker_page)
-        self.assertTrue(child.mode_picker_page.buttons["finishoff"].isChecked())
+        self.assertTrue(child.mode_picker_page.buttons["antiafk"].isChecked())
         root.modes_button.click()
         self.assertIs(root.mode_picker_page.focusWidget(), previous)
         self.assertTrue(previous.isChecked())
         child.close()
 
-    def test_top_menu_and_picker_transfer_game_modes_in_200_window_contexts(self):
+    def test_top_menu_and_picker_transfer_action_groups_across_window_contexts(self):
         root = self.window
         root._switch_app_mode("calc")
         observer = self.open_picker()
         positions = ((16, 16), (32, 24), (61, 40), (105, 68), (128, 88))
         sizes = ((640, 360), (683, 512), (980, 720), (1280, 800), (1440, 900))
-        for mode in MODES[:4]:
+        for mode in MODES[:3]:
             opened = self.open_picker()
             opened.mode_picker_page.buttons[mode].click()
             for locale, position, size in product(("en", "ru"), positions, sizes):
@@ -269,7 +269,8 @@ class ModeWindowsTests(unittest.TestCase):
                     self.assertTrue(window._workers_enabled)
                 self.assertIsNone(child.log_worker)
                 self.assertIsNone(other.log_worker)
-                child.finish_off_action.trigger()
+                child.fast_vote_action.trigger()
+                self.assertIsNotNone(child.fast_worker)
                 self.assertIsNotNone(child.finish_off_worker)
                 root.logout_button.click()
                 self.assertIsNone(child.finish_off_worker)
@@ -368,8 +369,8 @@ class ModeWindowsTests(unittest.TestCase):
             QTest.mouseClick(menu, Qt.LeftButton, pos=menu.actionGeometry(action).center())
             self.assertEqual(child.app_mode, "antifreeze")
             self.assertFalse(child.help_dialog.isVisible())
-            self.assertEqual(guide.isVisible(), mode in READ_ONLY)
-            if mode not in READ_ONLY:
+            self.assertEqual(guide.isVisible(), mode in READ_ONLY or mode == "prefire")
+            if mode in {"antiafk", "antifreeze"}:
                 self.assertIs(root.stack.currentWidget(), root.mode_picker_page)
                 self.assertTrue(root.mode_picker_page.notice.isVisible())
             child.on_open_user_guide()
@@ -474,6 +475,64 @@ class ModeWindowsTests(unittest.TestCase):
         self.assertEqual(set(worker._requests), {right._window_id})
         self.assertEqual(right.calc_page._view.game_id, "101")
 
+    def test_vote_and_chat_actions_coexist_and_the_shared_key_stops_both(self):
+        root = self.window
+        child = self.open_picker()
+        child.mode_picker_page.buttons["antifreeze"].click()
+        self.assertEqual((root.app_mode, child.app_mode), ("prefire", "antifreeze"))
+        self.assertIsNot(root.session_page, child.anti_freeze_page)
+        root.fast_worker, child.anti_freeze_worker = Mock(), Mock()
+        child.anti_check_worker = Mock()
+        child.anti_check_worker.stop_sending.side_effect = lambda: child._checks_active_changed(False)
+        for worker in (root.fast_worker, child.anti_freeze_worker, child.anti_check_worker):
+            worker.isRunning.return_value = False
+        root.on_fast_active_changed(True)
+        child.on_anti_freeze_active_changed(True)
+        child._checks_active_changed(True)
+        child.anti_freeze_page.stop_button.click()
+        self.assertTrue(root.fast_vote_active)
+        self.assertTrue(child.anti_check_active)
+        child.anti_check_worker.stop_sending.assert_not_called()
+        child.on_anti_freeze_active_changed(True)
+        root.on_emergency_triggered()
+        root.fast_worker.stop_voting.assert_called_once()
+        child.anti_check_worker.stop_sending.assert_called_once()
+        self.assertEqual(child.anti_freeze_worker.stop_sending.call_count, 2)
+        self.assertFalse(root._has_active_process() or child._has_active_process())
+        child.close()
+
+    def test_check_form_defaults_and_exact_excluded_names(self):
+        window = self.window
+        window._switch_app_mode("antifreeze")
+        window.on_game_state(dict(game_state(), players=["Даша", "Даша 2", "Мягкий знак"]))
+        page = window.anti_freeze_page
+        self.assertTrue(page.include_whispers.isChecked())
+        self.assertFalse(page.include_before.isChecked())
+        page.include_before.click()
+        page.include_whispers.click()
+        page.excluded_input.setText(" дАША 2, Даша 2 ")
+        page._populate_exclusions()
+        self.assertEqual([a.isChecked() for a in page.roster_menu.actions()], [False, True, False])
+        page.roster_menu.actions()[2].trigger()
+        page.reply_input.setText("  MAF  ")
+        worker = window.anti_check_worker = AntiCheckWorker(Mock())
+        worker.update_game_state(window.last_game_state)
+        worker.active_changed.connect(window._checks_active_changed)
+        page.check_start.click()
+        options = worker._session.options
+        self.assertEqual(options.excluded, {"даша 2", "мягкий знак"})
+        self.assertEqual((options.phrase, options.before, options.whispers), ("MAF", True, False))
+        self.assertFalse(page.excluded_input.isEnabled())
+        self.assertFalse(page.exclusions_button.isEnabled())
+        self.assertTrue(window._has_active_process())
+        page.check_stop.click()
+        self.assertIsNone(worker._session)
+        self.assertTrue(page.excluded_input.isEnabled())
+        window._switch_app_mode("livelog")
+        window._switch_app_mode("antifreeze")
+        self.assertEqual(set(page._excluded_names()), options.excluded)
+        self.assertFalse(page.check_stop.isEnabled())
+
     def test_shared_hotkey_stops_the_active_window(self):
         root = self.window
         child = self.open_picker()
@@ -514,11 +573,16 @@ class ModeWindowsTests(unittest.TestCase):
                 child = self.open_picker()
                 self.assertTrue(root.anti_freeze_active)
                 self.assertIs(root.anti_freeze_worker, worker)
-                child.mode_picker_page.buttons["finishoff"].click()
+                child.mode_picker_page.buttons["prefire"].click()
+                self.assertTrue(root.anti_freeze_active)
+                self.assertIs(root.anti_freeze_worker, worker)
+                self.assertIsNotNone(child.fast_worker)
+                self.assertIsNotNone(child.finish_off_worker)
+                child.mode_picker_page.buttons["antiafk"].click()
                 self.assertIs(root.stack.currentWidget(), root.mode_picker_page)
                 self.assertFalse(root.anti_freeze_active)
                 self.assertIsNone(root.anti_freeze_worker)
-                self.assertIsNotNone(child.finish_off_worker)
+                self.assertIsNotNone(child.anti_afk_worker)
             finally:
                 release.set()
                 self.assertTrue(worker.wait(1800))

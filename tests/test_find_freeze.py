@@ -336,6 +336,10 @@ class FindFreezePageTests(unittest.TestCase):
         self.assertFalse(widget.copy_button.icon().isNull())
         QTest.mouseClick(widget.copy_button, Qt.LeftButton)
         self.assertEqual(self.app.clipboard().text(), summary)
+        self.assertEqual(widget.address_line.text(), "to[Борис] to[Глеб] to[Даша] to[Егор]")
+        QTest.mouseClick(widget.address_button, Qt.LeftButton)
+        self.assertEqual(self.app.clipboard().text(), widget.address_line.text())
+        self.assertEqual(widget.copy_line.text(), summary)
 
         known = [
             BOSS, system("58:45", "Босс Борис морозит Вера."), system("58:46", "Ход мафии."),
@@ -491,6 +495,7 @@ class FindFreezePageTests(unittest.TestCase):
         widget.set_timeline(twilight_prefix(log, kind="turn", turn=2, public_only=False))
         self.assertEqual(picker.currentText(), "Ход 2")
         self.assertEqual(widget.copy_line.text(), "Точный мороз: [musordrop]")
+        self.assertEqual(widget.address_line.text(), "to[musordrop]")
         widget.set_timeline(twilight_prefix(log, clock="29:09", public_only=False))
         self.assertEqual(picker.currentText(), "Ход 3 (предстоящий)")
         self.assertIn("[Тоши4]", widget.copy_line.text())
@@ -512,6 +517,8 @@ class FindFreezePageTests(unittest.TestCase):
         self.assertFalse(widget._cards["Анна"].isHidden())
         widget.set_timeline(history(rows, street="Сумеречный переулок", roles="босс, мафия"))
         self.assertEqual(widget.copy_line.text(), "Честный житель был в морозе: [Анна] (гибель в морозе)")
+        self.assertFalse(widget.address_line.text())
+        self.assertFalse(widget.address_button.isEnabled())
         self.assertTrue(widget._cards["Вера"].isHidden())
         self.assertEqual(widget._cards["Анна"].property("freezeState"), "confirmed")
 
@@ -580,8 +587,10 @@ class FindFreezePageTests(unittest.TestCase):
         widget.set_timeline(twilight_prefix(log, clock="28:40", kind="day_hit"))
         self.assertEqual(widget.boss_status.text(), "Босс сходил")
         self.assertEqual(widget.copy_line.text(), "Точный мороз: [musordrop]")
+        self.assertEqual(widget.address_line.text(), "to[musordrop]")
         widget.set_timeline(twilight_prefix(log, clock="28:49"))
         self.assertEqual(widget.copy_line.text(), "Точный мороз: [musordrop]")
+        self.assertEqual(widget.address_line.text(), "to[musordrop]")
         self.assertEqual(widget.grid.count(), 1)
         self.assertEqual(widget._cards["musordrop"].property("freezeState"), "confirmed")
 

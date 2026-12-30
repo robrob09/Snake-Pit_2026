@@ -10,16 +10,15 @@ from .language import MODE_NAMES, MessageLabel
 
 
 _DESCRIPTIONS = {
-    "prefire": "Vote for a target or a queue.",
-    "finishoff": "Time a vote for late in the day.",
+    "prefire": "Vote immediately or near turn end.",
     "antiafk": "Send messages on a timer.",
-    "antifreeze": "Repeat a single message.",
+    "antifreeze": "AntiFreeze and replies to checks.",
     "findfreeze": "Freeze candidates and turn history.",
     "calc": "Track lives in Twilight Alley.",
     "livelog": "Party messages, lives and freeze.",
 }
 _GROUPS = (
-    ("Game modes", ("prefire", "finishoff", "antiafk", "antifreeze")),
+    ("Game modes", ("prefire", "antifreeze", "antiafk")),
     ("Game analysis", ("findfreeze", "calc", "livelog")),
 )
 
@@ -46,10 +45,6 @@ class _ModeIcon(QWidget):
             painter.drawEllipse(QRectF(10, 10, 4, 4))
             for x1, y1, x2, y2 in ((12, 2, 12, 6), (12, 18, 12, 22), (2, 12, 6, 12), (18, 12, 22, 12)):
                 painter.drawLine(x1, y1, x2, y2)
-        elif self.mode == "finishoff":
-            painter.drawEllipse(QRectF(3, 3, 18, 18))
-            painter.drawLine(12, 7, 12, 12)
-            painter.drawLine(12, 12, 16, 14)
         elif self.mode == "antiafk":
             painter.drawRoundedRect(QRectF(3, 4, 18, 13), 3, 3)
             painter.drawPolyline(QPointF(7, 17), QPointF(7, 21), QPointF(11, 17))

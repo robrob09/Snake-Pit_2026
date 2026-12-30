@@ -1,5 +1,6 @@
 """The offline roster-based research index covers public day and night rows."""
 
+from contextlib import closing
 from pathlib import Path
 import sqlite3
 from types import SimpleNamespace
@@ -58,7 +59,7 @@ class OfflinePoliceUtteranceTests(unittest.TestCase):
         self.assertEqual(rows[0][5], "day")
 
     def test_summary_separates_immediate_and_retroactive_check_candidates(self):
-        with sqlite3.connect(":memory:") as db:
+        with closing(sqlite3.connect(":memory:")) as db:
             db.execute("ATTACH DATABASE ':memory:' AS candidates")
             db.execute("CREATE TABLE utterances(game_id,source_index,kind,final_role_proxy,phase,since_boundary,check_word,result_word)")
             db.execute("CREATE TABLE candidates.signals(game_id,source_index,detected_index,kind)")

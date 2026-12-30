@@ -422,6 +422,9 @@ class MafiaClient:
             "party_id": presence["party_id"],
             "location": presence["location"],
             "players": self._extract_players(payload),
+            # The game's userlist maps G.b, G.r and G.y to blue, red and
+            # yellow private-message envelopes respectively.
+            "team_envelopes": GamePageParser.team_envelopes(payload) if presence["in_party"] else {},
             "ping_ms": receipt.rtt_ms,
             "session_lost": False,
         }
@@ -470,6 +473,11 @@ class MafiaClient:
             "game_id": party_id,
             "role": vote_state.get("role", ""),
             "own_status": vote_state.get("own_status") if party_id else None,
+            "visible_roles": vote_state.get("visible_roles", {}),
+            "own_name": vote_state.get("own_name", ""),
+            "team_envelopes": presence_state.get("team_envelopes", {}),
+            "statuses": vote_state.get("statuses", {}),
+            "vote_revision": vote_state.get("revision"),
             "options": vote_state.get("options", []),
             "can_vote": vote_state.get("can_vote", False),
             "vote_phase": vote_state.get("vote_phase", ""),
