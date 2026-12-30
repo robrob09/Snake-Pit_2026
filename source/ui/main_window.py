@@ -10,12 +10,15 @@ from PyQt5.QtGui import QDesktopServices, QIcon, QKeySequence
 from PyQt5.QtWidgets import (
     QAction,
     QActionGroup,
+    QAbstractSpinBox,
     QApplication,
+    QComboBox,
     QFileDialog,
     QHBoxLayout,
     QMainWindow,
     QMessageBox,
     QShortcut,
+    QScrollArea,
     QSizePolicy,
     QToolButton,
     QWidget,
@@ -23,6 +26,7 @@ from PyQt5.QtWidgets import (
 
 from core.anti_check import CHAT_LIMIT
 from core.critical_phrases import name_key
+from core.day_watch import DayWatchWorker
 from core.auth_store import AuthStore
 from core.client import MafiaClient
 from core.freeze_monitor import FreezePartyView, FreezeRequest
@@ -48,7 +52,7 @@ from .auth_page import AuthPage
 from .calc_page import CalcPage
 from .controls import PageStack, resize_to_screen
 from .find_freeze_page import FindFreezePage
-from .finish_off_page import FinishOffPage
+from .vote_assist_page import VoteAssistPage
 from .game_status import set_game_status
 from .help_dialog import HelpDialog
 from .language import LANGUAGES, MODE_NAMES, Language
@@ -59,12 +63,12 @@ from .party_sound import PartyStartSound
 
 _ACTION_WORKERS = {
     "prefire": "fast_worker", "finishoff": "finish_off_worker", "antiafk": "anti_afk_worker",
-    "antifreeze": "anti_freeze_worker", "anticheck": "anti_check_worker",
+    "antifreeze": "anti_freeze_worker", "anticheck": "anti_check_worker", "daywatch": "day_watch_worker",
 }
 
 
 _MODE_WORKERS = {
-    "prefire": ("prefire", "finishoff"),
+    "prefire": ("prefire", "finishoff", "daywatch"),
     "antifreeze": ("antifreeze", "anticheck"),
     "antiafk": ("antiafk",),
 }
@@ -136,6 +140,8 @@ class MainWindow(QMainWindow):
         self._freeze_view = "", None, False
         self.fast_worker = None
         self.finish_off_worker = None
+        self.day_watch_worker = None
+        self._watch_modes = set()
         self.anti_afk_worker = None
         self.anti_freeze_worker = None
         self.anti_check_worker = None
@@ -247,12 +253,15 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self.stack)
         self.auth_page = AuthPage(self.language)
         self.mode_picker_page = ModePickerPage(self.language)
-        self.session_page = FinishOffPage(self.icon_paths, self.language)
+        self.session_page = VoteAssistPage(self.icon_paths, self.language)
         self.session_page.vote_safety = self.vote_safety
         self.anti_afk_page = AntiAfkPage(
             messages_path=str(self.anti_afk_messages_path), language=self.language,
         )
         self.anti_freeze_page = AntiFreezePage(self.language)
+        self.anti_freeze_page.vote_safety = self.vote_safety
+        self.anti_freeze_page.stop_list.changed.connect(self._refresh_protection_views)
+        self.session_page.stop_list.changed.connect(self._refresh_protection_views)
         self.find_freeze_page = FindFreezePage(self.icon_paths["copy"], self.language)
         self.calc_page = CalcPage(self.language)
         self.live_log_page = LiveLogPage(self.language, self.player_marks)
@@ -271,10 +280,12 @@ class MainWindow(QMainWindow):
         self.session_page.interval_changed.connect(self.on_interval_changed)
         self.session_page.start_requested.connect(self.on_start_requested)
         self.session_page.stop_requested.connect(self.on_stop_requested)
-        self.session_page.reset_requested.connect(self.on_reset_requested)
         self.session_page.emergency_setup_requested.connect(self.on_setup_emergency_key)
-        self.session_page.mode_switched.connect(self.on_mode_switched)
         self.session_page.finish_requested.connect(self.on_finish_off_start_requested)
+        self.session_page.sequence_stop_requested.connect(self._stop_sequence)
+        self.session_page.finish_stop_requested.connect(self._stop_finish)
+        self.session_page.watch_requested.connect(self._start_day_watch)
+        self.session_page.watch_stop_requested.connect(self._stop_day_watch)
         self.anti_afk_page.interval_changed.connect(self.on_interval_changed)
         self.anti_afk_page.start_requested.connect(self.on_anti_afk_start_requested)
         self.anti_afk_page.stop_requested.connect(self.on_stop_requested)
@@ -509,6 +520,16 @@ class MainWindow(QMainWindow):
             }
             QCheckBox#rememberMe::indicator:checked { background: #ddecff; border-color: #5681b6; }
             QCheckBox#rememberMe::indicator:disabled { background: #e8edf4; }
+            QCheckBox { spacing: 7px; background: transparent; }
+            QCheckBox::indicator {
+                width: 15px;
+                height: 15px;
+                border: 1px solid #859ab4;
+                border-radius: 4px;
+                background: #ffffff;
+            }
+            QCheckBox::indicator:checked { background: #ddecff; border-color: #5681b6; }
+            QCheckBox::indicator:disabled { background: #e8edf4; border-color: #b6c1ce; }
             QPushButton {
                 min-height: 30px;
                 border: 1px solid #b8c5d7;
@@ -772,6 +793,9 @@ class MainWindow(QMainWindow):
             QCheckBox#rememberMe::indicator:checked {{
                 image: url("{self.icon_paths['select']}");
             }}
+            QCheckBox::indicator:checked {{
+                image: url("{self.icon_paths['select']}");
+            }}
             QComboBox::down-arrow {{
                 image: url("{self.icon_paths['combobox']}");
                 width: 12px;
@@ -800,7 +824,75 @@ class MainWindow(QMainWindow):
                 image: none;
             }}
         """
-        self.setStyleSheet(base_style + icon_style)
+        compact_style = """
+            QMainWindow { background: #e9efee; color: #233b40; }
+            QFrame#sessionBlock {
+                background: #fbfdfc;
+                border: 1px solid #cddbd8;
+                border-radius: 12px;
+            }
+            QLabel#sectionTitle {
+                color: #21443f;
+                font-size: 15px;
+                font-weight: 600;
+            }
+            QLabel#subtleText { color: #516761; }
+            QPushButton {
+                min-height: 23px;
+                padding: 3px 10px;
+                border-radius: 7px;
+                border: 1px solid #bdceca;
+                background: #f3f8f6;
+                color: #29443f;
+            }
+            QPushButton:hover { background: #e6f1ed; }
+            QPushButton:pressed { background: #d7e8e1; }
+            QPushButton#primaryButton {
+                background: #176b61;
+                color: white;
+                border-color: #14594f;
+                font-weight: 600;
+            }
+            QPushButton#primaryButton:hover { background: #145e55; }
+              QPushButton#primaryButton:disabled, QPushButton#primaryButton:disabled:hover {
+                  background: #e4ebe7; border-color: #cbd9d1; color: #78897f;
+              }
+            QPushButton#dangerButton { background: #a63d48; border-color: #92333d; color: white; }
+            QPushButton#dangerButton:hover { background: #91323c; }
+              QPushButton#dangerButton:disabled, QPushButton#dangerButton:disabled:hover {
+                  background: #e4ebe7; border-color: #cbd9d1; color: #78897f;
+              }
+            QPushButton#protectionButton:checked {
+                background: #d9eee5; border-color: #8ebba6; color: #245c45;
+            }
+            QPushButton#protectionButton:!checked {
+                background: #f9e9d4; border-color: #d5ad76; color: #754719;
+            }
+            QPushButton#playerChip {
+                min-height: 20px; padding: 2px 6px; border-radius: 7px;
+                background: #e7f2ee; border-color: #c1d9ce; color: #285447;
+            }
+            QPushButton:disabled {
+                background: #e9eeec; color: #788782; border-color: #d3ddda;
+            }
+            QLineEdit, QComboBox, QSpinBox {
+                min-height: 25px; padding-top: 2px; padding-bottom: 2px;
+                border-color: #bdceca; border-radius: 7px;
+                selection-background-color: #277c70;
+            }
+            QCheckBox, QCheckBox:hover, QCheckBox:pressed, QCheckBox:focus {
+                background: transparent; border: 1px solid transparent;
+                padding: 2px; spacing: 7px; color: #29443f;
+            }
+            QCheckBox::indicator { background: white; border: 1px solid #829c92; }
+            QCheckBox::indicator:checked { background: #d5eadf; border-color: #54856f; }
+            QScrollBar:vertical { width: 9px; background: transparent; margin: 0; }
+            QScrollBar::handle:vertical { background: #b7c9c2; border-radius: 4px; min-height: 24px; }
+            QScrollBar::handle:vertical:disabled { background: transparent; }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }
+        """
+        self.setStyleSheet(base_style + icon_style + compact_style)
 
     def _set_session_shell(self, active):
         self._session_active = active
@@ -888,7 +980,7 @@ class MainWindow(QMainWindow):
 
     def _has_active_process(self):
         return (
-            self.fast_vote_active or self._finish_off_vote is not None or self.anti_afk_active
+            self.fast_vote_active or self._finish_off_vote is not None or bool(self._watch_modes) or self.anti_afk_active
             or self.anti_freeze_active or self.anti_check_active
         )
 
@@ -1063,9 +1155,12 @@ class MainWindow(QMainWindow):
 
         if mode == "prefire":
             self.session_page.targets_combo.hidePopup()
-            self.session_page.target_mode_combo.hidePopup()
+            self.session_page.finish_target_combo.hidePopup()
             if self.fast_worker is not None and self.fast_vote_active:
                 self.fast_worker.stop_voting(status_text)
+            if self.day_watch_worker is not None:
+                self.day_watch_worker.disarm(reason=status_text)
+            self._watch_modes.clear()
             self.fast_vote_active = False
             if self.finish_off_worker is not None and self._finish_off_vote is not None:
                 self.finish_off_worker.stop_voting()
@@ -1220,6 +1315,13 @@ class MainWindow(QMainWindow):
             if self._owner.log_worker is not None:
                 self._owner.log_worker.game_state.connect(worker.update_game_state, Qt.DirectConnection)
             handlers = ((worker.plan_changed, self.on_finish_off_plan_changed), (worker.vote_finished, self.on_finish_off_vote_finished))
+        elif mode == "daywatch":
+            worker = DayWatchWorker(self.client, self.vote_safety)
+            worker.update_game_state(self.last_game_state)
+            if self._owner.log_worker is not None:
+                self._owner.log_worker.game_state.connect(worker.update_game_state, Qt.DirectConnection)
+            handlers = ((worker.state_changed, self._on_day_watch_state),
+                        (worker.voted, self.on_vote_done), (worker.error, self.on_worker_error))
         elif mode == "antiafk":
             worker = AntiAfkWorker(self.client)
             handlers = (
@@ -1333,7 +1435,7 @@ class MainWindow(QMainWindow):
             return
         owner = self._owner
         setattr(self, attr, None)
-        if attr in {"fast_worker", "finish_off_worker", "anti_check_worker"} and owner.log_worker is not None:
+        if attr in {"fast_worker", "finish_off_worker", "day_watch_worker", "anti_check_worker"} and owner.log_worker is not None:
             owner.log_worker.game_state.disconnect(worker.update_game_state)
         owner._retired_workers.add(worker)
         worker.stop_thread()
@@ -1353,6 +1455,7 @@ class MainWindow(QMainWindow):
             self._retire_worker(attr)
         self.fast_vote_active = False
         self._finish_off_vote = None
+        self._watch_modes.clear()
         self.anti_afk_active = False
         self.anti_freeze_active = False
         self.anti_check_active = False
@@ -1415,7 +1518,6 @@ class MainWindow(QMainWindow):
         self.anti_afk_page.set_presence_state(self.last_game_state)
         self.anti_freeze_page.set_presence_state(self.last_game_state)
         self.find_freeze_page.set_presence_state(self.last_game_state)
-        self.session_page.set_available_players([])
         self.session_page.set_fast_status("")
         self.anti_afk_page.set_status("")
         self.anti_freeze_page.set_status("")
@@ -1473,7 +1575,7 @@ class MainWindow(QMainWindow):
             owner.calc_worker.set_interval_ms(value)
 
     def on_start_requested(self, payload):
-        if self.app_mode != "prefire" or self._finish_off_vote is not None or self.fast_vote_active:
+        if self.app_mode != "prefire" or self.fast_vote_active:
             return
         if self.fast_worker is None:
             self.session_page.set_fast_status("Prefire is unavailable.", is_error=True)
@@ -1505,24 +1607,25 @@ class MainWindow(QMainWindow):
         if self.fast_worker.start_voting(
             mode, targets, self.last_game_state["party_id"],
             actions=payload.get("actions", ()), seconds=payload.get("seconds", 6),
+            strict_order=payload.get("strict_order", False), repeat=payload.get("repeat", False),
         ) is False:
             self.on_fast_active_changed(False)
             self.session_page.set_fast_status("Select an open day with a fresh log.", is_error=True)
             return
-        self.session_page.set_running(True)
+        self.session_page.set_sequence_running(True)
         if mode in REACTIVE:
             self.session_page.set_fast_status("Watching for new votes.")
         else:
             self._show_waiting_status(self._latest_queue_state.get("next_target", ""))
 
     def on_finish_off_start_requested(self, payload):
-        if self.app_mode != "prefire" or self.fast_vote_active or self._finish_off_vote is not None:
+        if self.app_mode != "prefire" or self._finish_off_vote is not None:
             return
         page = self.session_page
         if self.finish_off_worker is None:
             page.set_status("FinishOff is unavailable.", is_error=True)
             return
-        if not page._can_finish() or payload["target"] != page.targets_combo.currentText():
+        if not page._can_finish() or payload["target"] != page.finish_target_combo.currentText():
             return
         if page.turn_key == self.client.finish_off_turn:
             page.lock_turn()
@@ -1531,8 +1634,37 @@ class MainWindow(QMainWindow):
         if vote is not None:
             self._finish_off_vote = vote
             page.set_status("")
-            page.set_running(True)
+            page.set_finish_running(True)
             self._sync_emergency_shortcut_enabled()
+
+    def _stop_sequence(self):
+        if self.fast_worker is not None and self.fast_vote_active:
+            self.fast_worker.stop_voting("Sequence stopped.")
+
+    def _stop_finish(self, reason="Scheduled finish stopped."):
+        if self.finish_off_worker is not None and self._finish_off_vote is not None:
+            self.finish_off_worker.stop_voting()
+        self._finish_off_vote = None
+        self.session_page.set_finish_running(False)
+        self.session_page.set_schedule(None)
+        if reason:
+            self.session_page.set_fast_status(reason)
+        self._sync_emergency_shortcut_enabled()
+
+    def _start_day_watch(self, mode, payload):
+        if self.app_mode != "prefire" or self.day_watch_worker is None:
+            return
+        if not self.day_watch_worker.arm(mode, payload.get("target", ""), payload.get("seconds", 6)):
+            self.session_page.set_watch_state(mode, False, "Select an open day with a fresh log.")
+
+    def _stop_day_watch(self, mode):
+        if self.day_watch_worker is not None:
+            self.day_watch_worker.disarm(mode)
+
+    def _on_day_watch_state(self, mode, active, status):
+        self._watch_modes.add(mode) if active else self._watch_modes.discard(mode)
+        self.session_page.set_watch_state(mode, active, status)
+        self._sync_emergency_shortcut_enabled()
 
     def on_finish_off_plan_changed(self, vote, click_at):
         if self._finish_off_vote is vote and self.session_page.turn_key == vote.turn_key:
@@ -1541,11 +1673,13 @@ class MainWindow(QMainWindow):
     def on_finish_off_vote_finished(self, vote, message, is_error):
         if self._finish_off_vote is vote:
             self._finish_off_vote = None
-            self.session_page.set_running(False)
+            self.session_page.set_finish_running(False)
             page = self.session_page
             if page.turn_key == vote.turn_key:
                 if not is_error or message == FinishOffWorker.ALREADY_VOTED or page.turn_key == self.client.finish_off_turn:
                     page.lock_turn()
+                    if self.day_watch_worker:
+                        self.day_watch_worker.disarm(reason="A vote was sent. Day reactions stopped.")
                 page.set_status(message, is_error=is_error)
             self._sync_emergency_shortcut_enabled()
 
@@ -1693,11 +1827,17 @@ class MainWindow(QMainWindow):
     def on_fast_active_changed(self, active):
         self.fast_vote_active = active
         self._sync_emergency_shortcut_enabled()
-        self.session_page.set_running(active or self._finish_off_vote is not None)
+        self.session_page.set_sequence_running(active)
 
     def _on_fast_status(self, text):
         if text and text != "Prefire started." and not self._success_status_timer.isActive():
             self.session_page.set_fast_status(text)
+
+    def _refresh_protection_views(self):
+        for window in self._owner._windows.values():
+            window.session_page.refresh_stop_list()
+            window.session_page._protection_changed()
+            window.anti_freeze_page.stop_list.refresh(self.vote_safety, self.vote_safety.party)
 
     def _sync_vote_marks(self, party_id):
         if self.app_mode == "prefire" and party_id and party_id == self.vote_safety.party:
@@ -1740,6 +1880,12 @@ class MainWindow(QMainWindow):
         target = payload.get("target", "")
         if not target:
             return
+        if self.client.finish_off_turn == self.session_page.turn_key:
+            self.session_page.lock_turn()
+            if self.day_watch_worker:
+                self.day_watch_worker.disarm(reason="A vote was sent. Day reactions stopped.")
+        if self._finish_off_vote is not None and self.client.finish_off_turn == self._finish_off_vote.turn_key:
+            self._stop_finish("A vote was sent. Scheduled finish cancelled.")
         mode = payload.get("mode", "")
         has_more = payload.get("has_more", True)
         is_final_success = not has_more
@@ -1783,6 +1929,8 @@ class MainWindow(QMainWindow):
         changed_party = previous.get("party_id") != state.get("party_id")
         players = state.get("players", [])
         if changed_party:
+            if was_in_party and (self.fast_vote_active or self._finish_off_vote or self._watch_modes):
+                self._stop_active_process("Party changed. Voting stopped.", preserve_targets=False)
             self._clear_transient_error(restore_status=False)
             self._cancel_status_timers()
             self._last_success_text = ""
@@ -1799,11 +1947,17 @@ class MainWindow(QMainWindow):
         elif self._transient_from_monitor and not state.get("stale"):
             self._clear_transient_error()
         self.last_game_state = state
+        if self._owner.log_worker is None:
+            self.vote_safety.observe(state)
+        self.anti_freeze_page.stop_list.refresh(self.vote_safety, state.get("party_id") or "")
         if self.app_mode == "prefire":
             if self._owner.log_worker is None:
-                self.vote_safety.observe(state)
                 if self.fast_worker:
                     self.fast_worker.update_game_state(state)
+                if self.finish_off_worker:
+                    self.finish_off_worker.update_game_state(state)
+                if self.day_watch_worker:
+                    self.day_watch_worker.update_game_state(state)
             if changed_party:
                 self._sync_vote_marks(state.get("party_id"))
             self.session_page.refresh_stop_list()
@@ -1829,7 +1983,7 @@ class MainWindow(QMainWindow):
             state.get(key) != previous.get(key) for key in (
                 "turn_timing", "stale", "finish_off_acted", "finish_off_targets", "nickname", "own_status"
             )
-        ):
+        ) or state.get("log") is not previous.get("log"):
             self.session_page.set_presence_state(state)
         elif ping_changed:
             set_game_status(self.session_page.in_game_label, state.get("in_game", False), latest_ping)
@@ -1839,7 +1993,7 @@ class MainWindow(QMainWindow):
             timing = self.session_page.turn_timing
             if timing and timing.key[:2] == vote.turn_key[:2] and not state.get("finish_off_targets"):
                 message = FinishOffWorker.DAY_ENDED if vote.is_day else FinishOffWorker.TURN_ENDED
-            self._stop_process_for_mode("prefire", message)
+            self._stop_finish(message)
             self._sync_emergency_shortcut_enabled()
         self._sync_freeze_timeline(state, changed_party=changed_party)
 
@@ -1899,7 +2053,7 @@ class MainWindow(QMainWindow):
         self._clear_transient_error(restore_status=False)
         if self.app_mode == "prefire":
             self.session_page.phase_label.set_message("Game is over.")
-            if self._finish_off_vote is not None:
+            if self._finish_off_vote is not None or self._watch_modes:
                 self._stop_active_process("Stopped.", preserve_targets=True)
                 return
         if self.fast_worker is not None and self.fast_vote_active:
@@ -1957,6 +2111,22 @@ class MainWindow(QMainWindow):
         return True
 
     def eventFilter(self, obj, event):
+        if event.type() == QEvent.Wheel and isinstance(obj, QWidget) and obj.window() is self:
+            control = obj
+            while control and not isinstance(control, (QComboBox, QAbstractSpinBox, QScrollArea)):
+                control = control.parentWidget()
+            if isinstance(control, (QComboBox, QAbstractSpinBox)):
+                area = control.parentWidget()
+                while area and not isinstance(area, QScrollArea):
+                    area = area.parentWidget()
+                if area:
+                    bar = area.verticalScrollBar()
+                    delta = event.pixelDelta().y()
+                    if not delta:
+                        delta = round(event.angleDelta().y() / 120 * bar.singleStep() * 3)
+                    bar.setValue(bar.value() - delta)
+                event.accept()
+                return True
         # Qt can still deliver application events while a window is being destroyed.
         if event.type() == QEvent.KeyPress and getattr(self, "capture_emergency_key", False) and self.isActiveWindow():
             return self._apply_captured_key(event.key())
@@ -2073,6 +2243,10 @@ class MainWindow(QMainWindow):
         self._clear_transient_error(restore_status=False)
         self._cancel_status_timers()
         self._last_success_text = ""
+        if self.app_mode == "prefire":
+            self._stop_process_for_mode("prefire", status_text)
+            self._apply_stopped_ui(status_text, preserve_targets=preserve_targets)
+            return
         if self._finish_off_vote is not None:
             self._stop_process_for_mode("prefire", status_text)
             self._sync_emergency_shortcut_enabled()
@@ -2102,7 +2276,7 @@ class MainWindow(QMainWindow):
             self.session_page.refresh_targets_view()
         else:
             self.session_page.clear_targets(reset_mode=False, clear_status=False)
-        self.session_page.set_running(False)
+        self.session_page.set_sequence_running(False)
         self.fast_vote_active = False
         self._sync_emergency_shortcut_enabled()
         self._latest_queue_state = {}

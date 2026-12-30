@@ -7,7 +7,7 @@ from PyQt5.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPushButton, QSizePo
 from core.finish_off import LIVE_OFFSET_MS, MAX_OFFSET_MS, MIN_OFFSET_MS
 from core.messages import Message
 from core.refresh import REFRESH_STEP_MS
-from core.vote_safety import own_role, phase_choices
+from core.vote_safety import action_for_state, key, own_role, phase_choices
 from core.vote_reactions import REACTIVE, day_open
 
 from .language import MessageLabel
@@ -42,6 +42,8 @@ class FinishOffPage(SessionPage):
         self._role = ""
         self._party_id = ""
         self._state = {}
+        self._all_players = ()
+        self._blocked_selection = ""
         self.vote_safety = None
         super().__init__(icon_paths, language)
 
@@ -54,7 +56,7 @@ class FinishOffPage(SessionPage):
         turn_row.row.addWidget(self.phase_label, 1)
         root.insertWidget(root.indexOf(self.blocks_grid_widget), turn_row)
         self.stop_list = StopList(self.language)
-        self.stop_list.changed.connect(self._sync_start)
+        self.stop_list.changed.connect(self._protection_changed)
         self.target_mode_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.target_mode_combo.setMinimumContentsLength(4)
         self.target_mode_combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
@@ -65,6 +67,7 @@ class FinishOffPage(SessionPage):
         self.phase_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.phase_combo.setMinimumContentsLength(5)
         self.phase_combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.phase_combo.currentIndexChanged.connect(self._refresh_targets)
         self.targets_block.layout().insertWidget(0, self.phase_combo)
         self.seconds_row = QWidget()
         seconds = QHBoxLayout(self.seconds_row)
@@ -113,12 +116,12 @@ class FinishOffPage(SessionPage):
         self.reset_offset_button.setObjectName("secondaryButton")
         self.reset_offset_button.clicked.connect(self._reset_offset)
         buttons.addWidget(self.reset_offset_button)
-        buttons.addStretch(1)
         self.finish_button = QPushButton()
         self.finish_button.setObjectName("secondaryButton")
         self.finish_button.clicked.connect(self._finish_clicked)
         buttons.addWidget(self.finish_button)
         offset_value.addLayout(buttons)
+        offset_value.addStretch(1)
         self.actions_layout.insertWidget(1, self.offset_controls)
         self.form_layout.setContentsMargins(12, 8, 12, 10)
         self.form_layout.setSpacing(5)
@@ -181,6 +184,7 @@ class FinishOffPage(SessionPage):
     def refresh_stop_list(self):
         if self.vote_safety:
             self.stop_list.refresh(self.vote_safety, self._party_id)
+            self._refresh_targets()
             self._sync_start()
 
     def _start_clicked(self):
@@ -215,23 +219,30 @@ class FinishOffPage(SessionPage):
                      and self._state.get("own_status") in (None, "alive")
                      and (mode == "reply" or bool(selected)))
         elif mode == "C":
-            ready = bool(self.queue_targets)
+            ready = bool(self.queue_targets) and not any(
+                self._forbidden(name, action) for name, action in zip(self.queue_targets, self.queue_actions))
         else:
             ready = bool(selected)
         self.start_button.setEnabled(self._can_start() and ready and not blocked)
-        hint = "Already started" if self._running else blocked
+        hint = "Already started" if self._running else blocked or self._blocked_selection
+        if not hint and mode == "C":
+            hint = next((self._forbidden(name, action) for name, action in zip(self.queue_targets, self.queue_actions)
+                         if self._forbidden(name, action)), "")
         if not hint and mode in REACTIVE and not day_open(self._state):
             hint = "Select an open day with a fresh log."
         self.start_button.setToolTip(self.language.text(hint or ""))
 
-    def _forbidden(self, name):
-        return self.vote_safety.snapshot().reason(name) if self.vote_safety and name else ""
+    def _forbidden(self, name, action=None):
+        action = action or (self._selected_action() if self._mode() == "C" else "") or action_for_state(self._state)
+        return self.vote_safety.snapshot().reason(name, action) if self.vote_safety and name else ""
 
     def _sync_control_states(self):
         super()._sync_control_states()
+        self.target_mode_combo.setEnabled(not self._running)
         self._sync_start()
         self.stop_button.setEnabled(self._running)
         mode = self._mode()
+        # The offset belongs to the manual end-of-turn action.
         timed = mode in ("A", "B")
         self.offset_controls.setVisible(timed)
         for field in (self.offset_label, self.offset_spin, self.offset_unit, self.reset_offset_button, self.finish_button):
@@ -263,8 +274,39 @@ class FinishOffPage(SessionPage):
 
     def _set_party_controls_visible(self, visible, *, clear_status=False):
         super()._set_party_controls_visible(visible, clear_status=clear_status)
-        self.stop_list.setVisible(visible)
+        self.stop_list.show()
+        self.target_mode_row_widget.show()
+        self.targets_block.show()
         self.actions_block.show()
+
+    def _on_mode_changed(self):
+        self._blocked_selection = ""
+        super()._on_mode_changed()
+        self._refresh_targets()
+
+    def _on_target_combo_changed(self):
+        self._blocked_selection = ""
+        super()._on_target_combo_changed()
+
+    def _protection_changed(self):
+        self._refresh_targets()
+        self._sync_start()
+
+    def _refresh_targets(self):
+        safety = self.vote_safety.snapshot() if self.vote_safety else None
+        protected_allowed = self._mode() in ("equalize", "follow")
+        action = (self._selected_action() if self._mode() == "C" else "") or action_for_state(self._state)
+        players = tuple(name for name in self._all_players if not safety or (
+            key(name) not in safety.unavailable and (key(name) != safety.own or action == "doctor")
+            and (protected_allowed or not safety.reason(name, action))
+        ))
+        current = tuple(self.targets_combo.itemText(i) for i in range(self.targets_combo.count()))
+        if players != current:
+            selected = self._selected_target()
+            if selected and selected not in players and safety:
+                self._blocked_selection = safety.reason(selected, action)
+            super().set_available_players(players)
+            self._sync_start()
 
     def _render_queue_config(self):
         super()._render_queue_config()
@@ -299,9 +341,8 @@ class FinishOffPage(SessionPage):
         targets = state.get("finish_off_targets", ())
         self._targets = targets
         self.location_label.setVisible(bool(state.get("location")) or not party_id)
-        players = tuple(dict.fromkeys((*targets, *(state.get("players") or ()))))
-        if players != tuple(self.targets_combo.itemText(i) for i in range(self.targets_combo.count())):
-            self.set_available_players(players)
+        self._all_players = tuple(dict.fromkeys((*targets, *(state.get("players") or ()))))
+        self._refresh_targets()
         self.phase_label.set_message(self._phase_message(party_id))
         timing = self.turn_timing
         warning = ""

@@ -510,10 +510,18 @@ class ModeWindowsTests(unittest.TestCase):
         self.assertFalse(page.include_before.isChecked())
         page.include_before.click()
         page.include_whispers.click()
-        page.excluded_input.setText(" дАША 2, Даша 2 ")
-        page._populate_exclusions()
-        self.assertEqual([a.isChecked() for a in page.roster_menu.actions()], [False, True, False])
-        page.roster_menu.actions()[2].trigger()
+        from PyQt5.QtCore import QTimer, Qt
+        from PyQt5.QtWidgets import QApplication
+
+        def select_players():
+            dialog = QApplication.activeModalWidget()
+            dialog.list.item(1).setCheckState(Qt.Checked)
+            dialog.list.item(2).setCheckState(Qt.Checked)
+            dialog.accept()
+
+        QTimer.singleShot(0, select_players)
+        page.exclusions_button.click()
+        self.assertEqual(set(page._excluded_names()), {"даша 2", "мягкий знак"})
         page.reply_input.setText("  MAF  ")
         worker = window.anti_check_worker = AntiCheckWorker(Mock())
         worker.update_game_state(window.last_game_state)
@@ -522,12 +530,12 @@ class ModeWindowsTests(unittest.TestCase):
         options = worker._session.options
         self.assertEqual(options.excluded, {"даша 2", "мягкий знак"})
         self.assertEqual((options.phrase, options.before, options.whispers), ("MAF", True, False))
-        self.assertFalse(page.excluded_input.isEnabled())
+        self.assertFalse(page.reply_input.isEnabled())
         self.assertFalse(page.exclusions_button.isEnabled())
         self.assertTrue(window._has_active_process())
         page.check_stop.click()
         self.assertIsNone(worker._session)
-        self.assertTrue(page.excluded_input.isEnabled())
+        self.assertTrue(page.reply_input.isEnabled())
         window._switch_app_mode("livelog")
         window._switch_app_mode("antifreeze")
         self.assertEqual(set(page._excluded_names()), options.excluded)

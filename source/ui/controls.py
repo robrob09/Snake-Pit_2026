@@ -94,7 +94,7 @@ class ResponsiveRow(QWidget):
         return sum(widths) + max(0, len(widths) - 1) * self.row.spacing()
 
     def event(self, event):
-        if event.type() in (QEvent.Resize, QEvent.LayoutRequest):
+        if event.type() == QEvent.Resize:
             fits = self.width() >= self.horizontal_minimum_width()
             direction = QBoxLayout.LeftToRight if fits else QBoxLayout.TopToBottom
             if direction != self.row.direction():
@@ -217,14 +217,21 @@ class _FormBody(QWidget):
         return self.layout().minimumHeightForWidth(width)
 
 
-def scrollable_form(page):
+def scrollable_form(page, *, compact=False):
     outer = QVBoxLayout(page)
     outer.setContentsMargins(0, 0, 0, 0)
     scroll = QScrollArea()
     scroll.setFrameShape(QFrame.NoFrame)
     scroll.setWidgetResizable(True)
     scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    if compact:
+        # Reserve a stable gutter so showing the scrollbar cannot change the
+        # available width and repeatedly reflow the form.
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
+        scroll.setAlignment(Qt.AlignHCenter | Qt.AlignTop)
     body = _FormBody()
+    if compact:
+        body.setMaximumWidth(760)
     layout = QVBoxLayout(body)
     scroll.setWidget(body)
     outer.addWidget(scroll)

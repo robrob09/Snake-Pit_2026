@@ -88,6 +88,21 @@ class PhraseTests(unittest.TestCase):
 
 
 class CheckSessionTests(unittest.TestCase):
+    def test_explicit_boss_feminine_result_from_game_4722481(self):
+        names = (*PLAYERS, "Ростовский", "японская мать")
+        for before in (False, True):
+            for whispers in (False, True):
+                with self.subTest(before=before, whispers=whispers):
+                    initial = game(NIGHT, system("22:27", "Внимание! Сейчас будет следующий ход."), players=names)
+                    session = CheckSession(initial.game_id, CheckOptions("MAF", before, whispers))
+                    self.assertEqual(session.update(initial, "Иван"), ())
+                    updated = game(NIGHT, system("22:27", "Внимание! Сейчас будет следующий ход."),
+                                   "22:32 [Ростовский] to[японская мать] БОССИХА", players=names)
+                    self.assertEqual(session.update(updated, "Иван"), ("Ростовский",))
+                    self.assertTrue(session.still_eligible(updated, "Ростовский"))
+                    self.assertEqual(session.update(updated, "Иван"), ())
+        self.assertEqual(replay("22:32 [Даша] to[Лера] БОССИХА?"), ())
+
     def test_direct_and_addressed_results_target_only_the_author(self):
         for phrase in ("Лера маф", "Лера чиж", "я ком Лера маф", "Лера мафия!",
                        "проверка Лера честная", "to[Лера] мафия", "Лера чч", "Лера чиж, я ком",

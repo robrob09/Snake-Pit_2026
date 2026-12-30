@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from .calc import DEPARTURES
 from .critical_phrases import PhraseDetector, name_key
+from .critical_decisions import RESULT_WORDS
 from .critical_info import CHECK_ACTION_DENIAL, CHECK_DISPUTE, CHECK_RETRACTION
 
 
@@ -59,6 +60,17 @@ def _new_rows(old, events):
 
 
 DISCLAIMER = re.compile(r"\b(?:шучу|шутк[аи]|цитат[аыу]|цитирую|это прикол|пошутил[аи]?|откат)\b", re.I)
+ADDRESSED_RESULT = re.compile(r"^\s*to\[([^\[\]\r\n]+)\]\s*([^\r\n]+?)\s*$", re.I)
+
+
+def _addressed_result(event, roster):
+    """An explicit result addressed to one roster player, including feminine forms."""
+    if event.kind != "chat" or not (match := ADDRESSED_RESULT.fullmatch(event.text)):
+        return False
+    target, result = match.groups()
+    # A complete nickname takes precedence over interpreting it as a result.
+    result = name_key(result).rstrip(".!… ")
+    return name_key(target) in roster and result in RESULT_WORDS
 
 
 def _looks_like_result(signals, event):
@@ -109,6 +121,7 @@ class CheckSession:
         self.boundary = None
         self.pending.clear()
         self.replied.clear()
+        self.explicit_authors.clear()
 
     def eligible(self, actor):
         key = name_key(actor)
@@ -160,12 +173,14 @@ class CheckSession:
             self.pending.clear()
             self.boundary = None
             self.replied.clear()
+            self.explicit_authors.clear()
             return
         if event.kind in {"phase", "close", "auto_night"} and event.effective:
             if event.kind == "close" and self.detector.phase == "prepare":
                 return
             if event.kind == "close" or not _within(event.at, self.boundary, AFTER_SECONDS):
                 self.replied.clear()
+                self.explicit_authors.clear()
             self.boundary = event.at
             if fresh:
                 for prior in self.pending:
@@ -176,11 +191,12 @@ class CheckSession:
             return
         if not fresh or event.kind not in {"chat", "whisper"}:
             return
-        explicit = any(s.kind == "whisper_result" for s in signals)
+        explicit = (_addressed_result(event, self.detector.roster)
+                    or any(s.kind == "whisper_result" for s in signals))
         if event.kind == "whisper":
             if not explicit and not self.options.whispers:
                 return
-        elif not _looks_like_result(signals, event):
+        elif not explicit and not _looks_like_result(signals, event):
             return
         if explicit or _within(event.at, self.boundary, AFTER_SECONDS):
             if actor := self._accept(event):
@@ -206,6 +222,7 @@ class CheckSession:
         start = len(old.events) if append else 0
         prior_boundary = self.boundary
         prior_replies = self.replied.copy() if old and not append else set()
+        prior_explicit = self.explicit_authors.copy() if old and not append else set()
         if not append:
             self._reset(log)
         fresh_at = start
@@ -215,7 +232,6 @@ class CheckSession:
             fresh_at = _new_rows(old, events)
 
         replies = []
-        self.explicit_authors.clear()
         for i, event in enumerate(events[start:], start):
             if i == fresh_at and prior_replies and self.boundary == prior_boundary:
                 self.replied.update(prior_replies)
@@ -229,5 +245,6 @@ class CheckSession:
             replies.extend(self._feed(event, fresh))
         if prior_replies and self.boundary == prior_boundary:
             self.replied.update(prior_replies)
+            self.explicit_authors.update(prior_explicit)
         self.previous = log
         return tuple(actor for actor in dict.fromkeys(replies) if self.still_eligible(log, actor))

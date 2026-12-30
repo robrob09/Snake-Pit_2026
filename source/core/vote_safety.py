@@ -11,8 +11,36 @@ from .role_marks import ROLE_FACTIONS
 
 
 POLICE = {"commissioner", "sergeant", "sheriff"}
-GOOD_ROLES = POLICE | {"doctor", "guard", "child"}
+GOOD_ROLES = POLICE | {"doctor", "guard"}
 DEPARTED = set(DEPARTURES.values()) | {"pending_jail"}
+
+# These actions gather information or protect their recipient. The server still
+# decides whether a particular target is legal. A sheriff's night action, unlike
+# a commissioner's check, can remove a player from the game.
+NON_HOSTILE_ACTIONS = {"commissioner", "sergeant", "doctor", "guard", "lawyer", "hooligan"}
+INDEPENDENT_OR_HOSTILE = {"mafia", "boss", "hooligan", "lawyer", "yakuza", "ninja", "samurai", "maniac"}
+
+
+def action_for_state(state):
+    timing = state.get("turn_timing")
+    phase = timing.phase.name if timing else "day"
+    if phase == "night":
+        return own_role(state.get("role") or "") or "night"
+    return phase
+
+
+def stop_list_applies(role, action):
+    """Whether this action needs protection for a listed recipient."""
+    if action == "night":
+        action = role
+    if role in INDEPENDENT_OR_HOSTILE:
+        return False
+    if action in NON_HOSTILE_ACTIONS:
+        return False
+    # Investigators need freedom to test claims and to vote strategically.
+    if action == "day" and role in {"commissioner", "sergeant"}:
+        return False
+    return True
 
 
 def key(name):
@@ -81,8 +109,11 @@ def _chat_evidence(history):
         if signal.level != "high":
             continue
         actor = key(signal.actor)
-        if signal.kind == "role_claim" and signal.role in GOOD_ROLES:
-            claims[actor] = signal.role
+        if signal.kind == "role_claim":
+            if signal.role in GOOD_ROLES:
+                claims[actor] = signal.role
+            else:
+                claims.pop(actor, None)
         elif signal.kind in {"role_denial", "role_retraction"} and claims.get(actor) == signal.role:
             claims.pop(actor)
         elif signal.kind in {"check_claim", "possible_check", "whisper_result"} and len(signal.targets) == 1:
@@ -93,14 +124,15 @@ def _chat_evidence(history):
                 continue
             target = key(signal.targets[0])
             result = results.pop()
-            if result in GOOD_ROLES | {"honest"}:
+            if result in GOOD_ROLES | {"honest", "mafia", "boss", "maniac", "lawyer", "hooligan", "child"}:
                 checks[actor, target] = result
-            elif result in {"mafia", "boss", "maniac", "lawyer", "hooligan"}:
-                checks.pop((actor, target), None)
         elif signal.kind in {"check_retraction", "check_retract", "check_denial"}:
             for target in signal.targets:
                 checks.pop((actor, key(target)), None)
-    return {target: result for (_, target), result in checks.items()} | claims
+    disputed = {target for (_, target), result in checks.items()
+                if result not in GOOD_ROLES | {"honest"}}
+    positive = {target: result for (_, target), result in checks.items() if target not in disputed}
+    return {target: result for target, result in (positive | claims).items() if target not in disputed}
 
 
 @dataclass(frozen=True)
@@ -109,12 +141,13 @@ class Protection:
     unavailable: frozenset = frozenset()
     mafia: frozenset = frozenset()
     own: str = ""
+    role: str = ""
 
-    def reason(self, target):
+    def reason(self, target, action="day"):
         name = key(target)
         if not name or name in self.unavailable:
             return "The selected target is unavailable. Click was not performed."
-        if name in self.blocked:
+        if name in self.blocked and stop_list_applies(self.role, action):
             return "Target is on the stop list."
         return ""
 
@@ -125,6 +158,7 @@ class VoteSafety:
     def __init__(self):
         self._lock = RLock()
         self.party = ""
+        self.enabled = True
         self.auto_team = self.auto_checks = True
         self._reset("")
 
@@ -189,8 +223,12 @@ class VoteSafety:
             faction = ROLE_FACTIONS[self._role]
             names.update(name for name, mark in self._marks.items() if mark == faction)
         if self.auto_checks and ROLE_FACTIONS.get(self._role) == "citizen":
-            names.update(self._history)
-            names.update(name for name, mark in self._marks.items() if mark == "citizen")
+            checked = set(self._history)
+            checked.update(name for name, mark in self._marks.items() if mark == "citizen")
+            # A personal hostile mark takes precedence over a public claim.
+            checked.difference_update(name for name, mark in self._marks.items()
+                                      if mark in {"mafia", "yakuza", "maniac"})
+            names.update(checked)
         return names - {self._own}
 
     def _blocked(self):
@@ -207,7 +245,8 @@ class VoteSafety:
             blocked = self._blocked()
             citizen = ROLE_FACTIONS.get(self._role) == "citizen"
             mafia = {name for name, mark in self._marks.items() if mark == "mafia"} if citizen else set()
-            return Protection(frozenset(blocked), frozenset(self._out | self._form_out), frozenset(mafia), self._own)
+            return Protection(frozenset(blocked if self.enabled else ()), frozenset(self._out | self._form_out),
+                              frozenset(mafia), self._own, self._role)
 
     def display(self):
         with self._lock:
@@ -219,7 +258,9 @@ class VoteSafety:
         with self._lock:
             if not party or party != self.party:
                 return
-            if action in ("auto_checks", "auto_team"):
+            if action == "enabled":
+                self.enabled = bool(value)
+            elif action in ("auto_checks", "auto_team"):
                 setattr(self, action, value)
             elif action == "undo":
                 if self._undo:
@@ -241,7 +282,7 @@ class VoteSafety:
                     cleared.pop(name, None)
                 self._undo = [cleared for cleared in self._undo if cleared]
 
-    def block_reason(self, state, target, *, form=None):
+    def block_reason(self, state, target, *, form=None, action=None):
         with self._lock:
             if not self.party or self.party != state.get("party_id") or state.get("stale"):
                 return "Waiting for a fresh game log."
@@ -249,7 +290,8 @@ class VoteSafety:
             if log is None or log is not self._log or log.is_over or not log.complete:
                 return "Waiting for a fresh game log."
             name = key(target)
-            if reason := self.snapshot().reason(target):
+            action = action or action_for_state(state)
+            if reason := self.snapshot().reason(target, action):
                 return reason
             if self._own in self._out or self._own in self._form_out:
                 return "You are out of play."
@@ -262,16 +304,17 @@ class VoteSafety:
                     return "You are out of play."
                 if sample.get("statuses", {}).get(name) in DEPARTED:
                     return "The selected target is unavailable. Click was not performed."
-                if self.auto_team and name not in self._manual and sample.get("visible_roles", {}).get(name) in teammates(
+                if self.enabled and stop_list_applies(self._role, action) and self.auto_team and name not in self._manual and sample.get("visible_roles", {}).get(name) in teammates(
                     self._role, log.street_code
                 ):
                     return "Target is on the stop list."
             return ""
 
-    def verify_scheduled(self, state, target, log, form):
+    def verify_scheduled(self, state, target, log, form, *, action=None):
         """The scheduled worker can see a newer page before the regular monitor."""
         with self._lock:
-            if reason := self.block_reason(state, target, form=form):
+            action = action or action_for_state(state)
+            if reason := self.block_reason(state, target, form=form, action=action):
                 return reason
             if log is self._log:
                 return ""
@@ -280,13 +323,16 @@ class VoteSafety:
             name = key(target)
             if name in unavailable_players(log):
                 return "The selected target is unavailable. Click was not performed."
+            if not self.enabled or not stop_list_applies(self._role, action):
+                return ""
             if name in self._manual:
                 return ""
             if self.auto_team:
                 allies = teammates(self._role, log.street_code)
                 if any(p.role in allies and key(p.name) == name for p in log.picture_players):
                     return "Target is on the stop list."
-            if self.auto_checks and ROLE_FACTIONS.get(self._role) == "citizen":
+            if (self.auto_checks and ROLE_FACTIONS.get(self._role) == "citizen"
+                    and self._marks.get(name) not in {"mafia", "yakuza", "maniac"}):
                 evidence = _chat_evidence(CriticalInfoMonitor(PhraseDetector).update(log).history)
                 if name in evidence:
                     return "Target is on the stop list."

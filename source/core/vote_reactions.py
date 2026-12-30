@@ -177,7 +177,7 @@ class DayReaction:
             # A poll can include several votes against us. Reply to the first
             # permitted attacker in log order, at most once.
             attackers = [e.actor for e in new_moves if key(e.target) == protection.own]
-            known_mafia = protection.mafia.intersection(options) - protection.unavailable - protection.blocked
+            known_mafia = {name for name in protection.mafia.intersection(options) if not protection.reason(name)}
             skipped = ""
             for target in attackers:
                 name = key(target)

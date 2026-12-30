@@ -81,9 +81,9 @@ class WindowLayoutTests(unittest.TestCase):
                         self.window._set_session_shell(True)
                         self.window._switch_app_mode(mode)
                     if mode == "prefire":
-                        self.window.session_page.target_mode_combo.setCurrentIndex(2)
-                        self.window.session_page.set_available_players(list(names))
-                        self.window.session_page.queue_table.set_queue_config(names)
+                        self.window.session_page.queue_targets = list(names)
+                        self.window.session_page.queue_actions = ["day"] * len(names)
+                        self.window.session_page.refresh_targets_view()
                     if mode == "calc":
                         view = CalcView(catalogue(listed(101, long_name)), log.game_id, calculate_day_lives(log), "ready")
                         self.window.calc_page.present(view)
@@ -111,7 +111,7 @@ class WindowLayoutTests(unittest.TestCase):
             for mode, controls in (
                 ("prefire", (vote.targets_combo, vote.start_button, vote.finish_button, vote.offset_spin, vote.stop_button)),
                 ("antifreeze", (chat.message_input, chat.check_start, chat.check_stop, chat.reply_input,
-                                chat.include_before, chat.include_whispers, chat.excluded_input, chat.exclusions_button)),
+                                chat.include_before, chat.include_whispers, chat.exclusions_label, chat.exclusions_button)),
                 ("livelog", (feed.important_only, feed.jump, feed.roster_toggle, feed.transcript)),
             ):
                 with self.subTest(mode=mode, language=language):
@@ -121,7 +121,8 @@ class WindowLayoutTests(unittest.TestCase):
                         vote.set_schedule(1278.1)
                     if mode == "antifreeze":
                         chat.reply_input.setText("MAF")
-                        chat.excluded_input.setText(", ".join(names))
+                        chat._excluded = names
+                        chat._show_exclusions()
                         chat.set_check_running(True)
                         chat.set_check_status("Watching for checks")
                         chat.set_running(True)
@@ -297,8 +298,8 @@ class WindowLayoutTests(unittest.TestCase):
                     page.present(CalcView(catalogue(listed(101)), log.game_id, calculate_day_lives(log), "ready"))
                     table = page.table
                 elif mode == "prefire":
-                    page.target_mode_combo.setCurrentIndex(2)
                     page.queue_targets = list(names[:12])
+                    page.queue_actions = ["day"] * len(page.queue_targets)
                     page.refresh_targets_view()
                     table = page.queue_table
                 else:

@@ -352,6 +352,8 @@ class SessionPage(QWidget):
 
     @staticmethod
     def _set_edit_block_visual(widget, blocked):
+        if widget.property("editBlocked") == blocked:
+            return
         widget.setProperty("editBlocked", blocked)
         widget.setCursor(Qt.ForbiddenCursor if blocked else Qt.ArrowCursor)
         style = widget.style()
@@ -465,6 +467,7 @@ class SessionPage(QWidget):
             else:
                 self.targets_combo.setCurrentIndex(-1)
                 self._last_target_index = -1
+                self._single_target = ""
         else:
             self.targets_combo.setCurrentIndex(-1)
             self._last_target_index = -1

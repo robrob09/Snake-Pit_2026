@@ -92,6 +92,8 @@ class FastVoteWorker(QThread):
         self._game = {}
         self._reaction = None
         self._actions = ()
+        self._strict_order = False
+        self._repeat_sequence = False
         self._completed = set()
         self._run_thread = True
         self._vote_active = False
@@ -137,7 +139,7 @@ class FastVoteWorker(QThread):
         if wake:
             self._wake_event.set()
 
-    def start_voting(self, mode, targets, party_id, *, actions=(), seconds=6):
+    def start_voting(self, mode, targets, party_id, *, actions=(), seconds=6, strict_order=False, repeat=False):
         with self._lock:
             if mode in REACTIVE:
                 if not day_open(self._game) or self._game["party_id"] != party_id or not self.safety:
@@ -152,6 +154,8 @@ class FastVoteWorker(QThread):
             if actions and (mode != "C" or len(actions) != len(targets)):
                 return False
             self._actions = tuple(actions)
+            self._strict_order = strict_order
+            self._repeat_sequence = repeat
             self._completed.clear()
             self._mode = mode
             self._party_id = party_id
@@ -203,6 +207,8 @@ class FastVoteWorker(QThread):
                 "game": self._game,
                 "reaction": self._reaction,
                 "actions": self._actions,
+                "strict_order": self._strict_order,
+                "repeat": self._repeat_sequence,
                 "completed": frozenset(self._completed),
                 "mode": self._mode,
                 "queue": self._queue.copy(),
@@ -225,6 +231,9 @@ class FastVoteWorker(QThread):
             if self._mode == "C":
                 self._completed.add(index)
                 self._position = next((i for i in range(len(self._queue)) if i not in self._completed), len(self._queue))
+                if self._repeat_sequence and self._position == len(self._queue):
+                    self._completed.clear()
+                    self._position = 0
             has_more = self._mode == "B" or (self._mode == "C" and self._position < len(self._queue))
             self._success_count += 1
             return self._success_count, has_more
@@ -235,6 +244,8 @@ class FastVoteWorker(QThread):
                 continue
             if not snapshot["actions"] or matches_action(snapshot["game"], snapshot["actions"][i]):
                 return i
+            if snapshot.get("strict_order"):
+                return -1
         return -1
 
     def _build_queue_state(self, snapshot):
@@ -296,7 +307,8 @@ class FastVoteWorker(QThread):
         if not self.safety:
             return ""
         state = snapshot["game"]
-        if reason := self.safety.block_reason(state, target, form=form):
+        action = snapshot["actions"][index] if snapshot["actions"] and index is not None and index >= 0 else None
+        if reason := self.safety.block_reason(state, target, form=form, action=action):
             return reason
         timing = state.get("turn_timing")
         if not timing or not form_matches_turn(timing, form.get("vote_phase"), form.get("request_at")):
@@ -586,7 +598,7 @@ class FinishOffWorker(QThread):
             return self.UNVERIFIED
         if timing.key != vote.turn_key or not timing.phase.is_open:
             return ended
-        if self.safety and (reason := self.safety.block_reason(state, vote.target)):
+        if self.safety and (reason := self.safety.block_reason(state, vote.target, action=vote.turn_key[2])):
             return reason
         if state.get("finish_off_acted") or self.client.finish_off_turn == vote.turn_key:
             return self.ALREADY_VOTED
@@ -612,7 +624,7 @@ class FinishOffWorker(QThread):
             now = time.monotonic()
             return (
                 self._vote is vote and not self._blocked and self._state.get("turn_timing") == timing
-                and (not self.safety or not self.safety.block_reason(self._state, vote.target))
+                and (not self.safety or not self.safety.block_reason(self._state, vote.target, action=vote.turn_key[2]))
                 and click_at <= now <= click_at + self.MAX_LATENESS
                 and now - checked_at <= self.MAX_CHECK_AGE
                 and now - log_at <= self.MAX_LOG_AGE
@@ -765,7 +777,9 @@ class FinishOffWorker(QThread):
             current = TurnTiming(log.game_id, phase, phase_duration(log, phase.name))
             if log.game_id != vote.party_id:
                 reason = self.PARTY_CHANGED
-            elif self.safety and (block := self.safety.verify_scheduled(self._state, vote.target, log, form)):
+            elif self.safety and (block := self.safety.verify_scheduled(
+                self._state, vote.target, log, form, action=vote.turn_key[2]
+            )):
                 reason = block
             elif phase.name in {"waiting", "before_day"} or phase.number < timing.phase.number and phase.name != "over":
                 reason = self.UNVERIFIED

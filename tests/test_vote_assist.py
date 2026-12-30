@@ -136,7 +136,8 @@ class VotingSafetyTests(unittest.TestCase):
         game.update(GamePageParser.parse(form))
         self.rules.observe(game)
         self.assertEqual(self.rules.display()[1], (A,))
-        self.assertEqual(self.rules.block_reason(game, A), "Target is on the stop list.")
+        # A commissioner may vote for a listed sergeant.
+        self.assertFalse(self.rules.block_reason(game, A))
         self.rules.edit("101", "auto_team", False)
         self.assertFalse(self.rules.snapshot().blocked)
         self.rules.edit("101", "auto_team", True)
@@ -179,11 +180,11 @@ class VotingSafetyTests(unittest.TestCase):
         self.assertEqual(self.rules.display()[1], (A, B))
         self.assertFalse(self.rules.display()[-1])
 
-    def test_scheduled_vote_checks_new_teammate_in_latest_log(self):
+    def test_scheduled_mafia_vote_can_target_newly_revealed_teammate(self):
         initial = state(role="Босс")
         self.rules.observe(initial)
         log = replace(initial["log"], picture_players=(LogPlayer(A, role="mafia", status="alive"),))
-        self.assertTrue(self.rules.verify_scheduled(initial, A, log, {}))
+        self.assertFalse(self.rules.verify_scheduled(initial, A, log, {}))
         self.rules.edit("101", "remove", A)
         self.assertFalse(self.rules.verify_scheduled(initial, A, log, {}))
 
@@ -456,10 +457,18 @@ class VotePageTests(unittest.TestCase):
         page.targets_combo.setCurrentIndex(page.targets_combo.findText(A))
         page.stop_list._change("add", A)
         self.assertFalse(page.start_button.isEnabled())
+        self.assertEqual(page.targets_combo.findText(A), -1)
         self.assertIn("стоп", page.start_button.toolTip().casefold())
-        page.stop_list.clear.click()
+        page.stop_list.enabled.click()
+        self.assertGreaterEqual(page.targets_combo.findText(A), 0)
+        page.targets_combo.setCurrentIndex(page.targets_combo.findText(A))
         self.assertTrue(page.start_button.isEnabled())
-        page.stop_list.undo.click()
+        page.stop_list.enabled.click()
+        self.assertEqual(page.targets_combo.findText(A), -1)
+        page.stop_list._change("clear")
+        page.targets_combo.setCurrentIndex(page.targets_combo.findText(A))
+        self.assertTrue(page.start_button.isEnabled())
+        page.stop_list._change("undo")
         self.assertFalse(page.start_button.isEnabled())
         for mode, ready in (("together", False), ("equalize", True), ("follow", True)):
             page.target_mode_combo.setCurrentIndex(page.target_mode_combo.findData(mode))

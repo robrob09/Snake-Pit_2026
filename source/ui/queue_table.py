@@ -74,7 +74,7 @@ class TargetQueueTable(FormTable):
 
     def _retranslate(self):
         tr = self.language.text
-        self.setHorizontalHeaderLabels([tr("Targets queue"), ""])
+        self.setHorizontalHeaderLabels([tr(getattr(self, "header_caption", "Targets queue")), ""])
         tooltip = self._blocked_tooltip if self._interaction_blocked else tr("Remove target")
         for row in range(self.rowCount()):
             if button := self.cellWidget(row, 1):
@@ -129,9 +129,19 @@ class TargetQueueTable(FormTable):
         self.remove_requested.emit(row)
 
     def _render(self, targets, current_index, completed_count):
+        signature = (tuple(targets), current_index, completed_count,
+                     frozenset(self._completed) if self._completed is not None else None, self._removable)
+        if signature == getattr(self, "_render_signature", None):
+            return
+        self._render_signature = signature
         self._targets = list(targets)
         self._current_index = current_index
         self._completed_count = completed_count
+        self.setUpdatesEnabled(False)
+        for row in range(self.rowCount()):
+            if widget := self.cellWidget(row, 1):
+                widget.hide()
+                self.removeCellWidget(row, 1)
         self.setRowCount(len(self._targets))
 
         for row, target in enumerate(self._targets):
@@ -164,6 +174,7 @@ class TargetQueueTable(FormTable):
                 filler.setForeground(item.foreground())
                 self.setItem(row, 1, filler)
 
+        self.setUpdatesEnabled(True)
         self.updateGeometry()
 
     def mousePressEvent(self, event):
