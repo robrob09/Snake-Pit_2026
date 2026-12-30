@@ -736,6 +736,7 @@ class FinishOffUiTests(unittest.TestCase):
                 finish = window.session_page
                 self.wait_for(lambda: finish.finish_target_combo.count() > 0)
                 finish.finish_target_combo.setCurrentIndex(0)
+                self.wait_for(lambda: finish.finish_button.isEnabled())
                 self.assertTrue(finish.finish_button.isEnabled())
                 finish.finish_button.click()
                 self.wait_for(lambda: not finish.schedule_label.isHidden())
@@ -756,6 +757,7 @@ class FinishOffUiTests(unittest.TestCase):
                 self.wait_for(lambda: finish.turn_timing and finish.turn_timing.phase.name == "boss")
                 self.wait_for(lambda: finish.finish_target_combo.count() > 0)
                 finish.finish_target_combo.setCurrentIndex(0)
+                self.wait_for(lambda: finish.finish_button.isEnabled())
                 self.assertTrue(finish.finish_button.isEnabled())
                 client.session.post.assert_not_called()
             finally:
