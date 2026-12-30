@@ -307,8 +307,11 @@ class WindowLayoutTests(unittest.TestCase):
                     table.set_messages(names[:12])
                 self.verify_bounds(window, *wide_size)
                 self.assertEqual(table.verticalScrollBar().maximum(), 0)
-                for scroll in page.findChildren(QScrollArea):
-                    self.assertEqual(scroll.verticalScrollBar().maximum(), 0)
+                # Vote Assist contains independent reaction cards below the queue.
+                # The form can scroll while the queue itself displays every row.
+                if mode != "prefire":
+                    for scroll in page.findChildren(QScrollArea):
+                        self.assertEqual(scroll.verticalScrollBar().maximum(), 0)
                 window.resize(420, 360)
                 self.verify_bounds(window, 420, 360)
                 self.assertTrue(table.verticalScrollBar().maximum() or any(

@@ -24,6 +24,25 @@ _NIGHT_LABELS = {
 }
 
 
+def phase_message(timing, party_id, *, stale=False, acted=False):
+    if not party_id:
+        return ""
+    if stale or timing is None:
+        return "Waiting for a fresh game log."
+    phase = timing.phase
+    if phase.is_open:
+        text = "Day {number} · {minutes} min" if phase.name == "day" else _NIGHT_LABELS.get(phase.name, "Night · {minutes} min")
+        caption = Message(text, number=phase.number, minutes=timing.duration_seconds // 60)
+        return Message("{phase} · Already acted", phase=caption) if acted else caption
+    if phase.name == "closed":
+        return Message("Day {number} has ended.", number=phase.number)
+    if phase.name in {"auto_night", "night_closed"}:
+        return "Waiting for the next turn."
+    if phase.name == "over":
+        return "Game is over."
+    return "The first game day has not started yet."
+
+
 class FinishOffPage(SessionPage):
     """Vote Assist shares SessionPage targets and stops both strategies together."""
 
@@ -356,23 +375,7 @@ class FinishOffPage(SessionPage):
             self.party_label.set_message("")
 
     def _phase_message(self, party_id):
-        timing = self.turn_timing
-        if not party_id:
-            return ""
-        if self._stale or timing is None:
-            return "Waiting for a fresh game log."
-        phase = timing.phase
-        if phase.is_open:
-            text = "Day {number} · {minutes} min" if phase.name == "day" else _NIGHT_LABELS.get(phase.name, "Night · {minutes} min")
-            caption = Message(text, number=phase.number, minutes=timing.duration_seconds // 60)
-            return Message("{phase} · Already acted", phase=caption) if self._acted else caption
-        if phase.name == "closed":
-            return Message("Day {number} has ended.", number=phase.number)
-        if phase.name in {"auto_night", "night_closed"}:
-            return "Waiting for the next turn."
-        if phase.name == "over":
-            return "Game is over."
-        return "The first game day has not started yet."
+        return phase_message(self.turn_timing, party_id, stale=self._stale, acted=self._acted)
 
     def lock_turn(self):
         self._acted = True

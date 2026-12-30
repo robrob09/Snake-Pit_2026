@@ -16,6 +16,7 @@ from core.vote_reactions import day_open
 from core.vote_safety import action_for_state, key, own_role, phase_choices
 from .controls import ResponsiveRow, scrollable_form
 from .game_status import GameStatusGrid, set_game_status
+from .finish_off_page import phase_message
 from .language import MessageLabel
 from .queue_table import TargetQueueTable
 from .vote_controls import ACTION_CAPTIONS, StopList
@@ -58,6 +59,7 @@ def _fill_players(combo, players):
     existing = tuple(combo.itemText(i) for i in range(combo.count()))
     if existing == players:
         return
+    combo.hidePopup()
     with QSignalBlocker(combo):
         combo.clear()
         combo.addItems(players)
@@ -289,7 +291,8 @@ class VoteAssistPage(QWidget):
             self.watch_cards[mode] = card
             root.addWidget(card)
 
-        footer = _row()
+        footer_widget = ResponsiveRow(spacing=8)
+        footer = footer_widget.row
         self.stop_button = _button("dangerButton")
         self.stop_button.clicked.connect(self.stop_requested)
         self.emergency_button = _button()
@@ -299,7 +302,7 @@ class VoteAssistPage(QWidget):
         footer.addStretch(1)
         footer.addWidget(self.emergency_label)
         footer.addWidget(self.emergency_button)
-        root.addLayout(footer)
+        root.addWidget(footer_widget)
         self.status_label = MessageLabel(language)
         self.status_label.setWordWrap(True)
         root.addWidget(self.status_label)
@@ -406,7 +409,8 @@ class VoteAssistPage(QWidget):
         timing = self.turn_timing
         return bool(self._party_id and timing and timing.phase.is_open and timing.started_at is not None
                     and not self._state.get("stale") and not self._acted
-                    and self.finish_target_combo.currentIndex() >= 0)
+                    and self.finish_target_combo.currentIndex() >= 0
+                    and self.finish_target_combo.currentText() in self._state.get("finish_off_targets", ()))
 
     def _sync(self, *_):
         tr = self.language.text
@@ -460,13 +464,21 @@ class VoteAssistPage(QWidget):
 
     def set_presence_state(self, state):
         prior_turn, prior_acted = self.turn_key, self._acted
+        prior_party = self._party_id
         self._state = state
         self._party_id = state.get("party_id") or "" if state.get("in_party") else ""
+        if self._party_id != prior_party:
+            for combo in (self.targets_combo, self.finish_target_combo,
+                          *(card.target for card in self.watch_cards.values() if card.target)):
+                combo.hidePopup()
+                with QSignalBlocker(combo):
+                    combo.setCurrentIndex(-1)
         role = own_role(state.get("role"))
         if role != self._role:
             self._role = role
             self._fill_phases()
-        self.turn_timing = state.get("turn_timing")
+        timing = state.get("turn_timing")
+        self.turn_timing = timing if timing and timing.party_id == self._party_id else None
         self._acted = bool(state.get("finish_off_acted") or prior_acted and prior_turn == self.turn_key)
         if self.turn_key != prior_turn:
             if not self._sequence_running and not self._finish_running:
@@ -475,12 +487,10 @@ class VoteAssistPage(QWidget):
         set_game_status(self.in_game_label, state.get("in_game", False), state.get("ping_ms"))
         self.status_grid_widget.set_party_details(bool(self._party_id), self._party_id, state.get("role", ""),
                                                  state.get("location", ""), "#246b52")
-        timing = self.turn_timing
-        if timing and timing.phase.is_open:
-            self.phase_label.set_message(Message("Turn {number} · {phase}", number=timing.phase.number,
-                                                phase=Message(ACTION_CAPTIONS.get(timing.phase.name, "Night"))))
-        else:
-            self.phase_label.set_message("Waiting for the next turn." if self._party_id else "")
+        if not self._party_id:
+            self.party_label.set_message("")
+        self.phase_label.set_message(phase_message(self.turn_timing, self._party_id,
+                                                   stale=state.get("stale", False), acted=self._acted))
         self.refresh_stop_list()
         self._refresh_players()
         if self._automatic_offset:

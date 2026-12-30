@@ -7,6 +7,7 @@ from PyQt5.QtWidgets import (
 )
 
 from core.vote_safety import key
+from .controls import ResponsiveRow
 
 ACTION_CAPTIONS = {
     "": "Any turn", "day": "Day", "boss": "Boss", "mafia": "Mafia", "commissioner": "Commissioner",
@@ -67,8 +68,8 @@ class StopList(QFrame):
         root = QVBoxLayout(self)
         root.setContentsMargins(12, 8, 12, 8)
         root.setSpacing(6)
-        header = QHBoxLayout()
-        header.setSpacing(8)
+        header_widget = ResponsiveRow(spacing=8)
+        header = header_widget.row
         self.title = QLabel()
         self.title.setObjectName("sectionTitle")
         header.addWidget(self.title)
@@ -82,7 +83,7 @@ class StopList(QFrame):
         self.edit_button.setObjectName("secondaryButton")
         self.edit_button.clicked.connect(self._edit)
         header.addWidget(self.edit_button)
-        root.addLayout(header)
+        root.addWidget(header_widget)
         self.chip_row = QHBoxLayout()
         self.chip_row.setSpacing(5)
         root.addLayout(self.chip_row)

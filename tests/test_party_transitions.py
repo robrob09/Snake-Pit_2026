@@ -399,16 +399,17 @@ class ArchivedTransitionTests(unittest.TestCase):
 
         self.client.fetch_log_state.side_effect = replay
         self.poll(a.game_id, 0, before)
-        self.poll(a.game_id, 0.3, preview, can_vote=True, options=[{"name": preview.players[0], "value": "1"}])
+        self.poll(a.game_id, 0.3, preview, can_vote=True, vote_phase="day", vote_request_at=10.2,
+                  options=[{"name": preview.players[0], "value": "1"}])
         self.assertTrue(page.phase_label.text().startswith("Day 2"))
-        page.targets_combo.setCurrentIndex(0)
+        page.finish_target_combo.setCurrentIndex(0)
         self.assertTrue(page.finish_button.isEnabled())
-        page.targets_combo.showPopup()
+        page.finish_target_combo.showPopup()
 
         self.poll(b.game_id, 1)
         self.assertIsNone(page.turn_timing)
-        self.assertEqual(page.targets_combo.currentIndex(), -1)
-        self.assertFalse(page.targets_combo.view().isVisible())
+        self.assertEqual(page.finish_target_combo.currentIndex(), -1)
+        self.assertFalse(page.finish_target_combo.view().isVisible())
         self.assertFalse(page.finish_button.isEnabled())
         self.poll(b.game_id, 2, self.prefix(b, 4))
         self.assertEqual(page.turn_timing.party_id, b.game_id)

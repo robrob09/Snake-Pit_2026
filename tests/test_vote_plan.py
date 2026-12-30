@@ -1,9 +1,12 @@
 import os
+import sys
+from pathlib import Path
 from threading import Event
 import unittest
 from unittest.mock import Mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "source"))
 
 from PyQt5.QtWidgets import QApplication
 from core.day_watch import DayWatchWorker
@@ -21,6 +24,7 @@ class VotePlanTests(unittest.TestCase):
 
     def test_sequence_and_finish_and_day_modes_are_independent(self):
         current = state(role="Босс")
+        current["finish_off_targets"] = tuple(option["name"] for option in current["options"])
         safety = VoteSafety()
         safety.observe(current)
         page = VoteAssistPage({}, Language("ru"))

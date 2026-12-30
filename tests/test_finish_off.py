@@ -814,6 +814,7 @@ class FinishOffUiTests(unittest.TestCase):
                 for mode in ("prefire", "antiafk", "antifreeze", "findfreeze"):
                     self.assertEqual(window._page_for_app_mode(mode).in_game_label.text(), "In game · Ping 42 ms")
                 finish.finish_target_combo.setCurrentIndex(finish.finish_target_combo.findText("Анна"))
+                self.wait_for(lambda: finish.finish_button.isEnabled())
                 finish.finish_button.click()
                 self.wait_for(lambda: bool(finish.schedule_label.text()))
                 self.assertRegex(finish.schedule_label.text(), r"^Click will be performed at \d\d:\d\d:\d\d\.\d{3}$")
