@@ -2,3 +2,4 @@ PyQt5==5.15.11
 requests==2.33.1
 beautifulsoup4==4.14.3
 selectolax==1.0.2
+tomli; python_version < "3.11" and sys_platform == "win32"

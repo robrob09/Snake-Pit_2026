@@ -63,6 +63,35 @@ def build_appimage(executable, runtime):
         print(f"AppImage: {output}")
 
 
+def windows_version_file(work):
+    from PyInstaller.utils.win32.versioninfo import (
+        FixedFileInfo, StringFileInfo, StringStruct, StringTable, VarFileInfo, VarStruct, VSVersionInfo,
+    )
+    if sys.version_info >= (3, 11):
+        import tomllib
+    else:
+        import tomli as tomllib
+
+    with (ROOT_DIR / "pyproject.toml").open("rb") as project:
+        version = tomllib.load(project)["project"]["version"]
+    major, minor, patch = map(int, version.split("."))
+    numbers = (major, minor, patch, 0)
+    strings = StringTable("040904B0", [
+        StringStruct("FileDescription", "SnakePit"),
+        StringStruct("ProductName", "SnakePit"),
+        StringStruct("OriginalFilename", "SnakePit.exe"),
+        StringStruct("FileVersion", version),
+        StringStruct("ProductVersion", version),
+    ])
+    info = VSVersionInfo(ffi=FixedFileInfo(filevers=numbers, prodvers=numbers), kids=[
+        StringFileInfo([strings]), VarFileInfo([VarStruct("Translation", [1033, 1200])]),
+    ])
+    work.mkdir(parents=True, exist_ok=True)
+    path = work / "version.txt"
+    path.write_text(str(info), encoding="utf-8")
+    return path
+
+
 def main():
     parser = argparse.ArgumentParser(description="Build SnakePit on the target OS")
     parser.add_argument("--appimage", action="store_true", help="Also package with appimagetool on Linux x86-64")
@@ -92,7 +121,7 @@ def main():
         "--clean",
         "--onedir" if macos else "--onefile",
         *([] if linux else ["--windowed"]),
-        *(["--icon", str(APP_ICON)] if windows else []),
+        *(["--icon", str(APP_ICON), "--version-file", str(windows_version_file(work))] if windows else []),
         "--name",
         "SnakePit",
         "--paths",
