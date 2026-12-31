@@ -572,11 +572,15 @@ class ModeWindowsTests(unittest.TestCase):
 
         root._workers_enabled = True
         root._switch_app_mode("antifreeze")
-        root.on_game_state(game_state())
+        day_rows = ["Ход № 1.", system("00:01", "Наступил день.")]
+        root.on_game_state(dict(game_state(), role="Честный", log=LogPageParser.parse(page(day_rows))))
         with patch.object(root.client, "send_chat_message", side_effect=guarded_message):
             root.on_anti_freeze_start_requested({"message": "test", "send_interval_ms": 300})
             worker = root.anti_freeze_worker
             try:
+                root.on_game_state(dict(game_state(), role="Честный", log=LogPageParser.parse(page([
+                    *day_rows, system("00:02", "Наступила ночь. Ход босса."),
+                ]))))
                 self.assertTrue(visited.wait(1))
                 child = self.open_picker()
                 self.assertTrue(root.anti_freeze_active)

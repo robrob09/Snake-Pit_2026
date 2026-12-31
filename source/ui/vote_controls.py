@@ -93,7 +93,7 @@ class StopList(QFrame):
 
     def retranslate(self):
         tr = self.language.text
-        self.edit_button.setText(tr("+ Player"))
+        self.edit_button.setText(tr("Edit"))
         self.enabled.setToolTip(tr("Stop-list protection depends on your role and the selected action."))
         self._shown = None
         self._chips = ()
@@ -177,8 +177,11 @@ class StopList(QFrame):
         restore = QPushButton(tr("Undo clearing the stop list"))
         restore.setEnabled(undo)
         restore.clicked.connect(lambda: self._change("undo"))
+        reset = QPushButton(tr("Reset to defaults"))
+        reset.clicked.connect(lambda: self._change("reset"))
         actions.addWidget(clear)
         actions.addWidget(restore)
+        actions.addWidget(reset)
         dialog.root.addLayout(actions)
         dialog.root.addWidget(dialog.buttons)
         dialog.list.itemChanged.connect(self._item_changed)
@@ -211,7 +214,7 @@ class StopList(QFrame):
             self.enabled.setChecked(safety.enabled)
             self.enabled.setText(tr("Protection on" if safety.enabled else "Protection off"))
         self.enabled.setEnabled(bool(party))
-        self.edit_button.setEnabled(bool(party and players))
+        self.edit_button.setEnabled(bool(party))
         self._render_chips(blocked)
         if self._dialog:
             roster = self._dialog.list

@@ -84,6 +84,14 @@ class PartyLifecycleTests(unittest.TestCase):
     def publish(self, n, street=SQUARE):
         self.monitor._publish_presence(self.presence(n, street))
 
+    def publish_chat_phase(self, party, street, *, boss=False):
+        rows = ["Ход № 1.", system("00:01", "Наступил день.")]
+        if boss:
+            rows.append(system("00:02", "Наступила ночь. Ход босса."))
+        state = self.presence(party, street)
+        state.update(role="Честный", game_id=str(party), log=LogPageParser.parse(page(rows, game_id=party)))
+        self.window.on_game_state(state)
+
     def wait_for(self, condition, timeout=2):
         deadline = time.monotonic() + timeout
         while not condition() and time.monotonic() < deadline:
@@ -214,7 +222,7 @@ class PartyLifecycleTests(unittest.TestCase):
             self.window.stop_workers()
             self.wait_for(lambda: not self.window._retired_workers)
 
-    def test_antifreeze_is_armed_on_square_and_resumes_with_the_same_message(self):
+    def test_antifreeze_is_armed_on_square_and_waits_for_each_boss_turn(self):
         window = self.window
         worker = window.anti_freeze_worker = AntiFreezeWorker(self.client)
         worker.active_changed.connect(window.on_anti_freeze_active_changed)
@@ -232,11 +240,14 @@ class PartyLifecycleTests(unittest.TestCase):
                 for posted, (party, street) in enumerate(((101, TWILIGHT), (102, CROSSES), (103, SUN)), 1):
                     with self.subTest(party=party):
                         self.publish(party, street)
+                        self.publish_chat_phase(party, street)
+                        self.assertEqual(send.call_count, posted - 1)
+                        self.publish_chat_phase(party, street, boss=True)
                         self.wait_for(lambda: self.client.session.post.call_count == posted)
                         self.assertEqual(send.call_args.args[:2], ("Hello", str(party)))
                         self.publish(0, WAITING)
-                        self.assertTrue(worker.current_state()["send_active"])
-                        self.assertFalse(worker.current_state()["party_id"])
+                        self.assertIsNotNone(worker._session)
+                        self.assertFalse(worker._state.get("party_id"))
                         self.assertEqual(window.anti_freeze_page.status_label.text(), "Waiting for the next party.")
                 self.assertEqual(self.client.session.post.call_count, 3)
                 window.on_stop_requested()
@@ -266,13 +277,17 @@ class PartyLifecycleTests(unittest.TestCase):
         worker = window.anti_freeze_worker = AntiFreezeWorker(self.client)
         worker.active_changed.connect(window.on_anti_freeze_active_changed)
         self.publish(101, TWILIGHT)
+        self.publish_chat_phase(101, TWILIGHT)
         window._switch_app_mode("antifreeze")
         worker.start()
         try:
             window.on_anti_freeze_start_requested({"message": "Hello", "send_interval_ms": 1000})
+            self.publish_chat_phase(101, TWILIGHT, boss=True)
             self.wait_for(sending.is_set)
             self.publish(0)
             self.publish(102, CROSSES)
+            self.publish_chat_phase(102, CROSSES)
+            self.publish_chat_phase(102, CROSSES, boss=True)
             release.set()
             self.wait_for(lambda: bool(posted))
             self.assertEqual(posted, [("Hello", "102")])

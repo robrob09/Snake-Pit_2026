@@ -598,6 +598,15 @@ class FinishOffUiTests(unittest.TestCase):
             QTest.qWait(5)
         self.assertTrue(predicate())
 
+    def select_finish_target(self, window, target):
+        # The roster can arrive before the display name and the current vote
+        # form. The worker needs all three to validate a scheduled vote.
+        page = window.session_page
+        self.wait_for(lambda: window.last_game_state.get("nickname")
+                      and page.finish_target_combo.findText(target) >= 0)
+        page.finish_target_combo.setCurrentIndex(page.finish_target_combo.findText(target))
+        self.wait_for(lambda: page.finish_button.isEnabled())
+
     def test_screenshot_day_vote_disables_selection_until_the_next_day(self):
         log = screenshot_game(4719816)
         acted = next(event for event in log.events if event.turn == 4 and event.kind == "day_hit" and event.actor == "Fatality")
@@ -734,9 +743,7 @@ class FinishOffUiTests(unittest.TestCase):
                 window.start_workers()
                 window.fast_vote_action.trigger()
                 finish = window.session_page
-                self.wait_for(lambda: finish.finish_target_combo.count() > 0)
-                finish.finish_target_combo.setCurrentIndex(0)
-                self.wait_for(lambda: finish.finish_button.isEnabled())
+                self.select_finish_target(window, "Анна")
                 self.assertTrue(finish.finish_button.isEnabled())
                 finish.finish_button.click()
                 self.wait_for(lambda: not finish.schedule_label.isHidden())
@@ -755,9 +762,7 @@ class FinishOffUiTests(unittest.TestCase):
 
                 rows, wall = [*rows, CLOSE, system("01:07", "Ход босса.")], 187.5
                 self.wait_for(lambda: finish.turn_timing and finish.turn_timing.phase.name == "boss")
-                self.wait_for(lambda: finish.finish_target_combo.count() > 0)
-                finish.finish_target_combo.setCurrentIndex(0)
-                self.wait_for(lambda: finish.finish_button.isEnabled())
+                self.select_finish_target(window, "Анна")
                 self.assertTrue(finish.finish_button.isEnabled())
                 client.session.post.assert_not_called()
             finally:
@@ -811,12 +816,10 @@ class FinishOffUiTests(unittest.TestCase):
                 self.wait_for(lambda: finish.turn_timing.observed_live)
                 window.fast_vote_action.trigger()
                 self.assertIs(window.stack.currentWidget(), finish)
-                self.wait_for(lambda: finish.finish_target_combo.count() > 0)
+                self.select_finish_target(window, "Анна")
                 self.assertEqual(finish.offset_spin.value(), -2000)
                 for mode in ("prefire", "antiafk", "antifreeze", "findfreeze"):
                     self.assertEqual(window._page_for_app_mode(mode).in_game_label.text(), "In game · Ping 42 ms")
-                finish.finish_target_combo.setCurrentIndex(finish.finish_target_combo.findText("Анна"))
-                self.wait_for(lambda: finish.finish_button.isEnabled())
                 finish.finish_button.click()
                 self.wait_for(lambda: bool(finish.schedule_label.text()))
                 self.assertRegex(finish.schedule_label.text(), r"^Click will be performed at \d\d:\d\d:\d\d\.\d{3}$")

@@ -18,7 +18,7 @@ from core.client import MafiaClient
 from core.finish_off import LogReceipt, TurnTracker
 from core.freeze import build_freeze_timeline
 from core.parser import LogPageParser
-from core.workers import AntiAfkWorker, AntiFreezeWorker, FastVoteWorker, LogMonitorWorker
+from core.workers import AntiAfkWorker, FastVoteWorker, LogMonitorWorker
 from ui.main_window import MainWindow
 
 
@@ -247,7 +247,7 @@ class WorkerTests(unittest.TestCase):
         self.assertTrue(condition())
 
     def test_inactive_chat_workers_wait_for_an_event_and_send_on_start(self):
-        for worker_type, args in ((AntiAfkWorker, (["hello"], 60, "101")), (AntiFreezeWorker, ("hello", 1000, "101"))):
+        for worker_type, args in ((AntiAfkWorker, (["hello"], 60, "101")),):
             with self.subTest(worker=worker_type.__name__):
                 client = Mock()
                 sent = threading.Event()

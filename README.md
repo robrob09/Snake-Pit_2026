@@ -5,7 +5,7 @@ SnakePit is a PyQt5 desktop application for Mafia Online helper workflows, inclu
 ### Features
 
 - Vote Assist with one target selector for immediate voting and a scheduled end-of-turn vote
-- Chat Assist with independent AntiFreeze and AntiCheck controls
+- Chat Assist with boss-turn messages, police check announcements and optional partner whispers
 - AntiAFK with editable messages
 - FindFreeze with boss status, turn history, a summary and a copyable recipient list
 - Calc with live daytime lives and confirmed departures for Twilight Alley
@@ -91,7 +91,13 @@ The bell to the left of the language flag plays one sound when your next party s
 
 ### Chat Assist
 
-AntiFreeze repeats its message at the selected interval, pauses on the square and resumes in the next party. AntiCheck has a separate Start and Stop. Enter only the reply body. The app addresses it to the public speaker as `to[Name] text`. Select excluded authors from the roster or enter comma-separated names before starting. Exclusions and your own display name take precedence over every kind of result.
+Add fixed messages and start Chat Assist. It waits for a new boss turn in the log and sends at most two messages per turn. Starting during an existing boss turn waits for the next one. Messages are saved in the list and can be edited by double-clicking.
+
+Commissioners and sergeants can enable the new-check announcement. The app compares visible roles on the game field and posts `to[Name] role` for one unambiguous new check. The optional partner whisper is enabled by default and takes priority over fixed messages. It is restricted to identified citizens, doctors, commissioners, sergeants, sheriffs, bodyguards and the boss's child. The boss's child is a city role. Other roles are excluded. If the party contains a ninja, a citizen result is too ambiguous for a partner whisper. The announced role list is checked for each party, including custom setups. When the setup is unknown and a ninja may be present, the whisper is skipped.
+
+Templates support `{nick}`, `{role}`, `private {role}` or `private роль` for the checked player, and `private[Name] text` for an explicitly named player. Check announcements and partner whispers use the two available slots first. Fixed messages use any remaining slots in list order.
+
+The separate replies section addresses the public speaker as `to[Name] text`. Select excluded authors from the roster before starting. Exclusions and your own display name take precedence over every kind of result.
 
 AntiCheck starts with a silent baseline and stops when the party changes. A public result or a whisper notice can trigger one reply per author per transition. The default window is six seconds after a system warning or phase opening. The optional preceding three seconds are evaluated when the system event is received. Ordinary whispers are selected by default. A public whisper notice with a visible result after a roster nickname always qualifies. See [recognition rules and tests](docs/critical-information.md).
 
@@ -103,7 +109,7 @@ FindFreeze follows your current party or, outside a party, the newest running ga
 
 Choose a single target, repeat, or queue targets for specific turns. The list offers day and the night actions available to your role. **Auto vote** waits for an eligible turn. **Finish off** schedules one vote near the end of the current open turn. The stop list applies to both. Stop cancels the active action.
 
-The four day modes watch new log entries until you act or the day ends. **Anti-finish** tries to save the selected player by tying the score. **Auto reply** answers a vote against you. **Follow a player** copies a selected player's next vote. **Jail together** waits for the deciding vote on the target while the form is open. See [Примеры голосования и защита целей](docs/vote-assist.md).
+The five day modes watch new log entries until you act or the day ends. **Anti-finish** tries to save the selected player by tying the score. **Auto reply** answers a vote against you. **Follow a player** copies a selected player's next vote. **Vote with others** votes for your chosen target as soon as someone else votes for them after activation. **Jail together** waits for the deciding vote on the target while the form is open. See [Примеры голосования и защита целей](docs/vote-assist.md).
 
 The app reads the day length from the log. Boss turns last 60 seconds and other night turns last 120 seconds. If the tracker misses the opening, it estimates the start from the log and marks the scheduled time as approximate. The offset ranges from −5000 to +5000 ms in 20 ms scroll steps. **Auto** or reopening the mode restores −2000 ms for an observed start and −3000 ms for an estimated start.
 

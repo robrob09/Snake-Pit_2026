@@ -49,6 +49,7 @@ def _players_combo():
     combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
     combo.setMinimumContentsLength(7)
     combo.setMaximumWidth(260)
+    combo.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
     combo.setMaxVisibleItems(12)
     combo.setPlaceholderText("—")
     return combo
@@ -80,9 +81,9 @@ class ReactionCard(QFrame):
         layout.setSpacing(6)
         header = _row()
         self.title = QLabel()
+        self.title.setWordWrap(True)
         self.title.setObjectName("sectionTitle")
-        header.addWidget(self.title)
-        header.addStretch(1)
+        header.addWidget(self.title, 1)
         self.toggle = _button("primaryButton")
         self.toggle.clicked.connect(self._clicked)
         header.addWidget(self.toggle)
@@ -97,7 +98,7 @@ class ReactionCard(QFrame):
             controls = _row()
             self.target = _players_combo()
             self.target.currentIndexChanged.connect(self.sync)
-            controls.addWidget(self.target)
+            controls.addWidget(self.target, 1)
             if mode == "equalize":
                 self.seconds = QSpinBox()
                 self.seconds.setMinimum(1)
@@ -107,6 +108,7 @@ class ReactionCard(QFrame):
             controls.addStretch(1)
             layout.addLayout(controls)
         self.status = MessageLabel(language)
+        self.status.setWordWrap(True)
         self.status.setObjectName("subtleText")
         self.status.hide()
         layout.addWidget(self.status)
@@ -118,7 +120,7 @@ class ReactionCard(QFrame):
         tr = self.language.text
         self.title.setText(tr(self.caption))
         self.description.setText(tr(self.hint))
-        if self.target:
+        if self.target is not None:
             self.target.setAccessibleName(tr("Target"))
         if self.seconds:
             self.seconds.setSuffix(" " + tr("s"))
@@ -129,7 +131,7 @@ class ReactionCard(QFrame):
         self.toggle.setText(self.language.text("Stop" if self.active else "Watch"))
         self.toggle.setObjectName("dangerButton" if self.active else "primaryButton")
         self.toggle.setEnabled(self.active or self._ready and (self.target is None or self.target.currentIndex() >= 0))
-        if self.target:
+        if self.target is not None:
             self.target.setEnabled(not self.active)
         if self.seconds:
             self.seconds.setEnabled(not self.active)
@@ -139,7 +141,7 @@ class ReactionCard(QFrame):
             self.stopped.emit(self.mode)
         else:
             self.requested.emit(self.mode, {
-                "target": self.target.currentText() if self.target else "",
+                "target": self.target.currentText() if self.target is not None else "",
                 "seconds": self.seconds.value() if self.seconds else 6,
             })
 
@@ -151,7 +153,7 @@ class ReactionCard(QFrame):
 
     def present(self, players, ready, maximum=None):
         self._ready = ready
-        if self.target:
+        if self.target is not None:
             _fill_players(self.target, players)
         if self.seconds and maximum:
             self.seconds.setMaximum(maximum)
@@ -224,6 +226,7 @@ class VoteAssistPage(QWidget):
         fields.addStretch(1)
         sequence.addWidget(fields_widget)
         self.empty_sequence = QLabel()
+        self.empty_sequence.setWordWrap(True)
         self.empty_sequence.setObjectName("subtleText")
         sequence.addWidget(self.empty_sequence)
         self.queue_table = TargetQueueTable(language, icon_paths.get("trash", ""))
@@ -233,7 +236,8 @@ class VoteAssistPage(QWidget):
         sequence.addWidget(self.queue_table)
         self.repeat = QCheckBox()
         sequence.addWidget(self.repeat, 0, Qt.AlignLeft)
-        actions = _row()
+        actions_widget = ResponsiveRow()
+        actions = actions_widget.row
         self.start_button = _button("primaryButton")
         self.start_button.clicked.connect(self._toggle_sequence)
         self.reset_button = _button()
@@ -241,7 +245,7 @@ class VoteAssistPage(QWidget):
         actions.addWidget(self.start_button)
         actions.addWidget(self.reset_button)
         actions.addStretch(1)
-        sequence.addLayout(actions)
+        sequence.addWidget(actions_widget)
         root.addWidget(self.sequence_card)
 
         self.finish_card, finish = _card()
@@ -273,6 +277,7 @@ class VoteAssistPage(QWidget):
         self.finish_button.clicked.connect(self._toggle_finish)
         finish.addWidget(self.finish_button, 0, Qt.AlignLeft)
         self.schedule_label = MessageLabel(language)
+        self.schedule_label.setWordWrap(True)
         self.schedule_label.setObjectName("subtleText")
         self.schedule_label.hide()
         finish.addWidget(self.schedule_label)
@@ -283,6 +288,7 @@ class VoteAssistPage(QWidget):
             ("reply", "Auto reply", "Vote for the next eligible player who votes against you."),
             ("together", "Jail together", "Join the vote that decides the selected player's jail."),
             ("follow", "Follow a player", "Copy the selected player's next day vote."),
+            ("join", "Vote with others", "Vote for the selected player as soon as someone else votes for them."),
             ("equalize", "Anti-finish", "Tie a losing vote during the last seconds of the day."),
         ):
             card = ReactionCard(mode, caption, hint, language)
@@ -469,7 +475,7 @@ class VoteAssistPage(QWidget):
         self._party_id = state.get("party_id") or "" if state.get("in_party") else ""
         if self._party_id != prior_party:
             for combo in (self.targets_combo, self.finish_target_combo,
-                          *(card.target for card in self.watch_cards.values() if card.target)):
+                          *(card.target for card in self.watch_cards.values() if card.target is not None)):
                 combo.hidePopup()
                 with QSignalBlocker(combo):
                     combo.setCurrentIndex(-1)
@@ -530,7 +536,7 @@ class VoteAssistPage(QWidget):
         self.targets_combo.setCurrentIndex(-1)
         self.finish_target_combo.setCurrentIndex(-1)
         for card in self.watch_cards.values():
-            if card.target:
+            if card.target is not None:
                 card.target.setCurrentIndex(-1)
         self._render_sequence()
         self._sync()

@@ -6,15 +6,18 @@ from PyQt5.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QPushButton,
     QSizePolicy,
-    QSpinBox,
     QToolTip,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
 from core.anti_check import CheckOptions
+from core.boss_chat import BossChatOptions, POLICE, canonical_role
 from core.critical_phrases import name_key
 
 from .controls import ResponsiveRow, scrollable_form
@@ -59,9 +62,12 @@ class AntiFreezePage(QWidget):
     interval_changed = pyqtSignal(int)
     emergency_setup_requested = pyqtSignal()
 
-    def __init__(self, language=None):
+    def __init__(self, language=None, settings_store=None):
         super().__init__()
         self.language = language if language is not None else Language()
+        self.settings_store = settings_store
+        self._own_role = ""
+        self._loading_messages = False
         self.is_in_game = False
         self.is_in_party = False
         self._running = False
@@ -108,23 +114,10 @@ class AntiFreezePage(QWidget):
         message_layout.addWidget(self.freeze_heading)
 
         controls_row = ResponsiveRow(spacing=4)
-        interval_layout = QHBoxLayout()
-        interval_layout.setSpacing(4)
-        controls_row.row.addLayout(interval_layout)
-        self.send_interval_label = QLabel()
-        self.send_interval_label.setWordWrap(True)
-        interval_layout.addWidget(self.send_interval_label, 0, Qt.AlignVCenter)
-
-        self.send_interval_spin = QSpinBox()
-        self.send_interval_spin.setRange(200, 1000)
-        self.send_interval_spin.setSingleStep(100)
-        self.send_interval_spin.setValue(300)
-        self.send_interval_label.setBuddy(self.send_interval_spin)
-        self.send_interval_spin.setMaximumWidth(105)
-        self.send_interval_spin.lineEdit().setFocusPolicy(Qt.NoFocus)
-        self.send_interval_spin.lineEdit().setReadOnly(True)
-        self.send_interval_spin.installEventFilter(self)
-        interval_layout.addWidget(self.send_interval_spin, 0, Qt.AlignVCenter)
+        self.add_message_button = QPushButton()
+        self.add_message_button.setObjectName("secondaryButton")
+        self.add_message_button.clicked.connect(self._add_message)
+        controls_row.row.addWidget(self.add_message_button, 0, Qt.AlignLeft)
 
         self.reset_button = QPushButton()
         self.reset_button.setObjectName("secondaryButton")
@@ -136,9 +129,43 @@ class AntiFreezePage(QWidget):
         message_layout.addWidget(controls_row, 0, Qt.AlignTop)
 
         self.message_input = QLineEdit()
+        self.message_input.setMaxLength(255)
         self.message_input.textChanged.connect(self._sync_control_states)
+        self.message_input.returnPressed.connect(self._add_message)
         self.message_input.installEventFilter(self)
         message_layout.addWidget(self.message_input, 0, Qt.AlignTop)
+        self.message_list = QListWidget()
+        self.message_list.setMaximumHeight(110)
+        self.message_list.itemChanged.connect(self._save_messages)
+        self.message_list.itemChanged.connect(self._sync_control_states)
+        self.message_list.currentRowChanged.connect(self._sync_control_states)
+        message_layout.addWidget(self.message_list)
+        self.remove_message_button = QPushButton()
+        self.remove_message_button.setObjectName("secondaryButton")
+        self.remove_message_button.clicked.connect(self._remove_message)
+        message_layout.addWidget(self.remove_message_button, 0, Qt.AlignLeft)
+        self._load_messages()
+
+        self.police_block = QFrame()
+        self.police_block.setObjectName("sessionBlock")
+        police_layout = QVBoxLayout(self.police_block)
+        police_layout.setContentsMargins(8, 5, 8, 6)
+        police_layout.setSpacing(3)
+        self.police_heading = QLabel()
+        self.police_heading.setStyleSheet("font-weight: 700")
+        self.police_heading.setWordWrap(True)
+        police_layout.addWidget(self.police_heading)
+        self.send_check = QCheckBox()
+        self.send_check.setChecked(True)
+        self.whisper_partner = QCheckBox()
+        self.whisper_partner.setChecked(True)
+        self.send_check.toggled.connect(self._sync_control_states)
+        police_layout.addWidget(self.send_check)
+        police_layout.addWidget(self.whisper_partner)
+        self.budget_hint = QLabel()
+        self.budget_hint.setWordWrap(True)
+        police_layout.addWidget(self.budget_hint)
+        message_layout.addWidget(self.police_block)
 
         self.actions_block = QFrame()
         self.actions_block.setObjectName("sessionBlock")
@@ -193,7 +220,20 @@ class AntiFreezePage(QWidget):
         blocks_layout.setContentsMargins(0, 0, 0, 0)
         blocks_layout.setSpacing(3)
         blocks_layout.addWidget(self.message_block)
-        self._build_checks(blocks_layout)
+        # Retain the separate reply-to-chat tool in a collapsed section.
+        self.legacy_checks_toggle = QToolButton()
+        self.legacy_checks_toggle.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.legacy_checks_toggle.setArrowType(Qt.RightArrow)
+        self.legacy_checks_toggle.setCheckable(True)
+        blocks_layout.addWidget(self.legacy_checks_toggle)
+        legacy = QVBoxLayout()
+        legacy.setContentsMargins(0, 0, 0, 0)
+        self._build_checks(legacy)
+        self.legacy_checks_panel = QWidget()
+        self.legacy_checks_panel.setLayout(legacy)
+        self.legacy_checks_panel.hide()
+        self.legacy_checks_toggle.toggled.connect(self._toggle_legacy_checks)
+        blocks_layout.addWidget(self.legacy_checks_panel)
         blocks_layout.addWidget(self.actions_block)
         root.addWidget(self.blocks_grid_widget, 0, Qt.AlignTop)
 
@@ -204,6 +244,60 @@ class AntiFreezePage(QWidget):
         message_layout.addWidget(self.status_label)
 
         root.addStretch(1)
+
+    def _toggle_legacy_checks(self, visible):
+        self.legacy_checks_panel.setVisible(visible)
+        self.legacy_checks_toggle.setArrowType(Qt.DownArrow if visible else Qt.RightArrow)
+
+    def _append_message(self, message, checked=True):
+        item = QListWidgetItem(message, self.message_list)
+        item.setFlags(item.flags() | Qt.ItemIsUserCheckable | Qt.ItemIsEditable)
+        item.setCheckState(Qt.Checked if checked else Qt.Unchecked)
+
+    def _load_messages(self):
+        self._loading_messages = True
+        self.message_list.blockSignals(True)
+        try:
+            saved = self.settings_store.boss_chat_messages() if self.settings_store else []
+            for entry in saved:
+                if isinstance(entry, dict) and isinstance(entry.get("text"), str) and entry["text"].strip():
+                    self._append_message(entry["text"], entry.get("checked", True))
+        finally:
+            self.message_list.blockSignals(False)
+            self._loading_messages = False
+
+    def _save_messages(self, *_):
+        if self._loading_messages or not self.settings_store:
+            return
+        entries = [{"text": self.message_list.item(i).text(), "checked": self.message_list.item(i).checkState() == Qt.Checked}
+                   for i in range(self.message_list.count())]
+        try:
+            self.settings_store.save_boss_chat_messages(entries)
+        except OSError:
+            self.set_status("Could not save messages.", True)
+
+    def _add_message(self):
+        text = self.message_input.text().strip()
+        if text and not self._running:
+            self._loading_messages = True
+            try:
+                self._append_message(text)
+            finally:
+                self._loading_messages = False
+            self._save_messages()
+            self.message_input.clear()
+
+    def _remove_message(self):
+        if not self._running and self.message_list.currentRow() >= 0:
+            self.message_list.takeItem(self.message_list.currentRow())
+            self._save_messages()
+
+    def _messages(self):
+        messages = [self.message_list.item(i).text().strip() for i in range(self.message_list.count())
+                    if self.message_list.item(i).checkState() == Qt.Checked]
+        if draft := self.message_input.text().strip():
+            messages.append(draft)
+        return tuple(m for m in messages if m)
 
     def _build_checks(self, layout):
         panel = QFrame()
@@ -309,8 +403,17 @@ class AntiFreezePage(QWidget):
         self._show_exclusions()
         self.check_start.setText(tr("Start"))
         self.check_stop.setText(tr("Stop"))
-        self.send_interval_label.setText(tr("Interval"))
-        self.send_interval_spin.setSuffix(" " + tr("ms"))
+        self.add_message_button.setText(tr("+ Add"))
+        self.remove_message_button.setText(tr("Remove"))
+        self.police_heading.setText(tr("Commissioner and sergeant"))
+        self.send_check.setText(tr("Send check"))
+        self.send_check.setToolTip(tr("Announce the new check"))
+        self.whisper_partner.setText(tr("Whisper"))
+        self.whisper_partner.setToolTip(tr("Whisper partner role to a safe check"))
+        self.budget_hint.setText(tr("Up to two messages per boss turn. Check and partner whisper have priority."))
+        self.message_input.setToolTip(tr("Use {nick}, {role}, private {role}, or private[Nick] text in check templates."))
+        self.legacy_checks_toggle.setText(tr("AntiCheck"))
+        self.legacy_checks_toggle.setToolTip(tr("Replies to other players"))
         self.reset_button.setText(tr("Reset"))
         self.message_input.setPlaceholderText(tr("Message"))
         self.start_button.setText(tr("Start"))
@@ -320,8 +423,10 @@ class AntiFreezePage(QWidget):
 
     def _sync_control_states(self):
         message_text = self.message_input.text()
-        has_message = bool(message_text.strip())
-        start_enabled = self.is_in_game and has_message and not self._running
+        has_message = bool(self._messages())
+        police = self._own_role in POLICE
+        check_available = self.send_check.isChecked() and (police or not self._own_role)
+        start_enabled = self.is_in_game and (has_message or check_available) and not (self._running or self._checking)
         stop_enabled = self._running
 
         self.start_button.setEnabled(start_enabled)
@@ -336,23 +441,26 @@ class AntiFreezePage(QWidget):
             self.start_button.setToolTip("")
         self.stop_button.setToolTip(tr("Not started") if not self._running else "")
 
-        self.check_start.setEnabled(self.is_in_party and bool(self.reply_input.text().strip()) and not self._checking)
+        self.check_start.setEnabled(self.is_in_party and bool(self.reply_input.text().strip())
+                                    and not (self._checking or self._running))
         self.check_stop.setEnabled(self._checking)
         for widget in (self.reply_input, self.include_before, self.include_whispers):
             widget.setEnabled(not self._checking)
         self.exclusions_button.setEnabled(not self._checking and bool(self._players))
         self.interval_spin.setEnabled(not (self._running or self._checking))
-        self.send_interval_spin.setEnabled(not self._running)
         self.reset_button.setEnabled(not self._running)
         self.message_input.setEnabled(not self._running)
+        self.message_list.setEnabled(not self._running)
+        self.add_message_button.setEnabled(not self._running and bool(message_text.strip()))
+        self.remove_message_button.setEnabled(not self._running and self.message_list.currentRow() >= 0)
+        self.send_check.setEnabled(not self._running and (police or not self._own_role))
+        self.whisper_partner.setEnabled(not self._running and check_available)
 
-        self._set_edit_block_visual(self.send_interval_spin, self._running)
         self._set_edit_block_visual(self.reset_button, self._running)
         self._set_edit_block_visual(self.message_input, self._running, normal_cursor=Qt.IBeamCursor)
         blocked_tip = tr(self.BLOCKED_TOOLTIP_TEXT) if self._running else ""
-        self.send_interval_spin.setToolTip(blocked_tip)
         self.reset_button.setToolTip(blocked_tip)
-        self.message_input.setToolTip(blocked_tip)
+        self.message_input.setToolTip(blocked_tip or tr("Use {nick}, {role}, private {role}, or private[Nick] text in check templates."))
 
     def _notify_edit_blocked(self, widget=None):
         target_widget = widget if widget is not None else self
@@ -385,8 +493,9 @@ class AntiFreezePage(QWidget):
 
     def _start_clicked(self):
         payload = {
-            "message": self.message_input.text(),
-            "send_interval_ms": self.send_interval_spin.value(),
+            "messages": self._messages(),
+            "send_check": self.send_check.isChecked(),
+            "whisper_partner": self.whisper_partner.isChecked(),
         }
         self.start_requested.emit(payload)
 
@@ -397,6 +506,7 @@ class AntiFreezePage(QWidget):
         self.clear_message_input(clear_status=True)
 
     def set_presence_state(self, state):
+        self._own_role = canonical_role(state.get("role"))
         self._players = tuple(state.get("players") or getattr(state.get("log"), "players", ()))
         if self.vote_safety:
             self.stop_list.refresh(self.vote_safety, state.get("party_id") or "")
@@ -453,14 +563,14 @@ class AntiFreezePage(QWidget):
         self.include_before.setChecked(False)
         self.include_whispers.setChecked(True)
         self.set_check_status("")
-        self.send_interval_spin.setValue(300)
+        self.send_check.setChecked(True)
+        self.whisper_partner.setChecked(True)
         self.clear_message_input(clear_status=True)
         self.set_running(False)
 
     def eventFilter(self, obj, event):
         if self._running:
             guarded = {
-                self.send_interval_spin,
                 self.reset_button,
                 self.message_input,
             }

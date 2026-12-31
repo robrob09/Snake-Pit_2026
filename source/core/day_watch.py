@@ -5,7 +5,7 @@ import threading
 from PyQt5.QtCore import QThread, pyqtSignal
 
 from .messages import Message, request_error
-from .vote_reactions import DayReaction, day_form_ready, day_open
+from .vote_reactions import REACTIVE, DayReaction, day_form_ready, day_open
 from .vote_safety import key
 
 
@@ -14,9 +14,8 @@ class DayWatchWorker(QThread):
     voted = pyqtSignal(object)
     error = pyqtSignal(object)
 
-    # A reply is normally earlier than a scheduled finish. If several
-    # reactions match one poll, make exactly one decision in this order.
-    PRIORITY = ("reply", "together", "follow", "equalize")
+    # Match at most one reaction per poll, in the shared priority order.
+    PRIORITY = REACTIVE
 
     def __init__(self, client, safety):
         super().__init__()

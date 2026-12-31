@@ -120,6 +120,7 @@ class WindowLayoutTests(unittest.TestCase):
                         vote.targets_combo.setCurrentIndex(0)
                         vote.set_schedule(1278.1)
                     if mode == "antifreeze":
+                        chat.legacy_checks_toggle.setChecked(True)
                         chat.reply_input.setText("MAF")
                         chat._excluded = names
                         chat._show_exclusions()

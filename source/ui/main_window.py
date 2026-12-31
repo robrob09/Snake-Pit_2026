@@ -25,6 +25,7 @@ from PyQt5.QtWidgets import (
 )
 
 from core.anti_check import CHAT_LIMIT
+from core.boss_chat import BossChatOptions, POLICE, canonical_role
 from core.critical_phrases import name_key
 from core.day_watch import DayWatchWorker
 from core.auth_store import AuthStore
@@ -258,7 +259,7 @@ class MainWindow(QMainWindow):
         self.anti_afk_page = AntiAfkPage(
             messages_path=str(self.anti_afk_messages_path), language=self.language,
         )
-        self.anti_freeze_page = AntiFreezePage(self.language)
+        self.anti_freeze_page = AntiFreezePage(self.language, self.settings_store)
         self.anti_freeze_page.vote_safety = self.vote_safety
         self.anti_freeze_page.stop_list.changed.connect(self._refresh_protection_views)
         self.session_page.stop_list.changed.connect(self._refresh_protection_views)
@@ -1340,6 +1341,9 @@ class MainWindow(QMainWindow):
             )
         else:
             worker = AntiFreezeWorker(self.client)
+            worker.update_game_state(self.last_game_state)
+            if self._owner.log_worker is not None:
+                self._owner.log_worker.game_state.connect(worker.update_game_state, Qt.DirectConnection)
             handlers = (
                 (worker.worker_error, self.on_anti_freeze_worker_error),
                 (worker.active_changed, self.on_anti_freeze_active_changed),
@@ -1435,7 +1439,7 @@ class MainWindow(QMainWindow):
             return
         owner = self._owner
         setattr(self, attr, None)
-        if attr in {"fast_worker", "finish_off_worker", "day_watch_worker", "anti_check_worker"} and owner.log_worker is not None:
+        if attr in {"fast_worker", "finish_off_worker", "day_watch_worker", "anti_check_worker", "anti_freeze_worker"} and owner.log_worker is not None:
             owner.log_worker.game_state.disconnect(worker.update_game_state)
         owner._retired_workers.add(worker)
         worker.stop_thread()
@@ -1713,7 +1717,7 @@ class MainWindow(QMainWindow):
 
     def _start_checks(self, options):
         page = self.anti_freeze_page
-        if self.app_mode != "antifreeze" or not self.anti_check_worker or self.anti_check_active:
+        if self.app_mode != "antifreeze" or not self.anti_check_worker or self.anti_check_active or self.anti_freeze_active:
             return
         if not options.phrase:
             page.set_check_status("Enter a message.", True)
@@ -1742,6 +1746,8 @@ class MainWindow(QMainWindow):
     def on_anti_freeze_start_requested(self, payload):
         if self.app_mode != "antifreeze":
             return
+        if self.anti_check_active or self.anti_freeze_active:
+            return
 
         if self.anti_freeze_worker is None:
             self.anti_freeze_page.set_status("AntiFreeze is unavailable.", is_error=True)
@@ -1751,22 +1757,26 @@ class MainWindow(QMainWindow):
             self.anti_freeze_page.set_status("Not in game", is_error=True)
             return
 
-        message = str(payload.get("message", "")).strip()
-        if not message:
+        messages = payload.get("messages", (payload.get("message", ""),))
+        messages = tuple(str(message).strip() for message in messages if str(message).strip())
+        own_role = canonical_role(self.last_game_state.get("role"))
+        police = own_role in POLICE
+        send_check = bool(payload.get("send_check", False))
+        if not messages and not (send_check and (police or not own_role)):
             self.anti_freeze_page.set_status("Enter a message.", is_error=True)
             return
-        if len(message) > 255:
+        if any(len(message) > 255 for message in messages):
             self.anti_freeze_page.set_status(
                 "Use at most 255 characters per message.",
                 is_error=True,
             )
             return
 
-        send_interval_ms = payload.get("send_interval_ms", 300)
+        options = BossChatOptions(messages, send_check, bool(payload.get("whisper_partner", True)))
         self._clear_transient_error(restore_status=False)
         self._cancel_status_timers()
         self._last_success_text = ""
-        self.anti_freeze_worker.start_sending(message, send_interval_ms, self.last_game_state["party_id"])
+        self.anti_freeze_worker.start_sending(options, None, self.last_game_state.get("party_id") or "")
         self.anti_freeze_page.set_running(True)
         self._show_anti_freeze_runtime_status()
 
@@ -1835,14 +1845,13 @@ class MainWindow(QMainWindow):
 
     def _refresh_protection_views(self):
         for window in self._owner._windows.values():
-            window.session_page.refresh_stop_list()
             window.session_page._protection_changed()
             window.anti_freeze_page.stop_list.refresh(self.vote_safety, self.vote_safety.party)
 
     def _sync_vote_marks(self, party_id):
         if self.app_mode == "prefire" and party_id and party_id == self.vote_safety.party:
             self.vote_safety.set_marks(party_id, self.player_marks.for_party(party_id))
-            self.session_page.refresh_stop_list()
+            self._refresh_protection_views()
 
     def on_anti_afk_active_changed(self, active):
         self.anti_afk_active = active
@@ -1940,13 +1949,13 @@ class MainWindow(QMainWindow):
             self.find_freeze_page.set_status("")
             self.session_page.targets_combo.hidePopup()
             self.session_page.clear_targets()
-            if self.anti_freeze_active and self.anti_freeze_worker is not None:
-                self.anti_freeze_worker.set_party(state.get("party_id") or "")
             if self.app_mode == "calc" and not self._calc_manual_id:
                 self._request_calc_party("", keep_view=True)
         elif self._transient_from_monitor and not state.get("stale"):
             self._clear_transient_error()
         self.last_game_state = state
+        if self._owner.log_worker is None and self.anti_freeze_worker is not None:
+            self.anti_freeze_worker.update_game_state(state)
         if self._owner.log_worker is None:
             self.vote_safety.observe(state)
         self.anti_freeze_page.stop_list.refresh(self.vote_safety, state.get("party_id") or "")
@@ -2324,7 +2333,7 @@ class MainWindow(QMainWindow):
             self.anti_freeze_page.set_status(self._last_success_text)
             return
         self.anti_freeze_page.set_status(
-            "Sending a message…" if self.last_game_state.get("party_id") else "Waiting for the next party."
+            "Waiting for the boss turn." if self.last_game_state.get("party_id") else "Waiting for the next party."
         )
 
     def _switch_page(self, page):

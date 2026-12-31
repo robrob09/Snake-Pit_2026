@@ -381,9 +381,31 @@ class DayReactionTests(unittest.TestCase):
         self.assertEqual(self.evaluate(state(vote(A, ME), vote(B, ME)), mode="reply").target, B)
         self.assertFalse(self.evaluate(state(vote(A, ME), vote(C, D)), mode="reply").target)
 
+    def test_join_uses_only_new_votes_for_its_target_anywhere_in_the_poll(self):
+        old = vote(A, B, "58:05")
+        watch = DayReaction(state(old), "join", B, 6)
+        unrelated = vote(B, C, "58:10")
+        self.assertFalse(watch.evaluate(state(old, unrelated), self.rules.snapshot()).target)
+        current = state(old, unrelated, vote(D, B), vote(E, C))
+        self.rules.observe(current)
+        self.assertFalse(watch.evaluate(dict(current, can_vote=False), self.rules.snapshot()).target)
+        self.assertEqual(watch.evaluate(current, self.rules.snapshot()).target, B)
+        self.assertFalse(watch.evaluate(current, self.rules.snapshot()).target)
+
+    def test_join_checks_the_destination_and_stops_on_a_new_disclosure(self):
+        self.rules.edit("101", "add", A)
+        self.assertEqual(self.evaluate(state(vote(A, B)), mode="join", player=B).target, B)
+        disclosed = state(vote(A, B), "59:55 [Вера] я врач")
+        decision = self.evaluate(disclosed, mode="join", player=B)
+        self.assertTrue(decision.finished)
+        self.assertFalse(decision.target)
+        self.assertFalse(self.evaluate(state(vote(ME, B)), mode="join", player=B).target)
+        self.assertFalse(self.evaluate(state(vote(A, ME)), mode="join", player=ME).target)
+
     def test_stop_list_and_form_jail_apply_to_each_day_mode(self):
         for mode, player, rows in (
                 ("follow", B, (vote(B, A),)), ("reply", "", (vote(A, ME),)),
+                ("join", A, (vote(B, A),)),
                 ("together", A, (vote(B, A), vote(C, A), vote(D, A), vote(E, A))),
                 ("equalize", D, (vote(B, D), vote(E, A), vote(C, D)))):
             with self.subTest(mode=mode):
@@ -470,7 +492,7 @@ class VotePageTests(unittest.TestCase):
         self.assertTrue(page.start_button.isEnabled())
         page.stop_list._change("undo")
         self.assertFalse(page.start_button.isEnabled())
-        for mode, ready in (("together", False), ("equalize", True), ("follow", True)):
+        for mode, ready in (("together", False), ("join", False), ("equalize", True), ("follow", True)):
             page.target_mode_combo.setCurrentIndex(page.target_mode_combo.findData(mode))
             page.targets_combo.setCurrentIndex(page.targets_combo.findText(A))
             self.assertEqual(page.start_button.isEnabled(), ready)

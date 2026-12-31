@@ -18,7 +18,6 @@ DEPARTED = set(DEPARTURES.values()) | {"pending_jail"}
 # decides whether a particular target is legal. A sheriff's night action, unlike
 # a commissioner's check, can remove a player from the game.
 NON_HOSTILE_ACTIONS = {"commissioner", "sergeant", "doctor", "guard", "lawyer", "hooligan"}
-INDEPENDENT_OR_HOSTILE = {"mafia", "boss", "hooligan", "lawyer", "yakuza", "ninja", "samurai", "maniac"}
 
 
 def action_for_state(state):
@@ -33,8 +32,6 @@ def stop_list_applies(role, action):
     """Whether this action needs protection for a listed recipient."""
     if action == "night":
         action = role
-    if role in INDEPENDENT_OR_HOSTILE:
-        return False
     if action in NON_HOSTILE_ACTIONS:
         return False
     # Investigators need freedom to test claims and to vote strategically.
@@ -158,12 +155,25 @@ class VoteSafety:
     def __init__(self):
         self._lock = RLock()
         self.party = ""
-        self.enabled = True
         self.auto_team = self.auto_checks = True
         self._reset("")
 
+    @property
+    def enabled(self):
+        with self._lock:
+            if self._enabled_override is not None:
+                return self._enabled_override
+            # Protect by default until the player's faction is known.
+            return ROLE_FACTIONS.get(self._role, "citizen") == "citizen"
+
+    @enabled.setter
+    def enabled(self, value):
+        with self._lock:
+            self._enabled_override = bool(value)
+
     def _reset(self, party):
         self.party = party
+        self._enabled_override = None
         self._monitor = CriticalInfoMonitor(PhraseDetector)
         self._log = None
         self._history = {}
@@ -191,7 +201,10 @@ class VoteSafety:
                 return
             self._own = key(state.get("nickname") or state.get("own_name")) or self._own
             self._visible.update(state.get("visible_roles") or {})
-            self._role = own_role(state.get("role") or "") or self._visible.get(self._own) or self._role
+            role = own_role(state.get("role") or "") or self._visible.get(self._own)
+            if role and role != self._role:
+                self._role = role
+                self._enabled_override = None
             self._form_out = {key(name) for name, status in state.get("statuses", {}).items() if status in DEPARTED}
             self._envelopes.update(state.get("team_envelopes") or {})
             if log and log.complete and log.game_id == party and not log.is_over and log is not self._log:
@@ -251,7 +264,9 @@ class VoteSafety:
     def display(self):
         with self._lock:
             blocked = self._blocked()
-            return (self._players, tuple(name for name in self._players if key(name) in blocked),
+            unavailable = self._out | self._form_out
+            players = tuple(name for name in self._players if key(name) not in unavailable)
+            return (players, tuple(name for name in players if key(name) in blocked),
                     self.auto_team, self.auto_checks, bool(self._undo))
 
     def edit(self, party, action, value=None):
@@ -260,6 +275,11 @@ class VoteSafety:
                 return
             if action == "enabled":
                 self.enabled = bool(value)
+            elif action == "reset":
+                self._enabled_override = None
+                self.auto_team = self.auto_checks = True
+                self._manual.clear()
+                self._undo.clear()
             elif action in ("auto_checks", "auto_team"):
                 setattr(self, action, value)
             elif action == "undo":

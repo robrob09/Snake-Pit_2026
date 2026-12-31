@@ -20,6 +20,7 @@ from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QCheckBox, QToolButton
 
 from core.finish_off import TurnTiming, read_turn_phase
+from core.boss_chat import BossChatOptions
 from core.messages import Message, request_error
 from core.refresh import DEFAULT_REFRESH_MS
 from ui.anti_afk_messages_editor import AntiAfkMessagesEditorDialog
@@ -207,23 +208,20 @@ class LanguageAndSettingsTests(unittest.TestCase):
         window.anti_freeze_action.trigger()
         freeze = window.anti_freeze_page
         self.assertEqual(freeze.interval_spin.value(), DEFAULT_REFRESH_MS + 40)
-        freeze.send_interval_spin.setValue(700)
         freeze.message_input.setText("Мой текст")
         worker = window.anti_freeze_worker = Mock()
         freeze.start_button.click()
         window.on_anti_freeze_active_changed(True)
         self.switch_language("en")
-        worker.start_sending.assert_called_once_with("Мой текст", 700, "101")
+        worker.start_sending.assert_called_once_with(BossChatOptions(("Мой текст",)), None, "101")
         worker.stop_sending.assert_not_called()
         window.on_game_over()
         self.assertEqual(freeze.message_input.text(), "Мой текст")
-        self.assertEqual(freeze.send_interval_spin.value(), 700)
 
         window.anti_afk_action.trigger()
         self.assertEqual(afk.send_interval_spin.value(), 60)
         self.assertEqual(afk.message_table.checked_messages(), new_messages)
         window.anti_freeze_action.trigger()
-        self.assertEqual(freeze.send_interval_spin.value(), 300)
         self.assertEqual(freeze.message_input.text(), "")
 
     def test_freeze_history_keeps_manual_turn_across_locale_change(self):

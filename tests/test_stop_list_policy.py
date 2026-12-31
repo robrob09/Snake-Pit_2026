@@ -48,6 +48,42 @@ class StopListPolicyTests(unittest.TestCase):
                 self.assertTrue(rules.block_reason(game, A, form={"statuses": {A.casefold(): "jailed"}}))
                 self.assertTrue(rules.block_reason(game, A, form={"own_status": "frozen"}))
 
+    def test_role_defaults_toggle_and_reset_for_each_faction(self):
+        for role in ("Мафия", "Бандит", "Босс", "Хулиган", "Адвокат", "Якудза", "Ниндзя", "Самурай", "Маньяк"):
+            with self.subTest(role=role):
+                game = state(role=role)
+                rules = VoteSafety()
+                rules.observe(game)
+                rules.edit("101", "add", A)
+                self.assertFalse(rules.enabled)
+                self.assertIn(A, rules.display()[1])
+                self.assertFalse(rules.snapshot().reason(A))
+                rules.edit("101", "enabled", True)
+                rules.observe(dict(game, role=""))
+                rules.observe(game)
+                self.assertTrue(rules.enabled)
+                self.assertTrue(rules.snapshot().reason(A))
+                self.assertTrue(rules.block_reason(game, A))
+                self.assertTrue(rules.verify_scheduled(game, A, game["log"], {}))
+                rules.edit("101", "reset")
+                self.assertFalse(rules.enabled)
+                self.assertNotIn(A, rules.display()[1])
+
+    def test_role_discovery_and_party_changes_restore_the_correct_default(self):
+        rules = VoteSafety()
+        game = state(role="")
+        rules.observe(game)
+        self.assertTrue(rules.enabled)
+        rules.observe(dict(game, visible_roles={ME.casefold(): "mafia"}))
+        self.assertFalse(rules.enabled)
+        rules.observe(state(role="Честный", game_id="102"))
+        self.assertTrue(rules.enabled)
+        rules.edit("102", "enabled", False)
+        rules.observe(state(role="Честный", game_id="102"))
+        self.assertFalse(rules.enabled)
+        rules.observe(state(role="Честный", game_id="103"))
+        self.assertTrue(rules.enabled)
+
     def test_automatic_entries_and_scheduled_checks_use_the_same_policy(self):
         for role, blocked in (("Честный", True), ("Врач", True), ("Комиссар", False),
                               ("Мафия", False), ("Якудза", False), ("Маньяк", False)):

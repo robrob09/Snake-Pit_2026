@@ -14,11 +14,13 @@ _DISPLAY_NAME = re.compile(
 )
 _ROLE_IMAGE = re.compile(r"^/?images/(?:roles_new|roles/new)/[^/]+/(alive|frozen|dead|jailed|timeout|left)/[^/]+/[^/]+\.png$", re.I)
 _ROLE_IMAGE_HOSTS = {None, "st.mafiaonline.ru", "www.mafiaonline.ru", "mafiaonline.ru"}
-_TEAM_ICONS = {
+_ROLE_ICONS = {
     "maf": "mafia", "mafia": "mafia", "boss": "boss", "kom": "commissioner",
     "serzh": "sergeant", "sher": "sheriff", "sheriff": "sheriff",
     "yak": "yakuza", "yakudza": "yakuza", "yakuza": "yakuza",
     "ninja": "ninja", "samurai": "samurai",
+    "chizh": "citizen", "civilian": "citizen", "doc": "doctor", "man": "maniac",
+    "hool": "hooligan", "lawyer": "lawyer", "guard": "guard", "vsb": "child", "vdb": "child",
 }
 
 
@@ -121,7 +123,10 @@ class GamePageParser:
                 label = role_key(GamePageParser.clean_text(img.get("alt", ""))) or role_key(
                     GamePageParser.clean_text(img.get("title", ""))
                 )
-                yield image[1].casefold(), _TEAM_ICONS.get(stem) or label
+                # Standard, cats and dogs sets share role stems. The m/w/u
+                # suffix identifies gender or a false passport, not the role.
+                role = "" if stem in {"unknown", "hidden"} else _ROLE_ICONS.get(stem) or label
+                yield image[1].casefold(), role
                 break
 
     @staticmethod

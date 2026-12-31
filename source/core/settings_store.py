@@ -53,6 +53,13 @@ class SettingsStore:
     def save_language(self, code):
         self._update("language", code)
 
+    def boss_chat_messages(self):
+        value = self.load().get("boss_chat_messages", [])
+        return value if isinstance(value, list) else []
+
+    def save_boss_chat_messages(self, messages):
+        self._update("boss_chat_messages", messages)
+
     def player_marks(self, party_id):
         parties = self.load().get("live_log_marks", {})
         marks = parties.get(party_id, {}) if isinstance(parties, dict) else {}

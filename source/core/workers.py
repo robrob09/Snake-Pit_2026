@@ -8,6 +8,7 @@ from math import isfinite
 from PyQt5.QtCore import QThread, pyqtSignal
 
 from .anti_check import CheckSession, addressed_message
+from .boss_chat_worker import AntiFreezeWorker
 from .critical_phrases import name_key
 from .calc import CalcMonitor
 from .messages import Message, request_error
@@ -950,135 +951,6 @@ class AntiAfkWorker(QThread):
             with self._lock:
                 if self._generation == generation:
                     self._last_sent_message = message
-            self.message_sent.emit(message)
-
-
-class AntiFreezeWorker(QThread):
-    worker_error = pyqtSignal(object)
-    active_changed = pyqtSignal(bool)
-    message_sent = pyqtSignal(str)
-
-    def __init__(self, client):
-        super().__init__()
-        self.client = client
-        self._run_thread = True
-        self._send_active = False
-        self._send_immediately = False
-        self._message = ""
-        self._party_id = ""
-        self._generation = 0
-        self._interval_ms = 300
-        self._lock = threading.Lock()
-        self._wake_event = threading.Event()
-
-    def stop_thread(self):
-        with self._lock:
-            self._run_thread = False
-            self._send_active = False
-            self._send_immediately = False
-            self._message = ""
-        self._wake_event.set()
-
-    def start_sending(self, message, interval_ms, party_id):
-        clean_message = str(message or "").strip()
-        try:
-            parsed_interval = int(interval_ms)
-        except (TypeError, ValueError):
-            parsed_interval = 200
-
-        with self._lock:
-            self._party_id = party_id
-            self._generation += 1
-            self._message = clean_message
-            self._interval_ms = min(1000, max(200, parsed_interval))
-            self._send_active = bool(clean_message)
-            self._send_immediately = bool(clean_message and party_id)
-
-        self._wake_event.set()
-        if clean_message:
-            self.active_changed.emit(True)
-
-    def set_party(self, party_id):
-        with self._lock:
-            if not self._send_active or party_id == self._party_id:
-                return
-            self._party_id = party_id
-            self._generation += 1
-            self._send_immediately = bool(party_id)
-        self._wake_event.set()
-
-    def stop_sending(self, status_text="AntiFreeze stopped", generation=None):
-        _ = status_text
-        with self._lock:
-            if generation is not None and generation != self._generation:
-                return False
-            self._send_active = False
-            self._generation += 1
-            self._send_immediately = False
-            self._message = ""
-        self._wake_event.set()
-        self.active_changed.emit(False)
-        return True
-
-    def current_state(self):
-        with self._lock:
-            return {
-                "thread_active": self._run_thread,
-                "send_active": self._send_active,
-                "send_immediately": self._send_immediately,
-                "message": self._message,
-                "interval_ms": self._interval_ms,
-                "party_id": self._party_id,
-                "generation": self._generation,
-            }
-
-    def _consume_send_immediately(self, generation):
-        with self._lock:
-            if self._generation != generation or not self._send_immediately:
-                return False
-            self._send_immediately = False
-            return True
-
-    def _can_send(self, generation):
-        with self._lock:
-            return self._run_thread and self._send_active and self._generation == generation
-
-    def run(self):
-        retry_after = 0
-        while True:
-            self._wake_event.clear()
-            snapshot = self.current_state()
-            if not snapshot["thread_active"]:
-                break
-
-            if not snapshot["send_active"] or not snapshot["party_id"]:
-                self._wake_event.wait()
-                retry_after = 0
-                continue
-
-            generation = snapshot["generation"]
-            send_now = snapshot["send_immediately"] and self._consume_send_immediately(generation)
-            if not send_now:
-                if self._wake_event.wait(min(threading.TIMEOUT_MAX, max(snapshot["interval_ms"] / 1000, retry_after))):
-                    continue
-
-            if not self._can_send(generation):
-                continue
-
-            message = snapshot["message"]
-            if not message:
-                self.worker_error.emit("Enter a message.")
-                continue
-
-            result = self.client.send_chat_message(message, snapshot["party_id"], lambda: self._can_send(generation))
-            if not self._can_send(generation):
-                continue
-            retry_after = result.get("retry_after", 0)
-            if not result["ok"]:
-                if result.get("error") != "game location changed before sending":
-                    _report_chat_failure(result, generation, self.stop_sending, self.worker_error)
-                continue
-
             self.message_sent.emit(message)
 
 

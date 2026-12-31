@@ -49,7 +49,12 @@ class VotePlanTests(unittest.TestCase):
         self.assertTrue(page.watch_cards["reply"].active)
         self.assertTrue(page.watch_cards["follow"].active)
 
-    def test_reply_wins_same_poll_and_only_one_vote_is_sent(self):
+    def test_only_one_vote_is_sent_when_reply_join_and_follow_match_the_same_poll(self):
+        for reply, expected in ((True, C), (False, B)):
+            with self.subTest(reply=reply):
+                self._check_day_priority(reply, expected)
+
+    def _check_day_priority(self, reply, expected):
         initial = state()
         safety = VoteSafety()
         safety.observe(initial)
@@ -69,15 +74,17 @@ class VotePlanTests(unittest.TestCase):
         client.send_vote.side_effect = send
         worker = DayWatchWorker(client, safety)
         worker.update_game_state(initial)
-        self.assertTrue(worker.arm("follow", A))
-        self.assertTrue(worker.arm("reply"))
+        self.assertTrue(worker.arm("follow", B))
+        self.assertTrue(worker.arm("join", B))
+        if reply:
+            self.assertTrue(worker.arm("reply"))
         worker.start()
         try:
-            updated = state(vote(A, B), vote(C, ME, "59:56"))
+            updated = state(vote(A, B), vote(B, A), vote(C, ME, "59:56"))
             safety.observe(updated)
             worker.update_game_state(updated)
             self.assertTrue(sent.wait(5))
-            self.assertEqual(posts, [next(o["value"] for o in updated["options"] if o["name"] == C)])
+            self.assertEqual(posts, [next(o["value"] for o in updated["options"] if o["name"] == expected)])
         finally:
             worker.stop_thread()
             worker.wait()

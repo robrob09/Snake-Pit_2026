@@ -50,6 +50,7 @@ class FinishOffPage(SessionPage):
     TARGET_MODES = {
         **SessionPage.TARGET_MODES,
         "equalize": "Anti-finish", "reply": "Auto reply", "together": "Jail together", "follow": "Follow a player",
+        "join": "Vote with others",
     }
 
     def __init__(self, icon_paths, language=None):
@@ -232,7 +233,7 @@ class FinishOffPage(SessionPage):
         selected = self._selected_target()
         # A protected ally can be watched or saved. The stop list only
         # prohibits acting on them as a destination.
-        blocked = self._forbidden(selected) if mode in ("A", "B", "together") else ""
+        blocked = self._forbidden(selected) if mode in ("A", "B", "together", "join") else ""
         if mode in REACTIVE:
             ready = (day_open(self._state) and not self._acted and bool(self._state.get("nickname"))
                      and self._state.get("own_status") in (None, "alive")
@@ -282,6 +283,7 @@ class FinishOffPage(SessionPage):
             "equalize": "Tie only a losing vote. Marked mafia first.",
             "reply": "Vote once for the next player who votes against you.",
             "follow": "Copy this player's next day vote.",
+            "join": "Vote for the selected player as soon as someone else votes for them.",
             "together": "Join the vote that clinches this target while the form is open.",
         }
         self.mode_hint.setText(self.language.text(hints.get(mode, "")))

@@ -9,7 +9,7 @@ from .freeze import VoteDay
 from .vote_safety import DEPARTED, key
 
 
-REACTIVE = {"equalize", "reply", "together", "follow"}
+REACTIVE = ("reply", "together", "join", "follow", "equalize")
 
 
 @dataclass(frozen=True)
@@ -112,6 +112,10 @@ class DayReaction:
             return Reaction(reason="You are out of play.", finished=True)
         if not day_open(state):
             return Reaction(reason="Waiting for a fresh game log.")
+        if protection.own and protection.own in timing.actors:
+            return Reaction(reason="You have already acted this turn.", finished=True)
+        if self.mode == "join" and (reason := protection.reason(self.player)):
+            return Reaction(reason=reason, finished=True)
         log = state["log"]
         moves = _moves(state)
         new_moves = _new_moves(self.previous, moves)
@@ -119,8 +123,6 @@ class DayReaction:
             return Reaction()
         if not protection.own:
             return Reaction(reason="Waiting for player identity.")
-        if protection.own in timing.actors:
-            return Reaction(reason="You have already acted this turn.", finished=True)
         # The log and form are polled independently. Keep the new rows pending
         # until this day's form is available, then re-evaluate the whole poll.
         if not day_form_ready(state):
@@ -190,10 +192,13 @@ class DayReaction:
                 else:
                     return Reaction(target)
             return Reaction(reason=skipped)
+        elif self.mode == "join":
+            target = next((e.target for e in new_moves if key(e.target) == self.player), "")
         else:
             target = next((e.target for e in new_moves if key(e.actor) == self.player), "")
-            if not target:
-                return Reaction()
+
+        if not target:
+            return Reaction()
 
         if reason := protection.reason(target):
             return Reaction(reason=reason)
