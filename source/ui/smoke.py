@@ -38,7 +38,9 @@ def run_windows_layout_smoke_test(app, report_path):
                 if page.roster_scroll.widget().width() > page.roster_scroll.viewport().width() + 1:
                     raise RuntimeError(f"Roster exceeds viewport at {width}x{height}")
                 total = sum(page.splitter.sizes())
-                page.splitter.setSizes([total // 4, total - total // 4])
+                # All 22 cards can fit at quarter height with compact fonts.
+                # Force overflow at the smallest open height, as in test_live_log.
+                page.splitter.setSizes([1, total])
                 app.processEvents()
                 if page.roster_scroll.verticalScrollBar().maximum() <= 0 or page.transcript.height() < 44:
                     raise RuntimeError(f"Invalid split at {width}x{height}")
