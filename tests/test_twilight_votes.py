@@ -145,10 +145,9 @@ class TwilightVoteTests(unittest.TestCase):
                         rules.edit("4722697", "add", target)
                         rules.set_mode_enabled(None, True)
                         rules.set_mode_enabled("finish", True)
-                        self.assertEqual(bool(rules.block_reason(state, target)), target == MATE)
-                        if target == MATE:
-                            rules.set_mode_enabled(None, False)
-                            rules.set_mode_enabled("finish", False)
+                        self.assertTrue(rules.block_reason(state, target))
+                        rules.set_mode_enabled(None, False)
+                        rules.set_mode_enabled("finish", False)
                         rules.observe(state)
                         page.set_presence_state(state)
                         page.finish_target_combo.setCurrentIndex(page.finish_target_combo.findText(target))
@@ -168,7 +167,7 @@ class TwilightVoteTests(unittest.TestCase):
                         with patch("core.workers.time.monotonic", return_value=prepared.click_at):
                             self.assertTrue(worker._can_send(prepared))
 
-    def test_child_check_in_the_live_prefix_overrides_protection_without_a_portrait(self):
+    def test_child_check_in_the_live_prefix_follows_city_protection(self):
         page = VoteAssistPage({}, Language("ru"))
         self.addCleanup(page.close)
         for result in ("вдб.. лав не убьет меня", "ВДБ", "ВСБ", "внебрачная дочь босса",
@@ -190,21 +189,23 @@ class TwilightVoteTests(unittest.TestCase):
                     rules.observe(state)
                     rules.set_mode_enabled(None, True)
                     rules.set_mode_enabled("finish", True)
+                    self.assertEqual(bool(rules.block_reason(state, TARGET)), role == "Врач")
                     rules.edit(log.game_id, "add", TARGET)
                     rules.set_marks(log.game_id, {TARGET.casefold(): ROLE_FACTIONS[role_key(role)]})
                     self.assertIn(TARGET.casefold(), rules.snapshot().reported_children)
-                    self.assertNotIn(TARGET, rules.display()[1])
-                    self.assertFalse(rules.block_reason(state, TARGET))
-                    self.assertFalse(rules.verify_scheduled(state, TARGET, replace(log), state))
+                    self.assertIn(TARGET, rules.display()[1])
+                    self.assertTrue(rules.block_reason(state, TARGET))
+                    self.assertTrue(rules.verify_scheduled(state, TARGET, replace(log), state))
                     self.assertTrue(rules.block_reason(state, TARGET, form={"own_status": "frozen"}))
                     self.assertTrue(rules.block_reason(state, TARGET, form={"statuses": {TARGET.casefold(): "dead"}}))
+                    rules.set_mode_enabled("finish", False)
                     page.set_presence_state(state)
                     page.finish_target_combo.setCurrentIndex(page.finish_target_combo.findText(TARGET))
                     self.assertTrue(page._can_finish())
                     self.assertIn("Проверка в чате", page.finish_role.text())
                     self.assertFalse(page.finish_role.isHidden())
 
-    def test_child_exemption_requires_a_unique_result_or_visible_role(self):
+    def test_child_detection_does_not_override_manual_protection(self):
         for text in ("вдб?", "не вдб", "вдб или босс?", "я вдб", "при вдб",
                      "вдб, шутка", "вдб.. я соврал"):
             with self.subTest(text=text):
@@ -215,38 +216,39 @@ class TwilightVoteTests(unittest.TestCase):
                 rules.set_mode_enabled(None, True)
                 rules.edit("4722697", "add", TARGET)
                 self.assertTrue(rules.block_reason(state, TARGET))
-                self.assertFalse(rules.block_reason(state, TARGET, form={"visible_roles": {TARGET: "ВДБ"}}))
+                self.assertTrue(rules.block_reason(state, TARGET, form={"visible_roles": {TARGET: "ВДБ"}}))
                 fresh = replace(state["log"], picture_players=(LogPlayer(TARGET, role="child", status="alive"),))
-                self.assertFalse(rules.verify_scheduled(state, TARGET, fresh, {}))
+                self.assertTrue(rules.verify_scheduled(state, TARGET, fresh, {}))
         rows = (*DAY_TWO[:-3], f"20:20 [Yakamoz] to[{TARGET}] вдб", *DAY_TWO[-3:])
         state = replay(*FOUR, rows=rows, hp=4)
         rules = VoteSafety()
         rules.observe(state)
         rules.set_mode_enabled(None, True)
         rules.edit("4722697", "add", TARGET)
-        self.assertFalse(rules.block_reason(state, TARGET))
+        self.assertTrue(rules.block_reason(state, TARGET))
         self.assertTrue(rules.block_reason(state, TARGET, form={"visible_roles": {TARGET: "mafia"}}))
         corrected = replay(*FOUR, f"22:17 [Yakamoz] to[{TARGET}] проверка маф", rows=rows, hp=4)
         self.assertTrue(rules.verify_scheduled(state, TARGET, corrected["log"], {}))
         rules.observe(corrected)
         self.assertTrue(rules.block_reason(corrected, TARGET))
 
-    def test_withdrawn_child_check_restores_manual_protection(self):
+    def test_withdrawn_child_check_removes_only_automatic_protection(self):
         rows = (*DAY_TWO[:-3], f"20:20 [Yakamoz] to[{TARGET}] вдб", *DAY_TWO[-3:])
-        state = replay(*FOUR, rows=rows, hp=4)
+        state = replay(*FOUR, rows=rows, hp=4, role="Честный")
         rules = VoteSafety()
         rules.observe(state)
         rules.set_mode_enabled("finish", True)
-        rules.edit(state["party_id"], "add", TARGET)
-        self.assertFalse(rules.block_reason(state, TARGET, mode="finish"))
-        other = replay(*FOUR, "22:17 [хэппи] откат проверки", rows=rows, hp=4)
-        self.assertFalse(rules.verify_scheduled(state, TARGET, other["log"], {}, mode="finish"))
-        correction = replay(*FOUR, "22:17 [Yakamoz] откат проверки", rows=rows, hp=4)
-        self.assertTrue(rules.verify_scheduled(state, TARGET, correction["log"], {}, mode="finish"))
+        self.assertTrue(rules.block_reason(state, TARGET, mode="finish"))
+        other = replay(*FOUR, "22:17 [хэппи] откат проверки", rows=rows, hp=4, role="Честный")
+        self.assertTrue(rules.verify_scheduled(state, TARGET, other["log"], {}, mode="finish"))
+        correction = replay(*FOUR, "22:17 [Yakamoz] откат проверки", rows=rows, hp=4, role="Честный")
+        self.assertFalse(rules.verify_scheduled(state, TARGET, correction["log"], {}, mode="finish"))
         rules.observe(correction)
+        self.assertFalse(rules.block_reason(correction, TARGET, mode="finish"))
+        self.assertTrue(rules.block_reason(correction, TARGET, mode="finish",
+                                           form={"visible_roles": {TARGET: "child"}}))
+        rules.edit(state["party_id"], "add", TARGET)
         self.assertTrue(rules.block_reason(correction, TARGET, mode="finish"))
-        self.assertFalse(rules.block_reason(correction, TARGET, mode="finish",
-                                            form={"visible_roles": {TARGET: "child"}}))
 
     def test_last_seconds_need_a_new_click_and_a_fresh_open_day(self):
         state = replay(*FOUR, hp=4, rows=DAY_TWO)

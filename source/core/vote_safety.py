@@ -188,7 +188,7 @@ def _chat_evidence(history, log=None):
             if result in GOOD_ROLES | {"honest", "mafia", "boss", "maniac", "lawyer", "hooligan", "child"}:
                 checks[actor, target] = result
     disputed = {target for (_, target), result in checks.items()
-                if result not in GOOD_ROLES | {"honest"}}
+                if result not in GOOD_ROLES | {"honest", "child"}}
     positive = {target: result for (_, target), result in checks.items() if target not in disputed}
     children = {name for (_, name), result in checks.items() if result == "child"}
     children.difference_update(name for (_, name), result in checks.items() if result != "child")
@@ -320,13 +320,18 @@ class VoteSafety:
             if party == self.party:
                 self._marks = dict(marks)
 
-    def _automatic(self, history):
+    def _automatic(self, history, visible=None, log=None):
         names = self._team.copy() if self.auto_team else set()
         if self.auto_team and self._log and self._role in {"mafia", "boss", "ninja", "samurai", "yakuza"}:
             faction = ROLE_FACTIONS[self._role]
             names.update(name for name, mark in self._marks.items() if mark == faction)
         if self.auto_checks and ROLE_FACTIONS.get(self._role) == "citizen":
             checked = set(history)
+            # Visible city roles have the same protection as public city checks.
+            log = log or self._log
+            known = {key(p.name): p.role for p in log.picture_players if p.role} if log else {}
+            known.update(self._visible if visible is None else visible)
+            checked.update(name for name, role in known.items() if ROLE_FACTIONS.get(role) == "citizen")
             checked.update(name for name, mark in self._marks.items() if mark == "citizen")
             # A personal hostile mark takes precedence over a public claim.
             checked.difference_update(name for name, mark in self._marks.items()
@@ -343,14 +348,14 @@ class VoteSafety:
         inferred = reported.difference(roles)
         return known | inferred, inferred
 
-    def _blocked(self, history, children):
-        names = self._automatic(history)
+    def _blocked(self, history, visible=None, log=None):
+        names = self._automatic(history, visible, log)
         for name, blocked in self._manual.items():
             if blocked:
                 names.add(name)
             else:
                 names.discard(name)
-        return names - children
+        return names
 
     def snapshot(self, mode=None, *, form=None, fresh_log=None):
         with self._lock:
@@ -367,28 +372,35 @@ class VoteSafety:
             if form and form.get("visible_roles"):
                 visible = visible | {key(name): own_role(role) for name, role in form["visible_roles"].items()}
             children, inferred = self._children(log, reported, visible)
-            blocked = self._blocked(history, children) if enabled else set()
+            blocked = self._blocked(history, visible, log) if enabled else set()
             if enabled and self.auto_team and log and (form or fresh_log):
                 allies = teammates(self._role, log.street_code)
                 team = {name for name, role in visible.items() if role in allies}
                 team.update(key(p.name) for p in log.picture_players if p.role in allies)
-                blocked.update(team.difference(self._manual, children, {self._own}))
+                blocked.update(team.difference(self._manual, {self._own}))
             citizen = ROLE_FACTIONS.get(self._role) == "citizen"
             mafia = {name for name, mark in self._marks.items() if mark == "mafia"} if citizen else set()
             departed = self._out | self._form_out
             pending = (self._pending | self._form_pending) - departed
             return Protection(frozenset(blocked), frozenset(departed | pending),
-                              frozenset(mafia - children), self._own, self._role, frozenset(pending),
+                              frozenset(mafia), self._own, self._role, frozenset(pending),
                               frozenset(children), frozenset(inferred))
 
     def display(self):
         with self._lock:
-            children, _ = self._children(self._log, self._reported_children, self._visible)
-            blocked = self._blocked(self._history, children)
-            unavailable = self._out | self._form_out | self._pending | self._form_pending | children
+            blocked = self._blocked(self._history)
+            unavailable = self._out | self._form_out | self._pending | self._form_pending
             players = tuple(name for name in self._players if key(name) not in unavailable)
             return (players, tuple(name for name in players if key(name) in blocked),
                     self.auto_team, self.auto_checks, bool(self._undo))
+
+    def display_children(self):
+        """Return visible child roles and chat reports for informational display."""
+        with self._lock:
+            children, reported = self._children(self._log, self._reported_children, self._visible)
+            unavailable = self._out | self._form_out | self._pending | self._form_pending
+            return tuple((name, key(name) in reported) for name in self._players
+                         if key(name) in children and key(name) not in unavailable)
 
     def edit(self, party, action, value=None):
         with self._lock:
@@ -411,7 +423,7 @@ class VoteSafety:
                         else:
                             self._manual[name] = previous
             elif action == "clear":
-                removed = self._blocked(self._history, set())
+                removed = self._blocked(self._history)
                 if removed:
                     self._undo.append({name: self._manual.get(name) for name in removed})
                     self._manual.update(dict.fromkeys(removed, False))

@@ -517,8 +517,8 @@ class VoteAssistPage(QWidget):
         child = bool(safety and name in safety.children)
         if child:
             self.finish_role.set_message(
-                "Chat check · Boss’s child · City team. The stop list allows this vote."
-                if name in safety.reported_children else "Boss’s child · City team. The stop list allows this vote.")
+                "Chat check · Boss’s child · City team"
+                if name in safety.reported_children else "Boss’s child · City team")
         self.finish_role.setVisible(child)
         self._sync_finish_buttons()
         self.finish_button.setToolTip(tr("You are out of play.") if safety and safety.actor_blocked(self._state) else "")
