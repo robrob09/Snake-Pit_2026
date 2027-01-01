@@ -6,7 +6,7 @@ from threading import RLock
 from .calc import DEPARTURES, TWILIGHT, calculate_day_lives
 from .critical_info import ends_with_retraction
 from .critical_monitor import CriticalInfoMonitor
-from .critical_phrases import PhraseDetector
+from .critical_phrases import PhraseDetector, addressed_result
 from .log_parser import clean, role_key
 from .role_marks import ROLE_FACTIONS
 
@@ -93,7 +93,59 @@ def _twilight_day(state):
     return bool(log and log.street_code == TWILIGHT and timing and timing.phase.name == "day")
 
 
-def _chat_evidence(history):
+def _reported_police(log, history):
+    """Find authors of direct results in distinct observed police turns.
+
+    A public result can be repeated or fabricated. Require different targets
+    in different turns and respect a later incompatible role statement.
+    """
+    if not log:
+        return set()
+    police = {"commissioner", "sergeant"}
+    incompatible = set()
+    for item in history:
+        signal = item.signal
+        if signal.level != "high":
+            continue
+        actor = key(signal.actor)
+        if signal.kind == "role_claim":
+            if signal.role in police:
+                incompatible.discard(actor)
+            else:
+                incompatible.add(actor)
+        elif signal.kind in {"role_denial", "role_retraction"} and signal.role in police:
+            incompatible.add(actor)
+
+    roster = {key(name): name for name in log.players}
+    reports = {}
+    police_turn = None
+    for event in log.events:
+        if event.night_detail or event.kind == "private_chat":
+            continue
+        if event.kind == "turn" or event.kind == "phase" and event.reason == "day":
+            police_turn = None
+        elif event.kind == "phase" and (
+            event.reason == "commissioner"
+            or event.roles and set(event.roles) <= police
+        ):
+            police_turn = event.turn or None
+        elif event.kind == "chat" and police_turn is not None:
+            result = addressed_result(event, roster)
+            if not result:
+                continue
+            target, cue, _ = result
+            actor = key(event.actor)
+            if actor == key(target) or cue.family not in {"honest", "mafia", "boss", "maniac", "child"}:
+                continue
+            reports.setdefault(actor, set()).add((police_turn, key(target)))
+    return {
+        actor for actor, results in reports.items()
+        if actor not in incompatible and len({turn for turn, _ in results}) > 1
+        and len({target for _, target in results}) > 1
+    }
+
+
+def _chat_evidence(history, log=None):
     claims, checks = {}, {}
     last_target = {}
     for item in history:
@@ -140,7 +192,9 @@ def _chat_evidence(history):
     positive = {target: result for (_, target), result in checks.items() if target not in disputed}
     children = {name for (_, name), result in checks.items() if result == "child"}
     children.difference_update(name for (_, name), result in checks.items() if result != "child")
-    return {target: result for target, result in (positive | claims).items() if target not in disputed}, children
+    police_candidates = dict.fromkeys(_reported_police(log, history), "police_candidate")
+    return {target: result for target, result in (police_candidates | positive | claims).items()
+            if target not in disputed}, children
 
 
 @dataclass(frozen=True)
@@ -246,7 +300,7 @@ class VoteSafety:
             if log and log.complete and log.game_id == party and not log.is_over and log != self._log:
                 update = self._monitor.update(log)
                 if update.status != "stale":
-                    self._history, self._reported_children = _chat_evidence(update.history)
+                    self._history, self._reported_children = _chat_evidence(update.history, log)
                     self._out, self._pending = _log_availability(log)
                     self._players = log.players
                     self._roster = {key(name) for name in log.players}
@@ -308,7 +362,7 @@ class VoteSafety:
                 # entire game just before the click for a damage-only update.
                 new_rows = log.events[len(self._log.events):]
                 if any(e.kind in {"chat", "whisper"} and not e.night_detail for e in new_rows):
-                    history, reported = _chat_evidence(CriticalInfoMonitor(PhraseDetector).update(log).history)
+                    history, reported = _chat_evidence(CriticalInfoMonitor(PhraseDetector).update(log).history, log)
             visible = self._visible
             if form and form.get("visible_roles"):
                 visible = visible | {key(name): own_role(role) for name, role in form["visible_roles"].items()}
