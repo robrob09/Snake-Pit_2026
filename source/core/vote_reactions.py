@@ -6,10 +6,11 @@ from dataclasses import dataclass
 from .calc import TWILIGHT
 from .finish_off import form_matches_turn
 from .freeze import VoteDay
-from .vote_safety import DEPARTED, key
+from .vote_safety import key
 
 
 REACTIVE = ("reply", "together", "join", "follow", "equalize")
+WAITING_FOR_DAY = "Auto reply is armed for the next day."
 
 
 @dataclass(frozen=True)
@@ -24,6 +25,14 @@ def day_open(state):
     log = state.get("log")
     return bool(timing and timing.phase.name == "day" and log and log.complete and not log.is_over
                 and state.get("party_id") == timing.party_id == log.game_id and not state.get("stale"))
+
+
+def can_arm_next_reply(state, protection):
+    timing, log = state.get("turn_timing"), state.get("log")
+    return bool(timing and log and log.complete and not log.is_over and not state.get("stale")
+                and state.get("party_id") == timing.party_id == log.game_id
+                and timing.phase.name not in {"day", "waiting", "over"}
+                and (not protection or not protection.actor_blocked(state)))
 
 
 def day_form_ready(state):
@@ -66,7 +75,7 @@ def _electorate(state, protection, actors):
     voters = {key(name) for name in log.players}
     if not frozen <= voters:
         return None
-    active = voters - protection.unavailable - frozen
+    active = voters - protection.departed - frozen
     # A missing night role or an observed freeze can prove one unavailable
     # voter even when the recipient is still uncertain.
     count = len(active)
@@ -101,14 +110,27 @@ class DayReaction:
         self.mode = mode
         self.player = key(player)
         self.seconds = seconds
-        self.turn = state["turn_timing"].key
-        self.previous = _moves(state)
+        timing = state["turn_timing"]
+        self.waiting = mode == "reply" and timing.phase.name != "day"
+        # A vote can arrive in the first poll that announces the day.
+        self.turn = (timing.party_id, timing.phase.number + 1, "day", 1) if self.waiting else timing.key
+        self.previous = () if self.waiting else _moves(state)
 
     def evaluate(self, state, protection):
         timing = state.get("turn_timing")
+        if self.waiting:
+            log = state.get("log")
+            if (state.get("party_id") != self.turn[0] or log and log.is_over
+                    or protection.own in protection.departed):
+                return Reaction(reason="Day reaction stopped.", finished=True)
+            if not timing or state.get("stale") or not log or not log.complete:
+                return Reaction(reason="Waiting for a fresh game log.")
+            if timing.phase.number < self.turn[1]:
+                return Reaction()
+            self.waiting = False
         if not timing or timing.key != self.turn or timing.phase.name != "day" or state.get("finish_off_acted"):
             return Reaction(reason="Day reaction stopped.", finished=True)
-        if state.get("own_status") in DEPARTED | {"frozen"} or protection.own in protection.unavailable:
+        if protection.actor_blocked(state):
             return Reaction(reason="You are out of play.", finished=True)
         if not day_open(state):
             return Reaction(reason="Waiting for a fresh game log.")

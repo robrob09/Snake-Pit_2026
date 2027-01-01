@@ -10,7 +10,7 @@ from PyQt5.QtCore import QThread, pyqtSignal
 from .anti_check import CheckSession, addressed_message
 from .boss_chat_worker import AntiFreezeWorker
 from .critical_phrases import name_key
-from .calc import CalcMonitor
+from .calc import CalcMonitor, DEPARTURES
 from .messages import Message, request_error
 from .finish_off import TurnTiming, TurnTracker, form_matches_turn, phase_duration, read_turn_phase, turn_actors
 from .freeze_monitor import FreezeMonitor, FreezeRequest
@@ -19,7 +19,7 @@ from .parties import CATALOGUE_INTERVAL
 from .refresh import DEFAULT_REFRESH_MS, REFRESH_STEP_MS
 from .turn_closures import TurnClosureLog
 from .vote_reactions import DayReaction, REACTIVE, day_form_ready, day_open
-from .vote_safety import key, matches_action
+from .vote_safety import key, matches_action, protection_mode
 
 
 def _report_chat_failure(result, generation, stop_sending, worker_error):
@@ -40,6 +40,18 @@ def _report_chat_failure(result, generation, stop_sending, worker_error):
 def find_vote_option(options, target):
     target = " ".join(target.split()).casefold()
     return next((option for option in options if " ".join(option["name"].split()).casefold() == target), None)
+
+
+def _superseded_option(latest, checked_at, option):
+    # Form refreshes can change the radio value without changing the party
+    # revision. Only a newer read can supersede the action worker's own form.
+    requested = latest.get("vote_request_at")
+    if requested is None or checked_at is None or requested <= checked_at:
+        return False
+    timing = latest.get("turn_timing")
+    return (not timing or not form_matches_turn(timing, latest.get("vote_phase"), requested)
+            or not latest.get("can_vote") or not option
+            or find_vote_option(latest.get("options", ()), option["name"]) != option)
 
 
 def _wait_for_poll(wake, delay):
@@ -309,7 +321,8 @@ class FastVoteWorker(QThread):
             return ""
         state = snapshot["game"]
         action = snapshot["actions"][index] if snapshot["actions"] and index is not None and index >= 0 else None
-        if reason := self.safety.block_reason(state, target, form=form, action=action):
+        if reason := self.safety.block_reason(state, target, form=form, action=action,
+                                              mode=protection_mode(snapshot["mode"])):
             return reason
         timing = state.get("turn_timing")
         if not timing or not form_matches_turn(timing, form.get("vote_phase"), form.get("request_at")):
@@ -333,7 +346,7 @@ class FastVoteWorker(QThread):
             return True
         with self._lock:
             latest = self._game
-        if (latest.get("log") is not snapshot["game"].get("log")
+        if (latest.get("log") != snapshot["game"].get("log")
                 or latest.get("turn_timing") != snapshot["game"].get("turn_timing")):
             return False
         if snapshot["reaction"] and (
@@ -341,12 +354,14 @@ class FastVoteWorker(QThread):
             or latest.get("options") != form.get("options")
         ):
             return False
+        if _superseded_option(latest, form.get("request_at"), find_vote_option(form.get("options", ()), target)):
+            return False
         return not self._vote_block(dict(snapshot, game=latest), target, form, index)
 
     def _react(self, snapshot):
         game = snapshot["game"]
         generation = snapshot["generation"]
-        decision = snapshot["reaction"].evaluate(game, self.safety.snapshot())
+        decision = snapshot["reaction"].evaluate(game, self.safety.snapshot(snapshot["mode"]))
         if decision.finished:
             self.stop_voting(decision.reason, generation)
             return
@@ -501,6 +516,7 @@ class _FinishOffVote:
     turn_key: tuple
     target: str
     offset_ms: int | None
+    immediate: bool = False
 
     @property
     def party_id(self):
@@ -520,6 +536,11 @@ class _PreparedVote:
     log_at: float
     option: dict
     revision: int | None
+
+    @property
+    def deadline(self):
+        deadline = self.click_at + FinishOffWorker.MAX_LATENESS
+        return min(deadline, self.timing.click_at(0, 0)) if self.vote.immediate else deadline
 
 
 class FinishOffWorker(QThread):
@@ -570,15 +591,21 @@ class FinishOffWorker(QThread):
         if changed:
             self._wake.set()
 
-    def start_voting(self, timing, target, offset_ms):
+    def start_voting(self, timing, target, offset_ms, *, immediate=False):
         with self._lock:
             if self._stopped or self._vote is not None:
                 return None
-            vote = _FinishOffVote(timing.key, target, offset_ms)
+            vote = _FinishOffVote(timing.key, target, offset_ms, immediate)
             self._vote = vote
             self._blocked = self._block_reason(self._state, vote)
         self._wake.set()
         return vote
+
+    def refresh_protection(self):
+        with self._lock:
+            if self._vote is not None and not self._blocked:
+                self._blocked = self._block_reason(self._state, self._vote)
+        self._wake.set()
 
     def stop_voting(self):
         with self._lock:
@@ -599,7 +626,7 @@ class FinishOffWorker(QThread):
             return self.UNVERIFIED
         if timing.key != vote.turn_key or not timing.phase.is_open:
             return ended
-        if self.safety and (reason := self.safety.block_reason(state, vote.target, action=vote.turn_key[2])):
+        if self.safety and (reason := self.safety.block_reason(state, vote.target, action=vote.turn_key[2], mode="finish")):
             return reason
         if state.get("finish_off_acted") or self.client.finish_off_turn == vote.turn_key:
             return self.ALREADY_VOTED
@@ -620,15 +647,23 @@ class FinishOffWorker(QThread):
             self._vote = None
         self.vote_finished.emit(vote, message, is_error)
 
-    def _can_send(self, vote, timing, click_at, checked_at, log_at):
+    def _can_send(self, prepared):
         with self._lock:
+            vote = prepared.vote
+            if self._vote is not vote or self._blocked or self._state.get("turn_timing") != prepared.timing:
+                return False
+            if _superseded_option(self._state, prepared.checked_at, prepared.option):
+                self._blocked = self.FORM_CHANGED
+                return False
+            if self.safety:
+                self._blocked = self.safety.block_reason(self._state, vote.target, action=vote.turn_key[2], mode="finish")
+                if self._blocked:
+                    return False
             now = time.monotonic()
             return (
-                self._vote is vote and not self._blocked and self._state.get("turn_timing") == timing
-                and (not self.safety or not self.safety.block_reason(self._state, vote.target, action=vote.turn_key[2]))
-                and click_at <= now <= click_at + self.MAX_LATENESS
-                and now - checked_at <= self.MAX_CHECK_AGE
-                and now - log_at <= self.MAX_LOG_AGE
+                prepared.click_at <= now <= prepared.deadline
+                and now - prepared.checked_at <= self.MAX_CHECK_AGE
+                and now - prepared.log_at <= self.MAX_LOG_AGE
             )
 
     def _wait_until(self, deadline):
@@ -663,12 +698,24 @@ class FinishOffWorker(QThread):
             timing = state["turn_timing"]
             offset_ms = timing.default_offset_ms if vote.offset_ms is None else vote.offset_ms
             ready = prepared is not None and prepared.vote is vote and prepared.timing == timing
+            # Only a separate, explicit last-second click can take this path.
+            # A late scheduled action must never turn into an immediate one.
+            if vote.immediate and not ready:
+                if not timing.last_day_window(time.monotonic()):
+                    self._complete(vote, self.TOO_LATE)
+                    continue
+                prepared = self._prepare_vote(vote, timing, 0, 0)
+                if prepared is None:
+                    with self._lock:
+                        reason = self._blocked
+                    self._complete(vote, reason or self.UNVERIFIED)
+                continue
             vote_rtt = self._rtt_ms(state.get("vote_ping_ms"))
             if vote_rtt is None:
                 vote_rtt = self._rtt_ms(state.get("ping_ms"))
             click_at = prepared.click_at if ready else timing.click_at(offset_ms, vote_rtt or 0)
             plan = vote, click_at
-            if shown_plan != plan:
+            if not vote.immediate and shown_plan != plan:
                 self.plan_changed.emit(*plan)
                 shown_plan = plan
 
@@ -704,9 +751,9 @@ class FinishOffWorker(QThread):
 
             result = self.client.send_vote(
                 vote.party_id, prepared.option["value"],
-                lambda: self._can_send(vote, timing, click_at, prepared.checked_at, prepared.log_at),
+                lambda: self._can_send(prepared),
                 form_revision=prepared.revision,
-                deadline=click_at + self.MAX_LATENESS,
+                deadline=prepared.deadline,
                 finish_off_turn=vote.turn_key,
             )
             if result["ok"]:
@@ -736,8 +783,16 @@ class FinishOffWorker(QThread):
     def _prepare_vote(self, vote, timing, offset_ms, log_lead):
         checked_at = time.monotonic()
         # Until the fresh RTT is known, zero latency gives the latest possible send.
-        deadline = timing.click_at(offset_ms, 0) + self.MAX_LATENESS
-        form = self.client.fetch_vote_state(for_action=True, deadline=deadline)
+        deadline = timing.click_at(0, 0) if vote.immediate else timing.click_at(offset_ms, 0) + self.MAX_LATENESS
+        if vote.immediate:
+            # The public log and authenticated form have independent sessions
+            # and locks. Neither read requires the result of the other.
+            with ThreadPoolExecutor(max_workers=1, thread_name_prefix="finish-log") as reader:
+                pending = reader.submit(self.client.fetch_log_state, vote.party_id, deadline=deadline)
+                form = self.client.fetch_vote_state(for_action=True, deadline=deadline)
+                live = pending.result()
+        else:
+            form = self.client.fetch_vote_state(for_action=True, deadline=deadline)
         with self._lock:
             if self._vote is not vote or self._blocked or self._state.get("turn_timing") != timing:
                 return None
@@ -753,14 +808,22 @@ class FinishOffWorker(QThread):
             return self._reject_vote(vote, self.UNVERIFIED)
         checked_at = form.get("request_at", checked_at)
         click_at = timing.click_at(offset_ms, rtt)
-        deadline = click_at + self.MAX_LATENESS
-        if self._wait_until(click_at - log_lead):
+        if not vote.immediate:
+            deadline = click_at + self.MAX_LATENESS
+        if not vote.immediate and self._wait_until(click_at - log_lead):
             with self._lock:
                 if self._vote is not vote or self._blocked or self._state.get("turn_timing") != timing:
                     return None
         if time.monotonic() > deadline:
             return self._reject_vote(vote, self.TOO_LATE)
-        live = self.client.fetch_log_state(vote.party_id, deadline=deadline)
+        if not vote.immediate or (
+            live["ok"] and not live["receipt"].cached
+            and time.monotonic() - live["receipt"].sampled_at > self.MAX_LOG_AGE
+            and time.monotonic() - checked_at <= self.MAX_CHECK_AGE
+        ):
+            # A slow form may outlive the concurrent log sample. Refresh the
+            # read only, never the action, while that form is still current.
+            live = self.client.fetch_log_state(vote.party_id, deadline=deadline)
         with self._lock:
             if self._vote is not vote or (not self._blocked and self._state.get("turn_timing") != timing):
                 return None
@@ -779,7 +842,7 @@ class FinishOffWorker(QThread):
             if log.game_id != vote.party_id:
                 reason = self.PARTY_CHANGED
             elif self.safety and (block := self.safety.verify_scheduled(
-                self._state, vote.target, log, form, action=vote.turn_key[2]
+                self._state, vote.target, log, form, action=vote.turn_key[2], mode="finish"
             )):
                 reason = block
             elif phase.name in {"waiting", "before_day"} or phase.number < timing.phase.number and phase.name != "over":
@@ -801,6 +864,10 @@ class FinishOffWorker(QThread):
                 elif (option := find_vote_option(form["options"], vote.target)) is None:
                     reason = self.TARGET_UNAVAILABLE
                 elif phase == timing.phase and current.duration_seconds == timing.duration_seconds:
+                    if vote.immediate:
+                        click_at = time.monotonic()
+                        if click_at >= deadline:
+                            return self._reject_vote(vote, self.TOO_LATE)
                     return _PreparedVote(vote, timing, click_at, checked_at, live["receipt"].sampled_at, option, form.get("revision"))
                 else:
                     return None
@@ -996,6 +1063,12 @@ class AntiCheckWorker(QThread):
             self._wake.notify_all()
         self.active_changed.emit(False)
 
+    def set_excluded(self, names):
+        with self._wake:
+            if self._session:
+                self._session.set_excluded(names)
+                self._wake.notify_all()
+
     def stop_thread(self):
         with self._wake:
             self._closed = True
@@ -1012,6 +1085,7 @@ class AntiCheckWorker(QThread):
             return (session is not None and self._current(session) and not state.get("stale") and state.get("in_party")
                     and state.get("party_id") == session.party_id and state.get("nickname")
                     and log and log.complete and not log.is_over and log.game_id == session.party_id
+                    and state.get("statuses", {}).get(name_key(actor)) not in DEPARTURES.values()
                     and session.still_eligible(log, actor)
                     and name_key(state["nickname"]) != name_key(actor))
 
@@ -1221,6 +1295,7 @@ class LogMonitorWorker(QThread):
         self._presence_wake = threading.Event()
         self._vote_wake = threading.Event()
         self._presence_lock = threading.Lock()
+        self._requested_day = None
         self._raw_presence = None
         self._form = {}
         self._presence = None
@@ -1447,6 +1522,14 @@ class LogMonitorWorker(QThread):
                     self._publish_presence(self.client.game_state_from_presence(presence, self._form))
             retry_at = time.monotonic() + presence.get("retry_after", 0)
 
+    def request_day_form(self, turn):
+        # A pre-armed reply should not have to wait for the next periodic
+        # refresh of a night form. Use the existing single form reader.
+        with self._presence_lock:
+            if self._turn_timing and self._turn_timing.key == turn:
+                self._requested_day = turn
+                self._vote_wake.set()
+
     def _poll_vote_form(self):
         failures = 0
         last_revision = last_poll = None
@@ -1459,6 +1542,11 @@ class LogMonitorWorker(QThread):
                 presence = self._raw_presence
                 party = presence["party_id"] if presence else ""
                 revision = self._presence["presence_revision"] if party else None
+                timing = self._turn_timing
+                urgent = bool(self._requested_day and timing and self._requested_day == timing.key
+                              and party == timing.party_id and not failures and retry_at <= time.monotonic()
+                              and not day_form_ready(dict(self._presence, turn_timing=timing)))
+                self._requested_day = None
             if not party or (self._party_finished and party == self._party):
                 self._vote_wake.wait()
                 continue
@@ -1469,12 +1557,13 @@ class LogMonitorWorker(QThread):
                 failures = 0
                 last_revision, last_poll = revision, None
             delay = self._poll_delay(last_poll, retry_at, failures, self.FORM_REFRESH_SECONDS)
-            if delay > 0:
+            if delay > 0 and not urgent:
                 self._vote_wake.wait(min(delay, threading.TIMEOUT_MAX))
                 continue
             cycle_start = time.monotonic()
             sample = self.client.fetch_vote_state(
-                reader="monitor", party_id=party, max_age_ms=int(self.FORM_REFRESH_SECONDS * 1000), reuse=True,
+                reader="monitor", party_id=party, max_age_ms=0 if urgent else int(self.FORM_REFRESH_SECONDS * 1000),
+                reuse=True,
             )
             if self._stopped.is_set():
                 break

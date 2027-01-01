@@ -1,5 +1,7 @@
 import os
 import sys
+import time
+from dataclasses import replace
 from pathlib import Path
 from threading import Event
 import unittest
@@ -8,19 +10,121 @@ from unittest.mock import Mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "source"))
 
+from PyQt5.QtCore import Qt
 from PyQt5.QtWidgets import QApplication
 from core.day_watch import DayWatchWorker
+from core.finish_off import TurnPhase
+from core.log_parser import LogPageParser
+from core.vote_reactions import DayReaction, WAITING_FOR_DAY
 from core.vote_safety import VoteSafety
-from core.workers import FastVoteWorker
+from core.workers import FastVoteWorker, LogMonitorWorker
 from ui.language import Language
 from ui.vote_assist_page import VoteAssistPage
-from test_vote_assist import A, B, C, ME, state, vote
+from test_log_parser import page as log_page, system
+from test_vote_assist import A, B, C, ME, state, game_state, vote
 
 
 class VotePlanTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
+
+    def test_prearmed_reply_takes_the_first_vote_in_the_opening_poll_once(self):
+        night = state(vote(B, ME), system("59:56", "Ход мафии."), role="Бандит")
+        night.update(finish_off_acted=True, vote_phase="night")
+        worker = DayWatchWorker(Mock(finish_off_turn=night["turn_timing"].key), VoteSafety())
+        page = VoteAssistPage({}, Language("ru"))
+        self.addCleanup(page.close)
+        page.vote_safety = worker.safety
+        worker.safety.observe(night)
+        worker.update_game_state(night)
+        worker.state_changed.connect(page.set_watch_state)
+        page.watch_requested.connect(lambda mode, _: worker.arm(mode))
+        page.set_presence_state(night)
+        card = page.watch_cards["reply"]
+        self.assertTrue(card.toggle.isEnabled())
+        self.assertFalse(worker.arm("follow", B))
+        card.toggle.click()
+        self.assertEqual(card.status.text(), page.language.text(WAITING_FOR_DAY))
+        self.assertFalse(worker.arm("reply"))
+        self.assertFalse(worker._watchers["reply"].evaluate(night, worker.safety.snapshot()).finished)
+        day = state(vote(B, ME), system("59:56", "Ход мафии."), "Ход № 2.", system("01:56", "Наступил день."),
+                    vote(A, ME, "01:56"), vote(C, ME, "01:56"), role="Бандит")
+        waiting, sent = Event(), Event()
+        requests, posts = [], []
+        worker.day_form_requested.connect(lambda turn: (requests.append(turn), waiting.set()), Qt.DirectConnection)
+
+        def send(party, value, can_send, **kwargs):
+            if not can_send():
+                return {"ok": False, "error": "vote cancelled"}
+            posts.append((party, value, kwargs["finish_off_turn"]))
+            sent.set()
+            return {"ok": True}
+
+        worker.client.send_vote.side_effect = send
+        worker.start()
+        try:
+            worker.safety.observe(day)
+            worker.update_game_state(dict(day, vote_phase="night"))
+            waiting.wait()
+            self.assertEqual(requests, [("101", 2, "day", 1)])
+            worker.client.send_vote.assert_not_called()
+            worker.update_game_state(day)
+            sent.wait()
+            worker.update_game_state(day)
+        finally:
+            worker.stop_thread()
+            worker.wait()
+        self.assertEqual(posts, [("101", day["options"][0]["value"], day["turn_timing"].key)])
+
+    def test_prearmed_reply_is_for_exactly_one_day_of_one_party(self):
+        setup = game_state(LogPageParser.parse(log_page([])))
+        self.assertEqual(setup["turn_timing"].phase.name, "before_day")
+        first = state(vote(A, ME))
+        rules = VoteSafety()
+        rules.observe(setup)
+        rules.set_mode_enabled("reply", True)
+        worker = DayWatchWorker(Mock(finish_off_turn=None), rules)
+        worker.update_game_state(setup)
+        self.assertTrue(worker.arm("reply"))
+        worker.disarm("reply")
+        self.assertNotIn("reply", worker._watchers)
+        rules.observe(first)
+        def decide(current):
+            return DayReaction(setup, "reply", "", 6).evaluate(current, rules.snapshot("reply"))
+        self.assertEqual(decide(first).target, A)
+        self.assertFalse(decide(dict(first, stale=True)).target)
+        for bad in (dict(first, party_id="102"), dict(first, own_status="frozen"),
+                    dict(first, finish_off_acted=True), dict(first, own_status="jailed"),
+                    dict(first, turn_timing=replace(first["turn_timing"], phase=TurnPhase(2, "day"))),
+                    dict(first, turn_timing=replace(first["turn_timing"], phase=TurnPhase(1, "closed")))):
+            self.assertTrue(decide(bad).finished)
+        rules.edit("101", "add", A)
+        self.assertFalse(decide(first).target)
+        for phase in ("closed", "boss", "commissioner", "night", "night_closed", "lawyer", "yakuza", "auto_night"):
+            initial = dict(first, turn_timing=replace(first["turn_timing"], phase=TurnPhase(1, phase)))
+            worker.update_game_state(initial)
+            self.assertTrue(worker.arm("reply"))
+            self.assertEqual(worker._watchers["reply"].turn, ("101", 2, "day", 1))
+            worker.disarm("reply")
+
+    def test_prearmed_reply_requests_one_uncached_day_form_via_the_monitor(self):
+        client = Mock()
+        monitor = LogMonitorWorker(client)
+        current = state(vote(A, ME))
+        monitor._raw_presence = current
+        monitor._presence = dict(current, presence_revision=1, vote_phase="night")
+        monitor._turn_timing = current["turn_timing"]
+        monitor.request_day_form(("101", 2, "day", 1))
+        self.assertIsNone(monitor._requested_day)
+        monitor.request_day_form(monitor._turn_timing.key)
+        def fetch(**kwargs):
+            monitor.stop_thread()
+            return {"ok": True, "poll_started_at": time.monotonic()}
+        client.fetch_vote_state.side_effect = fetch
+        monitor._poll_vote_form()
+        client.fetch_vote_state.assert_called_once_with(reader="monitor", party_id="101", max_age_ms=0, reuse=True)
+        self.assertIsNone(monitor._requested_day)
 
     def test_sequence_and_finish_and_day_modes_are_independent(self):
         current = state(role="Босс")

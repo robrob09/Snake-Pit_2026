@@ -171,7 +171,7 @@ class LanguageAndSettingsTests(unittest.TestCase):
         self.assertEqual(page.offset_spin.value(), -1537)
         worker = window.finish_off_worker = Mock()
         page.finish_button.click()
-        worker.start_voting.assert_called_once_with(live, "Анна", -1537)
+        worker.start_voting.assert_called_once_with(live, target="Анна", offset_ms=-1537)
         page.set_schedule(time.monotonic() + 20)
         self.switch_language("en")
         self.assertTrue(page.schedule_label.text().startswith("Click will be performed at "))

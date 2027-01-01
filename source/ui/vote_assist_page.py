@@ -2,8 +2,9 @@
 
 import time
 from datetime import datetime
+from math import ceil
 
-from PyQt5.QtCore import QSignalBlocker, Qt, pyqtSignal
+from PyQt5.QtCore import QSignalBlocker, QTimer, Qt, pyqtSignal
 from PyQt5.QtWidgets import (
     QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton, QSizePolicy,
     QSpinBox, QVBoxLayout, QWidget,
@@ -12,14 +13,14 @@ from PyQt5.QtWidgets import (
 from core.finish_off import LIVE_OFFSET_MS, MAX_OFFSET_MS, MIN_OFFSET_MS
 from core.messages import Message
 from core.refresh import REFRESH_STEP_MS
-from core.vote_reactions import day_open
+from core.vote_reactions import can_arm_next_reply, day_open
 from core.vote_safety import action_for_state, key, own_role, phase_choices
 from .controls import ResponsiveRow, scrollable_form
 from .game_status import GameStatusGrid, set_game_status
 from .finish_off_page import phase_message
 from .language import MessageLabel
 from .queue_table import TargetQueueTable
-from .vote_controls import ACTION_CAPTIONS, StopList
+from .vote_controls import ACTION_CAPTIONS, ModeProtection, StopList
 
 
 def _button(name="secondaryButton"):
@@ -70,6 +71,7 @@ def _fill_players(combo, players):
 class ReactionCard(QFrame):
     requested = pyqtSignal(str, object)
     stopped = pyqtSignal(str)
+    protection_changed = pyqtSignal()
 
     def __init__(self, mode, caption, hint, language):
         super().__init__()
@@ -88,6 +90,9 @@ class ReactionCard(QFrame):
         self.toggle.clicked.connect(self._clicked)
         header.addWidget(self.toggle)
         layout.addLayout(header)
+        self.protection = ModeProtection(mode, language)
+        self.protection.changed.connect(self.protection_changed)
+        layout.addWidget(self.protection)
         self.description = QLabel()
         self.description.setWordWrap(True)
         self.description.setObjectName("subtleText")
@@ -170,6 +175,7 @@ class VoteAssistPage(QWidget):
     watch_stop_requested = pyqtSignal(str)
     interval_changed = pyqtSignal(int)
     emergency_setup_requested = pyqtSignal()
+    protection_settings_changed = pyqtSignal()
 
     def __init__(self, icon_paths, language):
         super().__init__()
@@ -207,6 +213,9 @@ class VoteAssistPage(QWidget):
         self.sequence_title = QLabel()
         self.sequence_title.setObjectName("sectionTitle")
         sequence.addWidget(self.sequence_title)
+        self.sequence_protection = ModeProtection("sequence", language)
+        self.sequence_protection.changed.connect(self._mode_protection_changed)
+        sequence.addWidget(self.sequence_protection)
         self.sequence_hint = QLabel()
         self.sequence_hint.setObjectName("subtleText")
         self.sequence_hint.setWordWrap(True)
@@ -252,8 +261,16 @@ class VoteAssistPage(QWidget):
         self.finish_title = QLabel()
         self.finish_title.setObjectName("sectionTitle")
         finish.addWidget(self.finish_title)
+        self.finish_protection = ModeProtection("finish", language)
+        self.finish_protection.changed.connect(self._mode_protection_changed)
+        finish.addWidget(self.finish_protection)
         self.finish_target_combo = _players_combo()
         finish.addWidget(self.finish_target_combo, 0, Qt.AlignLeft)
+        self.finish_role = MessageLabel(language)
+        self.finish_role.setWordWrap(True)
+        self.finish_role.setStyleSheet("color: #246b52")
+        self.finish_role.hide()
+        finish.addWidget(self.finish_role)
         offset_widget = ResponsiveRow(spacing=8)
         offset = offset_widget.row
         self.offset_label = QLabel()
@@ -275,17 +292,36 @@ class VoteAssistPage(QWidget):
         finish.addWidget(offset_widget)
         self.finish_button = _button("primaryButton")
         self.finish_button.clicked.connect(self._toggle_finish)
-        finish.addWidget(self.finish_button, 0, Qt.AlignLeft)
+        self.finish_now_button = _button("primaryButton")
+        self.finish_now_button.clicked.connect(self._finish_now)
+        finish_actions = ResponsiveRow(spacing=8)
+        finish_actions.row.addWidget(self.finish_button)
+        finish_actions.row.addWidget(self.finish_now_button)
+        finish_actions.row.addStretch(1)
+        finish.addWidget(finish_actions)
+        self._finish_timer = QTimer(self)
+        self._finish_timer.setSingleShot(True)
+        self._finish_timer.setTimerType(Qt.PreciseTimer)
+        self._finish_timer.timeout.connect(self._sync_finish_buttons)
         self.schedule_label = MessageLabel(language)
         self.schedule_label.setWordWrap(True)
         self.schedule_label.setObjectName("subtleText")
         self.schedule_label.hide()
         finish.addWidget(self.schedule_label)
+        self.finish_feedback = MessageLabel(language)
+        self.finish_feedback.setWordWrap(True)
+        self.finish_feedback.hide()
+        finish.addWidget(self.finish_feedback)
+        self.offset_warning = MessageLabel(language)
+        self.offset_warning.setWordWrap(True)
+        self.offset_warning.setStyleSheet("color: #905200")
+        self.offset_warning.hide()
+        finish.addWidget(self.offset_warning)
         root.addWidget(self.finish_card)
 
         self.watch_cards = {}
         for mode, caption, hint in (
-            ("reply", "Auto reply", "Vote for the next eligible player who votes against you."),
+            ("reply", "Auto reply", "Reply to the first eligible vote against you. Can be armed before the day starts."),
             ("together", "Jail together", "Join the vote that decides the selected player's jail."),
             ("follow", "Follow a player", "Copy the selected player's next day vote."),
             ("join", "Vote with others", "Vote for the selected player as soon as someone else votes for them."),
@@ -294,6 +330,7 @@ class VoteAssistPage(QWidget):
             card = ReactionCard(mode, caption, hint, language)
             card.requested.connect(self.watch_requested)
             card.stopped.connect(self.watch_stop_requested)
+            card.protection_changed.connect(self._mode_protection_changed)
             self.watch_cards[mode] = card
             root.addWidget(card)
 
@@ -326,6 +363,7 @@ class VoteAssistPage(QWidget):
             (self.empty_sequence, "No actions added yet."), (self.add_button, "+ Add"),
             (self.repeat, "Repeat sequence"), (self.reset_button, "Clear"),
             (self.finish_title, "Finish off"), (self.offset_label, "Time offset"),
+            (self.finish_now_button, "Finish now"),
             (self.reset_offset_button, "Reset time"), (self.stop_button, "Stop all"),
             (self.emergency_label, "Emergency key"),
         ):
@@ -354,7 +392,7 @@ class VoteAssistPage(QWidget):
     def _add(self):
         target = self.targets_combo.currentText() if self.targets_combo.currentIndex() >= 0 else ""
         action = self.phase_combo.currentData() or "day"
-        safety = self.vote_safety.snapshot() if self.vote_safety else None
+        safety = self.vote_safety.snapshot("sequence") if self.vote_safety else None
         if not target or self._sequence_running or safety and safety.reason(target, action):
             return
         self.queue_targets.append(target)
@@ -403,29 +441,71 @@ class VoteAssistPage(QWidget):
                 "offset_ms": None if self._automatic_offset else self.offset_spin.value(),
             })
 
+    def _finish_now(self):
+        if not self._finish_running and self._can_finish() and self.turn_timing.last_day_window(time.monotonic()):
+            self.finish_requested.emit({
+                "target": self.finish_target_combo.currentText(), "offset_ms": None, "immediate": True,
+            })
+
+    def _sync_finish_buttons(self):
+        self._finish_timer.stop()
+        timing, now = self.turn_timing, time.monotonic()
+        ready = not self._finish_running and self._can_finish()
+        last = ready and timing.last_day_window(now)
+        self.finish_now_button.setVisible(last)
+        self.finish_now_button.setEnabled(last)
+        can_schedule = ready
+        if ready and timing.phase.name == "day":
+            offset = timing.default_offset_ms if self._automatic_offset else self.offset_spin.value()
+            scheduled = timing.click_at(offset, 0)
+            end = timing.click_at(0, 0)
+            can_schedule = now < scheduled
+            boundaries = (timing.click_at(timing.default_offset_ms, 0), scheduled, end)
+            upcoming = [stamp for stamp in boundaries if stamp > now]
+            if upcoming:
+                self._finish_timer.start(ceil((min(upcoming) - now) * 1000))
+        self.finish_button.setEnabled(self._finish_running or can_schedule)
+        self._show_offset_warning()
+
     def _manual_offset(self, *_):
         self._automatic_offset = False
+        self._sync_finish_buttons()
 
     def _reset_offset(self):
         self._automatic_offset = True
         with QSignalBlocker(self.offset_spin):
             self.offset_spin.setValue(self.turn_timing.default_offset_ms if self.turn_timing else LIVE_OFFSET_MS)
+        self._sync_finish_buttons()
+
+    def _show_offset_warning(self):
+        timing = self.turn_timing
+        warn = (not self._automatic_offset and timing and timing.phase.is_open and not self._acted
+                and self.finish_button.isEnabled()
+                and self.offset_spin.value() > timing.default_offset_ms)
+        if warn:
+            self.offset_warning.set_message(Message(
+                "The turn may close before the vote. The automatic offset is {offset} ms.",
+                offset=timing.default_offset_ms))
+        self.offset_warning.setVisible(bool(warn))
 
     def _can_finish(self):
         timing = self.turn_timing
         return bool(self._party_id and timing and timing.phase.is_open and timing.started_at is not None
                     and not self._state.get("stale") and not self._acted
+                    and not (self.vote_safety and self.vote_safety.snapshot().actor_blocked(self._state))
                     and self.finish_target_combo.currentIndex() >= 0
                     and self.finish_target_combo.currentText() in self._state.get("finish_off_targets", ()))
 
     def _sync(self, *_):
         tr = self.language.text
         safety = self.vote_safety.snapshot() if self.vote_safety else None
-        queue_blocked = bool(safety and any(safety.reason(n, a) for n, a in zip(self.queue_targets, self.queue_actions)))
+        sequence_safety = self.vote_safety.snapshot("sequence") if self.vote_safety else None
+        queue_reason = next((reason for n, a in zip(self.queue_targets, self.queue_actions)
+                             if sequence_safety and (reason := sequence_safety.reason(n, a))), "")
         self.start_button.setText(tr("Stop" if self._sequence_running else "Run sequence"))
         self.start_button.setObjectName("dangerButton" if self._sequence_running else "primaryButton")
-        self.start_button.setEnabled(self._sequence_running or bool(self._party_id and self.queue_targets and not queue_blocked))
-        self.start_button.setToolTip(tr("Target is on the stop list.") if queue_blocked else "")
+        self.start_button.setEnabled(self._sequence_running or bool(self._party_id and self.queue_targets and not queue_reason))
+        self.start_button.setToolTip(tr(queue_reason))
         for widget in (self.phase_combo, self.targets_combo, self.repeat):
             widget.setEnabled(bool(self._party_id) and not self._sequence_running)
         self.add_button.setEnabled(bool(self._party_id) and not self._sequence_running and self.targets_combo.currentIndex() >= 0)
@@ -433,7 +513,15 @@ class VoteAssistPage(QWidget):
         self.queue_table.set_removable(not self._sequence_running)
         self.finish_button.setText(tr("Stop" if self._finish_running else "Schedule finish"))
         self.finish_button.setObjectName("dangerButton" if self._finish_running else "primaryButton")
-        self.finish_button.setEnabled(self._finish_running or self._can_finish())
+        name = key(self.finish_target_combo.currentText())
+        child = bool(safety and name in safety.children)
+        if child:
+            self.finish_role.set_message(
+                "Chat check · Boss’s child · City team. The stop list allows this vote."
+                if name in safety.reported_children else "Boss’s child · City team. The stop list allows this vote.")
+        self.finish_role.setVisible(child)
+        self._sync_finish_buttons()
+        self.finish_button.setToolTip(tr("You are out of play.") if safety and safety.actor_blocked(self._state) else "")
         self.finish_target_combo.setEnabled(bool(self._party_id) and not self._finish_running)
         self.offset_spin.setEnabled(not self._finish_running)
         self.reset_offset_button.setEnabled(not self._finish_running)
@@ -443,30 +531,41 @@ class VoteAssistPage(QWidget):
         self.refresh_stop_list()
         self._refresh_players()
 
+    def _mode_protection_changed(self):
+        self._protection_changed()
+        self.protection_settings_changed.emit()
+
     def _refresh_players(self):
         safety = self.vote_safety.snapshot() if self.vote_safety else None
         players = tuple(self._state.get("players") or ())
         action = self.phase_combo.currentData() or "day"
 
-        def allowed_for(action):
+        def allowed_for(action, mode):
+            policy = self.vote_safety.snapshot(mode) if self.vote_safety else None
             return tuple(n for n in players if not safety or (
                 key(n) not in safety.unavailable and (key(n) != safety.own or action == "doctor")
-                and not safety.reason(n, action)))
+                and not policy.reason(n, action)))
 
-        allowed = allowed_for("day")
-        observed = tuple(n for n in players if not safety or
-                         key(n) != safety.own and key(n) not in safety.unavailable)
-        _fill_players(self.targets_combo, allowed_for(action))
-        _fill_players(self.finish_target_combo, allowed_for(action_for_state(self._state)))
-        ready = bool(day_open(self._state) and self._state.get("nickname") and not self._acted)
+        followed = tuple(n for n in players if not safety or
+                         key(n) != safety.own and key(n) not in safety.departed)
+        protected = tuple(n for n in followed if not safety or key(n) not in safety.unavailable)
+        _fill_players(self.targets_combo, allowed_for(action, "sequence"))
+        _fill_players(self.finish_target_combo, allowed_for(action_for_state(self._state), "finish"))
+        ready = bool(day_open(self._state) and self._state.get("nickname") and not self._acted
+                     and not (safety and safety.actor_blocked(self._state)))
         maximum = self.turn_timing.duration_seconds if self.turn_timing and self.turn_timing.phase.name == "day" else None
+        watch_players = {"follow": followed, "equalize": protected}
         for mode, card in self.watch_cards.items():
-            card.present(observed if mode in {"follow", "equalize"} else allowed, ready, maximum)
+            early = mode == "reply" and can_arm_next_reply(self._state, safety)
+            card.present(watch_players.get(mode, allowed_for("day", mode)), ready or early, maximum)
         self._sync()
 
     def refresh_stop_list(self):
         if self.vote_safety:
             self.stop_list.refresh(self.vote_safety, self._party_id)
+        for control in (self.sequence_protection, self.finish_protection,
+                        *(card.protection for card in self.watch_cards.values())):
+            control.refresh(self.vote_safety, self._party_id)
 
     def set_presence_state(self, state):
         prior_turn, prior_acted = self.turn_key, self._acted
@@ -508,6 +607,8 @@ class VoteAssistPage(QWidget):
 
     def set_finish_running(self, running):
         self._finish_running = bool(running)
+        if running:
+            self.set_schedule(None)
         self._sync()
 
     def set_watch_state(self, mode, active, status):
@@ -559,13 +660,25 @@ class VoteAssistPage(QWidget):
     set_status = set_fast_status
 
     def set_schedule(self, click_at):
+        self.finish_feedback.set_message("")
+        self.finish_feedback.hide()
         if click_at is None:
             self.schedule_label.set_message("")
             self.schedule_label.hide()
             return
         local_time = datetime.fromtimestamp(time.time() + click_at - time.monotonic())
-        self.schedule_label.set_message(Message("Click will be performed at {time}", time=local_time.strftime("%H:%M:%S.%f")[:-3]))
+        if self.turn_timing and self.turn_timing.estimated:
+            self.schedule_label.set_message(Message("Approximate send time {time}", time=local_time.strftime("%H:%M:%S")))
+        else:
+            self.schedule_label.set_message(Message("Click will be performed at {time}", time=local_time.strftime("%H:%M:%S.%f")[:-3]))
         self.schedule_label.show()
+
+    def set_finish_result(self, message, is_error=False):
+        self.set_schedule(None)
+        self.finish_feedback.setStyleSheet("color: #a52c3b" if is_error else "color: #36546c")
+        self.finish_feedback.set_message(message)
+        self.finish_feedback.setVisible(bool(message))
+        self.set_status(message, is_error=is_error)
 
     def set_emergency_caption(self, text):
         self.emergency_button.setText(text)

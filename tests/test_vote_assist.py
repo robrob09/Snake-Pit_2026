@@ -43,9 +43,15 @@ def game_state(log, role="Честный"):
                 options=[{"name": name, "value": str(i)} for i, name in enumerate(log.players) if i])
 
 
+def enable_test_modes(rules):
+    for mode in (None, "sequence", "finish", "reply", "together", "join", "follow", "equalize"):
+        rules.set_mode_enabled(mode, True)
+    return rules
+
+
 class VotingSafetyTests(unittest.TestCase):
     def setUp(self):
-        self.rules = VoteSafety()
+        self.rules = enable_test_modes(VoteSafety())
 
     def test_saved_game_frame_uses_authored_role_icons_and_second_row_for_controls(self):
         # Anonymized shape of the supplied 4722401 game frame. The role image
@@ -136,8 +142,8 @@ class VotingSafetyTests(unittest.TestCase):
         game.update(GamePageParser.parse(form))
         self.rules.observe(game)
         self.assertEqual(self.rules.display()[1], (A,))
-        # A commissioner may vote for a listed sergeant.
-        self.assertFalse(self.rules.block_reason(game, A))
+        self.assertTrue(self.rules.block_reason(game, A))
+        self.assertFalse(self.rules.block_reason(game, A, mode="unprotected"))
         self.rules.edit("101", "auto_team", False)
         self.assertFalse(self.rules.snapshot().blocked)
         self.rules.edit("101", "auto_team", True)
@@ -181,6 +187,7 @@ class VotingSafetyTests(unittest.TestCase):
         self.assertFalse(self.rules.display()[-1])
 
     def test_scheduled_mafia_vote_can_target_newly_revealed_teammate(self):
+        self.rules.set_mode_enabled(None, False)
         initial = state(role="Босс")
         self.rules.observe(initial)
         log = replace(initial["log"], picture_players=(LogPlayer(A, role="mafia", status="alive"),))
@@ -205,7 +212,7 @@ class VotingSafetyTests(unittest.TestCase):
 class DayReactionTests(unittest.TestCase):
     def setUp(self):
         self.initial = state()
-        self.rules = VoteSafety()
+        self.rules = enable_test_modes(VoteSafety())
         self.rules.observe(self.initial)
 
     def test_selected_player_only_and_no_role_saving_fallback(self):
@@ -476,16 +483,17 @@ class VotePageTests(unittest.TestCase):
         guard = page.vote_safety = VoteSafety()
         guard.observe(game)
         page.set_presence_state(game)
+        page.mode_protection.click()
         page.targets_combo.setCurrentIndex(page.targets_combo.findText(A))
         page.stop_list._change("add", A)
         self.assertFalse(page.start_button.isEnabled())
         self.assertEqual(page.targets_combo.findText(A), -1)
         self.assertIn("стоп", page.start_button.toolTip().casefold())
-        page.stop_list.enabled.click()
+        page.mode_protection.click()
         self.assertGreaterEqual(page.targets_combo.findText(A), 0)
         page.targets_combo.setCurrentIndex(page.targets_combo.findText(A))
         self.assertTrue(page.start_button.isEnabled())
-        page.stop_list.enabled.click()
+        page.mode_protection.click()
         self.assertEqual(page.targets_combo.findText(A), -1)
         page.stop_list._change("clear")
         page.targets_combo.setCurrentIndex(page.targets_combo.findText(A))
@@ -494,6 +502,8 @@ class VotePageTests(unittest.TestCase):
         self.assertFalse(page.start_button.isEnabled())
         for mode, ready in (("together", False), ("join", False), ("equalize", True), ("follow", True)):
             page.target_mode_combo.setCurrentIndex(page.target_mode_combo.findData(mode))
+            if not guard.mode_enabled(mode):
+                page.mode_protection.click()
             page.targets_combo.setCurrentIndex(page.targets_combo.findText(A))
             self.assertEqual(page.start_button.isEnabled(), ready)
 

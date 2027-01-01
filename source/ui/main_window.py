@@ -261,8 +261,8 @@ class MainWindow(QMainWindow):
         )
         self.anti_freeze_page = AntiFreezePage(self.language, self.settings_store)
         self.anti_freeze_page.vote_safety = self.vote_safety
-        self.anti_freeze_page.stop_list.changed.connect(self._refresh_protection_views)
         self.session_page.stop_list.changed.connect(self._refresh_protection_views)
+        self.session_page.protection_settings_changed.connect(self._refresh_protection_views)
         self.find_freeze_page = FindFreezePage(self.icon_paths["copy"], self.language)
         self.calc_page = CalcPage(self.language)
         self.live_log_page = LiveLogPage(self.language, self.player_marks)
@@ -297,6 +297,7 @@ class MainWindow(QMainWindow):
         self.anti_freeze_page.stop_requested.connect(self.on_stop_requested)
         self.anti_freeze_page.check_requested.connect(self._start_checks)
         self.anti_freeze_page.check_stop_requested.connect(self._stop_checks)
+        self.anti_freeze_page.check_exclusions_changed.connect(self._update_check_exclusions)
         self.anti_freeze_page.emergency_setup_requested.connect(self.on_setup_emergency_key)
         self.calc_page.party_selected.connect(self._select_calc_party)
         self.find_freeze_page.party_selected.connect(self._select_freeze_party)
@@ -1321,6 +1322,7 @@ class MainWindow(QMainWindow):
             worker.update_game_state(self.last_game_state)
             if self._owner.log_worker is not None:
                 self._owner.log_worker.game_state.connect(worker.update_game_state, Qt.DirectConnection)
+                worker.day_form_requested.connect(self._owner.log_worker.request_day_form, Qt.DirectConnection)
             handlers = ((worker.state_changed, self._on_day_watch_state),
                         (worker.voted, self.on_vote_done), (worker.error, self.on_worker_error))
         elif mode == "antiafk":
@@ -1627,19 +1629,22 @@ class MainWindow(QMainWindow):
             return
         page = self.session_page
         if self.finish_off_worker is None:
-            page.set_status("FinishOff is unavailable.", is_error=True)
+            page.set_finish_result("FinishOff is unavailable.", is_error=True)
             return
         if not page._can_finish() or payload["target"] != page.finish_target_combo.currentText():
             return
         if page.turn_key == self.client.finish_off_turn:
             page.lock_turn()
+            page.set_finish_result(FinishOffWorker.ALREADY_VOTED, is_error=True)
             return
-        vote = self.finish_off_worker.start_voting(page.turn_timing, payload["target"], payload["offset_ms"])
+        vote = self.finish_off_worker.start_voting(page.turn_timing, **payload)
         if vote is not None:
             self._finish_off_vote = vote
             page.set_status("")
             page.set_finish_running(True)
             self._sync_emergency_shortcut_enabled()
+        else:
+            page.set_finish_result("FinishOff is unavailable.", is_error=True)
 
     def _stop_sequence(self):
         if self.fast_worker is not None and self.fast_vote_active:
@@ -1650,9 +1655,11 @@ class MainWindow(QMainWindow):
             self.finish_off_worker.stop_voting()
         self._finish_off_vote = None
         self.session_page.set_finish_running(False)
-        self.session_page.set_schedule(None)
         if reason:
-            self.session_page.set_fast_status(reason)
+            self.session_page.set_finish_result(reason, is_error=reason in (
+                FinishOffWorker.DAY_ENDED, FinishOffWorker.TURN_ENDED))
+        else:
+            self.session_page.set_schedule(None)
         self._sync_emergency_shortcut_enabled()
 
     def _start_day_watch(self, mode, payload):
@@ -1682,9 +1689,9 @@ class MainWindow(QMainWindow):
             if page.turn_key == vote.turn_key:
                 if not is_error or message == FinishOffWorker.ALREADY_VOTED or page.turn_key == self.client.finish_off_turn:
                     page.lock_turn()
-                    if self.day_watch_worker:
+                    if self.day_watch_worker and vote.is_day:
                         self.day_watch_worker.disarm(reason="A vote was sent. Day reactions stopped.")
-                page.set_status(message, is_error=is_error)
+                page.set_finish_result(message, is_error=is_error)
             self._sync_emergency_shortcut_enabled()
 
     def on_anti_afk_start_requested(self, payload):
@@ -1736,6 +1743,10 @@ class MainWindow(QMainWindow):
         self._sync_emergency_shortcut_enabled()
         if not active:
             self.anti_freeze_page.set_check_status("AntiCheck stopped.")
+
+    def _update_check_exclusions(self, names):
+        if self.anti_check_worker:
+            self.anti_check_worker.set_excluded(names)
 
     def _stop_checks(self):
         if self.anti_check_worker is not None:
@@ -1846,7 +1857,10 @@ class MainWindow(QMainWindow):
     def _refresh_protection_views(self):
         for window in self._owner._windows.values():
             window.session_page._protection_changed()
-            window.anti_freeze_page.stop_list.refresh(self.vote_safety, self.vote_safety.party)
+            if window.day_watch_worker:
+                window.day_watch_worker.refresh_protection()
+            if window.finish_off_worker:
+                window.finish_off_worker.refresh_protection()
 
     def _sync_vote_marks(self, party_id):
         if self.app_mode == "prefire" and party_id and party_id == self.vote_safety.party:
@@ -1891,7 +1905,7 @@ class MainWindow(QMainWindow):
             return
         if self.client.finish_off_turn == self.session_page.turn_key:
             self.session_page.lock_turn()
-            if self.day_watch_worker:
+            if self.day_watch_worker and self.session_page.turn_key and self.session_page.turn_key[2] == "day":
                 self.day_watch_worker.disarm(reason="A vote was sent. Day reactions stopped.")
         if self._finish_off_vote is not None and self.client.finish_off_turn == self._finish_off_vote.turn_key:
             self._stop_finish("A vote was sent. Scheduled finish cancelled.")
@@ -1958,7 +1972,6 @@ class MainWindow(QMainWindow):
             self.anti_freeze_worker.update_game_state(state)
         if self._owner.log_worker is None:
             self.vote_safety.observe(state)
-        self.anti_freeze_page.stop_list.refresh(self.vote_safety, state.get("party_id") or "")
         if self.app_mode == "prefire":
             if self._owner.log_worker is None:
                 if self.fast_worker:
@@ -1990,7 +2003,8 @@ class MainWindow(QMainWindow):
                 self.calc_page.set_presence_state(state)
         if presence_changed or players != previous.get("players", []) or any(
             state.get(key) != previous.get(key) for key in (
-                "turn_timing", "stale", "finish_off_acted", "finish_off_targets", "nickname", "own_status"
+                "turn_timing", "stale", "finish_off_acted", "finish_off_targets", "nickname", "own_status",
+                "statuses", "zero_hp", "visible_roles", "team_envelopes",
             )
         ) or state.get("log") is not previous.get("log"):
             self.session_page.set_presence_state(state)

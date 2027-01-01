@@ -7,13 +7,13 @@ from PyQt5.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPushButton, QSizePo
 from core.finish_off import LIVE_OFFSET_MS, MAX_OFFSET_MS, MIN_OFFSET_MS
 from core.messages import Message
 from core.refresh import REFRESH_STEP_MS
-from core.vote_safety import action_for_state, key, own_role, phase_choices
+from core.vote_safety import Protection, action_for_state, key, own_role, phase_choices, protection_mode
 from core.vote_reactions import REACTIVE, day_open
 
 from .language import MessageLabel
 from .controls import ResponsiveRow
 from .session_page import SessionPage
-from .vote_controls import ACTION_CAPTIONS, StopList
+from .vote_controls import ACTION_CAPTIONS, ModeProtection, StopList
 
 
 _NIGHT_LABELS = {
@@ -77,12 +77,17 @@ class FinishOffPage(SessionPage):
         root.insertWidget(root.indexOf(self.blocks_grid_widget), turn_row)
         self.stop_list = StopList(self.language)
         self.stop_list.changed.connect(self._protection_changed)
+        self.mode_protection = ModeProtection("A", self.language)
+        self.mode_protection.changed.connect(self._protection_changed)
+        self.finish_protection = ModeProtection("finish", self.language)
+        self.finish_protection.changed.connect(self._protection_changed)
         self.target_mode_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.target_mode_combo.setMinimumContentsLength(4)
         self.target_mode_combo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.target_mode_row_widget.row.setStretch(1, 1)
         self.target_mode_row_widget.row.setStretch(2, 0)
         root.insertWidget(root.indexOf(self.target_mode_row_widget), self.stop_list)
+        root.insertWidget(root.indexOf(self.target_mode_row_widget) + 1, self.mode_protection)
         self.phase_combo = QComboBox()
         self.phase_combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.phase_combo.setMinimumContentsLength(5)
@@ -143,6 +148,7 @@ class FinishOffPage(SessionPage):
         offset_value.addLayout(buttons)
         offset_value.addStretch(1)
         self.actions_layout.insertWidget(1, self.offset_controls)
+        self.actions_layout.insertWidget(2, self.finish_protection)
         self.form_layout.setContentsMargins(12, 8, 12, 10)
         self.form_layout.setSpacing(5)
         self.targets_block.layout().setContentsMargins(8, 6, 8, 6)
@@ -204,6 +210,10 @@ class FinishOffPage(SessionPage):
     def refresh_stop_list(self):
         if self.vote_safety:
             self.stop_list.refresh(self.vote_safety, self._party_id)
+        self.mode_protection.mode = protection_mode(self._mode())
+        self.mode_protection.refresh(self.vote_safety, self._party_id)
+        self.finish_protection.refresh(self.vote_safety, self._party_id)
+        if self.vote_safety:
             self._refresh_targets()
             self._sync_start()
 
@@ -221,11 +231,17 @@ class FinishOffPage(SessionPage):
     def _can_finish(self):
         return (
             super()._can_start() and self._mode() in ("A", "B")
-            and not self._forbidden(self.targets_combo.currentText())
+            and not (self.vote_safety and self.vote_safety.snapshot("finish").reason(
+                self.targets_combo.currentText(), action_for_state(self._state)))
+            and not self._actor_blocked()
             and self.targets_combo.currentText() in self._targets and not (self._stale or self._acted)
             and self.turn_timing is not None and self.turn_timing.phase.is_open
             and self.turn_timing.started_at is not None and self.targets_combo.currentIndex() >= 0
         )
+
+    def _actor_blocked(self):
+        safety = self.vote_safety.snapshot() if self.vote_safety else Protection()
+        return safety.actor_blocked(self._state)
 
     def _sync_start(self):
         self.finish_button.setEnabled(self._can_finish())
@@ -236,7 +252,7 @@ class FinishOffPage(SessionPage):
         blocked = self._forbidden(selected) if mode in ("A", "B", "together", "join") else ""
         if mode in REACTIVE:
             ready = (day_open(self._state) and not self._acted and bool(self._state.get("nickname"))
-                     and self._state.get("own_status") in (None, "alive")
+                     and not self._actor_blocked()
                      and (mode == "reply" or bool(selected)))
         elif mode == "C":
             ready = bool(self.queue_targets) and not any(
@@ -254,7 +270,7 @@ class FinishOffPage(SessionPage):
 
     def _forbidden(self, name, action=None):
         action = action or (self._selected_action() if self._mode() == "C" else "") or action_for_state(self._state)
-        return self.vote_safety.snapshot().reason(name, action) if self.vote_safety and name else ""
+        return self.vote_safety.snapshot(protection_mode(self._mode())).reason(name, action) if self.vote_safety and name else ""
 
     def _sync_control_states(self):
         super()._sync_control_states()
@@ -303,6 +319,8 @@ class FinishOffPage(SessionPage):
     def _on_mode_changed(self):
         self._blocked_selection = ""
         super()._on_mode_changed()
+        if hasattr(self, "mode_protection"):
+            self.refresh_stop_list()
         self._refresh_targets()
 
     def _on_target_combo_changed(self):
@@ -314,11 +332,12 @@ class FinishOffPage(SessionPage):
         self._sync_start()
 
     def _refresh_targets(self):
-        safety = self.vote_safety.snapshot() if self.vote_safety else None
+        safety = self.vote_safety.snapshot(protection_mode(self._mode())) if self.vote_safety else None
         protected_allowed = self._mode() in ("equalize", "follow")
         action = (self._selected_action() if self._mode() == "C" else "") or action_for_state(self._state)
+        excluded = (safety.departed if self._mode() == "follow" else safety.unavailable) if safety else ()
         players = tuple(name for name in self._all_players if not safety or (
-            key(name) not in safety.unavailable and (key(name) != safety.own or action == "doctor")
+            key(name) not in excluded and (key(name) != safety.own or action == "doctor")
             and (protected_allowed or not safety.reason(name, action))
         ))
         current = tuple(self.targets_combo.itemText(i) for i in range(self.targets_combo.count()))

@@ -73,7 +73,8 @@ RESULT_WORDS = {
                      "мав", "мвф", "мяф", "иаф", "тмаф", "имаф", "бандит", "бандитка", "бандос", "maf"), "mafia"),
     **dict.fromkeys(("босс", "бос", "боссиха", "босиха"), "boss"),
     **dict.fromkeys(("ман", "маньяк", "маняк", "моняк", "маня"), "maniac"),
-    **dict.fromkeys(("всб", "вдб", "сын", "дочь", "дочка"), "child"),
+    **dict.fromkeys(("всб", "вдб", "сын", "дочь", "дочка", "сын босса", "дочь босса", "дитя босса",
+                     "внебрачный сын босса", "внебрачная дочь босса", "внебрачное дитя босса"), "child"),
 }
 RESULT_FORMS = "|".join(re.escape(word) for word in sorted(RESULT_WORDS, key=len, reverse=True))
 RESULT_LAST = re.compile(r"(?<!\w)(?P<neg>не\s+)?(?P<value>" + RESULT_FORMS + r")$")

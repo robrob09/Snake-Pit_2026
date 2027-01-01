@@ -107,11 +107,17 @@ FindFreeze follows your current party or, outside a party, the newest running ga
 
 ### Vote Assist
 
-Choose a single target, repeat, or queue targets for specific turns. The list offers day and the night actions available to your role. **Auto vote** waits for an eligible turn. **Finish off** schedules one vote near the end of the current open turn. The stop list applies to both. Stop cancels the active action.
+Choose a single target, repeat, or queue targets for specific turns. The list offers day and the night actions available to your role. **Auto vote** waits for an eligible turn. **Finish off** schedules one vote near the end of the current open turn. Stop cancels the active action. Stop-list protection starts off for every role and can be enabled separately on each mode card.
 
 The five day modes watch new log entries until you act or the day ends. **Anti-finish** tries to save the selected player by tying the score. **Auto reply** answers a vote against you. **Follow a player** copies a selected player's next vote. **Vote with others** votes for your chosen target as soon as someone else votes for them after activation. **Jail together** waits for the deciding vote on the target while the form is open. See [Примеры голосования и защита целей](docs/vote-assist.md).
 
-The app reads the day length from the log. Boss turns last 60 seconds and other night turns last 120 seconds. If the tracker misses the opening, it estimates the start from the log and marks the scheduled time as approximate. The offset ranges from −5000 to +5000 ms in 20 ms scroll steps. **Auto** or reopening the mode restores −2000 ms for an observed start and −3000 ms for an estimated start.
+The app reads the day length from the log. Boss turns last 60 seconds and other night turns last 120 seconds. If the tracker misses the opening, it estimates the start from the log and marks the scheduled time as approximate. The offset ranges from −5000 to +5000 ms in 20 ms scroll steps. **Reset time** or reopening the mode restores the automatic offset of −2000 ms. Estimated starts get one more second of lead time. A warning about a later manual offset leaves your setting unchanged. The Finish off card shows the result or the reason for cancellation.
+
+After the automatic send time, **Finish now** is available until the expected end of an open day if the target is selectable and there is no active plan. It requires an explicit click and fresh checks of both the form and the log. An expired plan cannot trigger an immediate vote.
+
+**Auto reply** can be armed before the first day or between days. It watches just the next day of this party, including attacks in the first poll. If the form still shows night, the existing reader requests a fresh day form immediately. The boss’s child is a city role and is exempt from stop-list entries. Finish off labels chat-based results separately from visible roles.
+
+In Twilight Alley, a player awaiting jail at zero reputation can still cast a day vote while the form is open. Vote Assist counts those voters and lets you follow their votes. It excludes them as targets. Confirmed departures, freezes and a vote already cast still prevent sending.
 
 The game status shows the round-trip time of the presence request through the response headers. FinishOff measures the start between the last log poll without the system announcement and the first with it, using a monotonic clock. If monitoring starts after the announcement, FinishOff can estimate the start from the time printed in the log. The scheduler adds the turn length and selected offset, then subtracts half the round-trip time of the fresh form to estimate outbound latency. The polling interval and asymmetric network delays limit the precision of the server-side event time. The scheduled time is shown in the local time zone. The log and a fresh action form must confirm the same open turn before sending.
 

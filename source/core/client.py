@@ -477,6 +477,7 @@ class MafiaClient:
             "own_name": vote_state.get("own_name", ""),
             "team_envelopes": presence_state.get("team_envelopes", {}),
             "statuses": vote_state.get("statuses", {}),
+            "zero_hp": vote_state.get("zero_hp", frozenset()),
             "vote_revision": vote_state.get("revision"),
             "options": vote_state.get("options", []),
             "can_vote": vote_state.get("can_vote", False),

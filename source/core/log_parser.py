@@ -54,6 +54,8 @@ def clean(text):
 
 def role_key(label):
     label = label.casefold()
+    if label in {"вдб", "всб"}:
+        return "child"
     return next((role for stem, role in ROLE_NAMES.items() if label.startswith(stem)), "")
 
 

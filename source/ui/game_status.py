@@ -139,7 +139,7 @@ class GameStatusGrid(QWidget):
         self.party_label.set_message(Message("Party №{party}", party=party_id or "—") if in_party else "Not in party")
         if in_party:
             role = role or "—"
-            known_role = ROLE_NAMES.get("child" if role.casefold() == "всб" else role_key(role))
+            known_role = ROLE_NAMES.get(role_key(role))
             role_name = Message(known_role) if known_role else role
             self.role_label.set_message(Message("Role: {role}", role=role_name))
             role_style = f"color: {role_color}; font-weight: 600;"

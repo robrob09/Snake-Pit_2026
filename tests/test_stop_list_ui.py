@@ -42,24 +42,25 @@ class StopListUiTests(unittest.TestCase):
             card.toggle.click()
             self.assertEqual(requests[-1]["target"], A)
 
-    def test_join_picker_and_protection_toggle_follow_the_current_role(self):
+    def test_join_protection_starts_off_for_every_role(self):
         page = VoteAssistPage({}, Language("ru"))
         self.addCleanup(page.close)
         safety = page.vote_safety = VoteSafety()
         card = page.watch_cards["join"]
         self.assertEqual(card.title.text(), "Ход в игрока")
-        for role, enabled in (("Честный", True), ("Маньяк", False), ("Адвокат", False)):
+        for role in ("Честный", "Маньяк", "Адвокат"):
             with self.subTest(role=role):
                 current = state(role=role)
                 safety.observe(current)
                 safety.edit("101", "add", A)
+                safety.set_mode_enabled("join", False)
                 page.set_presence_state(current)
-                self.assertEqual(page.stop_list.enabled.isChecked(), enabled)
-                self.assertEqual(card.target.findText(A) < 0, enabled)
+                self.assertFalse(card.protection.isChecked())
+                self.assertGreaterEqual(card.target.findText(A), 0)
                 self.assertEqual(card.target.findText(ME), -1)
                 self.assertGreaterEqual(page.watch_cards["follow"].target.findText(A), 0)
-                page.stop_list.enabled.click()
-                self.assertEqual(card.target.findText(A) >= 0, enabled)
+                card.protection.click()
+                self.assertEqual(card.target.findText(A), -1)
 
     def test_chat_stop_list_filters_departures_and_resets_defaults(self):
         game = state()
@@ -67,27 +68,18 @@ class StopListUiTests(unittest.TestCase):
         safety.observe(dict(game, statuses={B.casefold(): "jailed"}))
         page = AntiFreezePage(Language("ru"))
         self.addCleanup(page.close)
-        page.vote_safety = safety
         page.set_presence_state(game)
-        stop = page.stop_list
-        self.assertEqual(stop.edit_button.text(), "Изменить")
         self.assertNotIn(B, safety.display()[0])
-        stop._change("add", A)
-        self.assertIn(A, safety.display()[1])
-        stop._change("auto_team", False)
-        stop._change("auto_checks", False)
-        stop._change("enabled", False)
+        self.assertEqual(page.exclusions_button.text(), "Изменить")
 
         def inspect_dialog(dialog):
             names = tuple(dialog.list.item(i).data(Qt.UserRole) for i in range(dialog.list.count()))
-            self.assertNotIn(B, names)
-            reset = next(b for b in dialog.findChildren(QPushButton)
-                         if b.text() == "Сбросить к настройкам по умолчанию")
-            reset.click()
+            self.assertIn(B, names)
+            self.assertTrue(all(dialog.list.item(i).checkState() == Qt.Unchecked for i in range(dialog.list.count())))
+            dialog.list.item(names.index(A)).setCheckState(Qt.Checked)
             return 0
 
         with patch.object(PlayerDialog, "exec_", inspect_dialog):
-            stop._edit()
-        self.assertTrue(safety.enabled and safety.auto_team and safety.auto_checks)
-        self.assertNotIn(A, safety.display()[1])
-        self.assertFalse(safety.display()[4])
+            page._edit_exclusions()
+        self.assertEqual(page._excluded, (A,))
+        self.assertFalse(safety.display()[1])

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from threading import RLock
 
 from .calc import DEPARTURES, TWILIGHT, calculate_day_lives
+from .critical_info import ends_with_retraction
 from .critical_monitor import CriticalInfoMonitor
 from .critical_phrases import PhraseDetector
 from .log_parser import clean, role_key
@@ -12,12 +13,11 @@ from .role_marks import ROLE_FACTIONS
 
 POLICE = {"commissioner", "sergeant", "sheriff"}
 GOOD_ROLES = POLICE | {"doctor", "guard"}
-DEPARTED = set(DEPARTURES.values()) | {"pending_jail"}
+DEPARTED = set(DEPARTURES.values())
+UNAVAILABLE_TARGET = DEPARTED | {"pending_jail"}
 
-# These actions gather information or protect their recipient. The server still
-# decides whether a particular target is legal. A sheriff's night action, unlike
-# a commissioner's check, can remove a player from the game.
-NON_HOSTILE_ACTIONS = {"commissioner", "sergeant", "doctor", "guard", "lawyer", "hooligan"}
+def protection_mode(mode):
+    return "sequence" if mode == "C" else mode
 
 
 def action_for_state(state):
@@ -26,18 +26,6 @@ def action_for_state(state):
     if phase == "night":
         return own_role(state.get("role") or "") or "night"
     return phase
-
-
-def stop_list_applies(role, action):
-    """Whether this action needs protection for a listed recipient."""
-    if action == "night":
-        action = role
-    if action in NON_HOSTILE_ACTIONS:
-        return False
-    # Investigators need freedom to test claims and to vote strategically.
-    if action == "day" and role in {"commissioner", "sergeant"}:
-        return False
-    return True
 
 
 def key(name):
@@ -91,21 +79,38 @@ def matches_action(state, action):
     return not opening.roles or action in opening.roles
 
 
-def unavailable_players(log):
-    unavailable = {key(e.target) for e in log.events if e.effective and e.kind in DEPARTURES}
-    unavailable.update(key(p.name) for p in log.picture_players if p.status in DEPARTED)
+def _log_availability(log):
+    departed = {key(e.target) for e in log.events if e.effective and e.kind in DEPARTURES}
+    departed.update(key(p.name) for p in log.picture_players if p.status in DEPARTED)
+    pending = {key(p.name) for p in log.picture_players if p.status == "pending_jail"}
     if log.street_code == TWILIGHT:
-        unavailable.update(key(p.name) for p in calculate_day_lives(log) if p.status != "alive")
-    return unavailable
+        pending.update(key(p.name) for p in calculate_day_lives(log) if p.status == "pending_jail")
+    return departed, pending
+
+
+def _twilight_day(state):
+    log, timing = state.get("log"), state.get("turn_timing")
+    return bool(log and log.street_code == TWILIGHT and timing and timing.phase.name == "day")
 
 
 def _chat_evidence(history):
     claims, checks = {}, {}
+    last_target = {}
     for item in history:
         signal = item.signal
+        actor = key(signal.actor)
+        # Explicit withdrawals can have review level because the detector
+        # could not resolve a target. Never revoke another speaker's result.
+        if signal.kind in {"check_retraction", "check_retract", "check_denial"}:
+            if "?" in signal.text or (signal.origin and key(signal.origin) != actor):
+                continue
+            targets = tuple(map(key, signal.targets)) or (last_target.get(actor),)
+            for target in targets:
+                if checks.get((actor, target)) == "child" or (signal.level == "high" and signal.targets):
+                    checks.pop((actor, target), None)
+            continue
         if signal.level != "high":
             continue
-        actor = key(signal.actor)
         if signal.kind == "role_claim":
             if signal.role in GOOD_ROLES:
                 claims[actor] = signal.role
@@ -116,20 +121,26 @@ def _chat_evidence(history):
         elif signal.kind in {"check_claim", "possible_check", "whisper_result"} and len(signal.targets) == 1:
             if "?" in signal.text or (signal.origin and key(signal.origin) != actor):
                 continue
+            target = key(signal.targets[0])
+            last_target[actor] = target
             results = {cue.family for cue in signal.result_cues if not cue.negated}
             if len(results) != 1 or any(cue.negated for cue in signal.result_cues):
+                if any(cue.negated and cue.family == checks.get((actor, target)) for cue in signal.result_cues):
+                    checks.pop((actor, target), None)
                 continue
-            target = key(signal.targets[0])
             result = results.pop()
+            if result == "child" and ends_with_retraction(signal.text):
+                if checks.get((actor, target)) == "child":
+                    checks.pop((actor, target))
+                continue
             if result in GOOD_ROLES | {"honest", "mafia", "boss", "maniac", "lawyer", "hooligan", "child"}:
                 checks[actor, target] = result
-        elif signal.kind in {"check_retraction", "check_retract", "check_denial"}:
-            for target in signal.targets:
-                checks.pop((actor, key(target)), None)
     disputed = {target for (_, target), result in checks.items()
                 if result not in GOOD_ROLES | {"honest"}}
     positive = {target: result for (_, target), result in checks.items() if target not in disputed}
-    return {target: result for target, result in (positive | claims).items() if target not in disputed}
+    children = {name for (_, name), result in checks.items() if result == "child"}
+    children.difference_update(name for (_, name), result in checks.items() if result != "child")
+    return {target: result for target, result in (positive | claims).items() if target not in disputed}, children
 
 
 @dataclass(frozen=True)
@@ -139,12 +150,37 @@ class Protection:
     mafia: frozenset = frozenset()
     own: str = ""
     role: str = ""
+    pending_jail: frozenset = frozenset()
+    children: frozenset = frozenset()
+    reported_children: frozenset = frozenset()
+
+    @property
+    def departed(self):
+        return self.unavailable - self.pending_jail
+
+    def actor_blocked(self, state, form=None):
+        # A player awaiting jail in Twilight can still use their last day hit.
+        # Actual departure or freeze always wins, even with an older open form.
+        twilight_day = _twilight_day(state)
+        if self.own in (self.departed if twilight_day else self.unavailable):
+            return True
+        for sample in (state, form):
+            if not sample:
+                continue
+            for status in (sample.get("own_status"), sample.get("statuses", {}).get(self.own)):
+                if status in DEPARTED or status == "frozen":
+                    return True
+                if not twilight_day and status == "pending_jail":
+                    return True
+            if not twilight_day and self.own in sample.get("zero_hp", ()):
+                return True
+        return False
 
     def reason(self, target, action="day"):
         name = key(target)
         if not name or name in self.unavailable:
             return "The selected target is unavailable. Click was not performed."
-        if name in self.blocked and stop_list_applies(self.role, action):
+        if name in self.blocked:
             return "Target is on the stop list."
         return ""
 
@@ -156,27 +192,23 @@ class VoteSafety:
         self._lock = RLock()
         self.party = ""
         self.auto_team = self.auto_checks = True
+        self._mode_protection = {}
         self._reset("")
 
-    @property
-    def enabled(self):
+    def mode_enabled(self, mode):
         with self._lock:
-            if self._enabled_override is not None:
-                return self._enabled_override
-            # Protect by default until the player's faction is known.
-            return ROLE_FACTIONS.get(self._role, "citizen") == "citizen"
+            return bool(self._mode_protection.get(mode, False))
 
-    @enabled.setter
-    def enabled(self, value):
+    def set_mode_enabled(self, mode, enabled):
         with self._lock:
-            self._enabled_override = bool(value)
+            self._mode_protection[mode] = bool(enabled)
 
     def _reset(self, party):
         self.party = party
-        self._enabled_override = None
         self._monitor = CriticalInfoMonitor(PhraseDetector)
         self._log = None
         self._history = {}
+        self._reported_children = set()
         self._marks = {}
         self._team = set()
         self._manual = {}
@@ -184,7 +216,9 @@ class VoteSafety:
         self._own = ""
         self._role = ""
         self._out = set()
+        self._pending = set()
         self._form_out = set()
+        self._form_pending = set()
         self._roster = set()
         self._players = ()
         self._visible = {}
@@ -200,18 +234,20 @@ class VoteSafety:
             if not party:
                 return
             self._own = key(state.get("nickname") or state.get("own_name")) or self._own
-            self._visible.update(state.get("visible_roles") or {})
+            self._visible.update({key(name): own_role(role) for name, role in (state.get("visible_roles") or {}).items()})
             role = own_role(state.get("role") or "") or self._visible.get(self._own)
             if role and role != self._role:
                 self._role = role
-                self._enabled_override = None
-            self._form_out = {key(name) for name, status in state.get("statuses", {}).items() if status in DEPARTED}
+            statuses = state.get("statuses", {})
+            self._form_out = {key(name) for name, status in statuses.items() if status in DEPARTED}
+            self._form_pending = {key(name) for name, status in statuses.items() if status == "pending_jail"}
+            self._form_pending.update(state.get("zero_hp", ()))
             self._envelopes.update(state.get("team_envelopes") or {})
-            if log and log.complete and log.game_id == party and not log.is_over and log is not self._log:
+            if log and log.complete and log.game_id == party and not log.is_over and log != self._log:
                 update = self._monitor.update(log)
                 if update.status != "stale":
-                    self._history = _chat_evidence(update.history)
-                    self._out = unavailable_players(log)
+                    self._history, self._reported_children = _chat_evidence(update.history)
+                    self._out, self._pending = _log_availability(log)
                     self._players = log.players
                     self._roster = {key(name) for name in log.players}
                     self._log = log
@@ -230,13 +266,13 @@ class VoteSafety:
             if party == self.party:
                 self._marks = dict(marks)
 
-    def _automatic(self):
+    def _automatic(self, history):
         names = self._team.copy() if self.auto_team else set()
         if self.auto_team and self._log and self._role in {"mafia", "boss", "ninja", "samurai", "yakuza"}:
             faction = ROLE_FACTIONS[self._role]
             names.update(name for name, mark in self._marks.items() if mark == faction)
         if self.auto_checks and ROLE_FACTIONS.get(self._role) == "citizen":
-            checked = set(self._history)
+            checked = set(history)
             checked.update(name for name, mark in self._marks.items() if mark == "citizen")
             # A personal hostile mark takes precedence over a public claim.
             checked.difference_update(name for name, mark in self._marks.items()
@@ -244,27 +280,58 @@ class VoteSafety:
             names.update(checked)
         return names - {self._own}
 
-    def _blocked(self):
-        names = self._automatic()
+    def _children(self, log, reported, visible):
+        # A visible role takes precedence over a chat report. Team envelopes
+        # and personal marks are never proof that the boss's child is mafia.
+        roles = {key(p.name): p.role for p in log.picture_players if p.role} if log else {}
+        roles.update(visible)
+        known = {name for name, role in roles.items() if role == "child"}
+        inferred = reported.difference(roles)
+        return known | inferred, inferred
+
+    def _blocked(self, history, children):
+        names = self._automatic(history)
         for name, blocked in self._manual.items():
             if blocked:
                 names.add(name)
             else:
                 names.discard(name)
-        return names
+        return names - children
 
-    def snapshot(self):
+    def snapshot(self, mode=None, *, form=None, fresh_log=None):
         with self._lock:
-            blocked = self._blocked()
+            enabled = self.mode_enabled(mode)
+            history, reported = self._history, self._reported_children
+            log = fresh_log or self._log
+            if fresh_log is not None and self._log and enabled:
+                # Extra hits do not change chat evidence. Avoid replaying an
+                # entire game just before the click for a damage-only update.
+                new_rows = log.events[len(self._log.events):]
+                if any(e.kind in {"chat", "whisper"} and not e.night_detail for e in new_rows):
+                    history, reported = _chat_evidence(CriticalInfoMonitor(PhraseDetector).update(log).history)
+            visible = self._visible
+            if form and form.get("visible_roles"):
+                visible = visible | {key(name): own_role(role) for name, role in form["visible_roles"].items()}
+            children, inferred = self._children(log, reported, visible)
+            blocked = self._blocked(history, children) if enabled else set()
+            if enabled and self.auto_team and log and (form or fresh_log):
+                allies = teammates(self._role, log.street_code)
+                team = {name for name, role in visible.items() if role in allies}
+                team.update(key(p.name) for p in log.picture_players if p.role in allies)
+                blocked.update(team.difference(self._manual, children, {self._own}))
             citizen = ROLE_FACTIONS.get(self._role) == "citizen"
             mafia = {name for name, mark in self._marks.items() if mark == "mafia"} if citizen else set()
-            return Protection(frozenset(blocked if self.enabled else ()), frozenset(self._out | self._form_out),
-                              frozenset(mafia), self._own, self._role)
+            departed = self._out | self._form_out
+            pending = (self._pending | self._form_pending) - departed
+            return Protection(frozenset(blocked), frozenset(departed | pending),
+                              frozenset(mafia - children), self._own, self._role, frozenset(pending),
+                              frozenset(children), frozenset(inferred))
 
     def display(self):
         with self._lock:
-            blocked = self._blocked()
-            unavailable = self._out | self._form_out
+            children, _ = self._children(self._log, self._reported_children, self._visible)
+            blocked = self._blocked(self._history, children)
+            unavailable = self._out | self._form_out | self._pending | self._form_pending | children
             players = tuple(name for name in self._players if key(name) not in unavailable)
             return (players, tuple(name for name in players if key(name) in blocked),
                     self.auto_team, self.auto_checks, bool(self._undo))
@@ -273,10 +340,10 @@ class VoteSafety:
         with self._lock:
             if not party or party != self.party:
                 return
-            if action == "enabled":
-                self.enabled = bool(value)
+            if action == "mode_enabled":
+                mode, enabled = value
+                self.set_mode_enabled(mode, enabled)
             elif action == "reset":
-                self._enabled_override = None
                 self.auto_team = self.auto_checks = True
                 self._manual.clear()
                 self._undo.clear()
@@ -290,7 +357,7 @@ class VoteSafety:
                         else:
                             self._manual[name] = previous
             elif action == "clear":
-                removed = self._blocked()
+                removed = self._blocked(self._history, set())
                 if removed:
                     self._undo.append({name: self._manual.get(name) for name in removed})
                     self._manual.update(dict.fromkeys(removed, False))
@@ -302,58 +369,43 @@ class VoteSafety:
                     cleared.pop(name, None)
                 self._undo = [cleared for cleared in self._undo if cleared]
 
-    def block_reason(self, state, target, *, form=None, action=None):
+    def block_reason(self, state, target, *, form=None, action=None, fresh_log=None, mode=None):
         with self._lock:
             if not self.party or self.party != state.get("party_id") or state.get("stale"):
                 return "Waiting for a fresh game log."
             log = state.get("log")
-            if log is None or log is not self._log or log.is_over or not log.complete:
+            # The monitor only publishes changes in value. A reparse of an
+            # unchanged page can leave subscribers holding the equal old object.
+            if log is None or log != self._log or log.is_over or not log.complete:
                 return "Waiting for a fresh game log."
             name = key(target)
             action = action or action_for_state(state)
-            if reason := self.snapshot().reason(target, action):
+            protection = self.snapshot(mode, form=form, fresh_log=fresh_log)
+            if reason := protection.reason(target, action):
                 return reason
-            if self._own in self._out or self._own in self._form_out:
+            if protection.actor_blocked(state, form):
                 return "You are out of play."
             if name not in self._roster or not self._own or self._own not in self._roster:
                 return "The selected target is unavailable. Click was not performed."
             for sample in (state, form):
                 if not sample:
                     continue
-                if sample.get("own_status") in DEPARTED | {"frozen"}:
-                    return "You are out of play."
-                if sample.get("statuses", {}).get(name) in DEPARTED:
+                if sample.get("statuses", {}).get(name) in UNAVAILABLE_TARGET or name in sample.get("zero_hp", ()):
                     return "The selected target is unavailable. Click was not performed."
-                if self.enabled and stop_list_applies(self._role, action) and self.auto_team and name not in self._manual and sample.get("visible_roles", {}).get(name) in teammates(
-                    self._role, log.street_code
-                ):
-                    return "Target is on the stop list."
             return ""
 
-    def verify_scheduled(self, state, target, log, form, *, action=None):
+    def verify_scheduled(self, state, target, log, form, *, action=None, mode=None):
         """The scheduled worker can see a newer page before the regular monitor."""
         with self._lock:
-            action = action or action_for_state(state)
-            if reason := self.block_reason(state, target, form=form, action=action):
-                return reason
-            if log is self._log:
-                return ""
-            if not log.complete or log.is_over or log.events[:len(self._log.events)] != self._log.events:
+            if log == self._log:
+                return self.block_reason(state, target, form=form, action=action, mode=mode)
+            if (self._log is None or log.game_id != self.party or not log.complete or log.is_over
+                    or log.events[:len(self._log.events)] != self._log.events):
                 return "Waiting for a fresh game log."
             name = key(target)
-            if name in unavailable_players(log):
+            departed, pending = _log_availability(log)
+            if self._own in departed or (self._own in pending and not _twilight_day(state)):
+                return "You are out of play."
+            if name in departed or name in pending:
                 return "The selected target is unavailable. Click was not performed."
-            if not self.enabled or not stop_list_applies(self._role, action):
-                return ""
-            if name in self._manual:
-                return ""
-            if self.auto_team:
-                allies = teammates(self._role, log.street_code)
-                if any(p.role in allies and key(p.name) == name for p in log.picture_players):
-                    return "Target is on the stop list."
-            if (self.auto_checks and ROLE_FACTIONS.get(self._role) == "citizen"
-                    and self._marks.get(name) not in {"mafia", "yakuza", "maniac"}):
-                evidence = _chat_evidence(CriticalInfoMonitor(PhraseDetector).update(log).history)
-                if name in evidence:
-                    return "Target is on the stop list."
-            return ""
+            return self.block_reason(state, target, form=form, action=action, fresh_log=log, mode=mode)

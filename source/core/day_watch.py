@@ -5,7 +5,7 @@ import threading
 from PyQt5.QtCore import QThread, pyqtSignal
 
 from .messages import Message, request_error
-from .vote_reactions import REACTIVE, DayReaction, day_form_ready, day_open
+from .vote_reactions import REACTIVE, WAITING_FOR_DAY, DayReaction, can_arm_next_reply, day_form_ready, day_open
 from .vote_safety import key
 
 
@@ -13,6 +13,7 @@ class DayWatchWorker(QThread):
     state_changed = pyqtSignal(str, bool, object)
     voted = pyqtSignal(object)
     error = pyqtSignal(object)
+    day_form_requested = pyqtSignal(object)
 
     # Match at most one reaction per poll, in the shared priority order.
     PRIORITY = REACTIVE
@@ -32,19 +33,27 @@ class DayWatchWorker(QThread):
             self._revision += 1
             self._condition.notify_all()
 
+    def refresh_protection(self):
+        with self._condition:
+            self._revision += 1
+            self._condition.notify_all()
+
     def arm(self, mode, target="", seconds=6):
         with self._condition:
             state = self._state
             timing = state.get("turn_timing")
+            protection = self.safety.snapshot(mode)
+            early = mode == "reply" and can_arm_next_reply(state, protection)
+            ready = (day_open(state) and state.get("nickname") and not state.get("finish_off_acted")
+                     and self.client.finish_off_turn != timing.key and not protection.actor_blocked(state))
             if (self._closed or mode not in self.PRIORITY or mode in self._watchers
-                    or not day_open(state) or not state.get("nickname") or not timing
-                    or state.get("finish_off_acted") or self.client.finish_off_turn == timing.key
+                    or not (early or ready)
                     or mode != "reply" and not target):
                 return False
             self._watchers[mode] = DayReaction(state, mode, target, seconds)
             self._revision += 1
             self._condition.notify_all()
-        self.state_changed.emit(mode, True, "Watching for new votes.")
+        self.state_changed.emit(mode, True, WAITING_FOR_DAY if early else "Watching for new votes.")
         return True
 
     def disarm(self, mode=None, reason="Day reaction stopped."):
@@ -67,12 +76,14 @@ class DayWatchWorker(QThread):
         with self._condition:
             latest = self._state
             return (not self._closed and self._watchers.get(mode) is watcher
-                    and latest.get("log") is state.get("log")
+                    and latest.get("log") == state.get("log")
                     and latest.get("turn_timing") == state.get("turn_timing")
                     and latest.get("vote_revision") == state.get("vote_revision")
-                    and day_form_ready(latest) and not latest.get("stale")
+                    and latest.get("options") == state.get("options")
+                    and latest.get("nickname") == state.get("nickname") and not latest.get("finish_off_acted")
+                    and day_open(latest) and day_form_ready(latest)
                     and self.client.finish_off_turn != watcher.turn
-                    and not self.safety.block_reason(latest, target, form=latest))
+                    and not self.safety.block_reason(latest, target, form=latest, mode=mode))
 
     def run(self):
         seen = -1
@@ -88,11 +99,15 @@ class DayWatchWorker(QThread):
                 watcher = watchers.get(mode)
                 if watcher is None:
                     continue
-                previous = watcher.previous
-                decision = watcher.evaluate(state, self.safety.snapshot())
+                previous, waiting = watcher.previous, watcher.waiting
+                decision = watcher.evaluate(state, self.safety.snapshot(mode))
                 if decision.finished:
                     self.disarm(mode, decision.reason)
                     continue
+                if waiting and not watcher.waiting:
+                    if not day_form_ready(state):
+                        self.day_form_requested.emit(watcher.turn)
+                    self.state_changed.emit(mode, True, "Watching for new votes.")
                 if not decision.target:
                     if decision.reason:
                         self.state_changed.emit(mode, True, decision.reason)

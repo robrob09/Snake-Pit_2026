@@ -2,7 +2,7 @@
 
 import re
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .calc import DEPARTURES
 from .critical_phrases import PhraseDetector, name_key
@@ -114,6 +114,10 @@ class CheckSession:
         self.pending = deque()
         self.replied = set()
         self.explicit_authors = set()
+        self._own = ""
+
+    def set_excluded(self, names):
+        self.options = replace(self.options, excluded=frozenset(names))
 
     def _reset(self, log):
         self.detector = TransitionChecks(log.players)
@@ -125,12 +129,16 @@ class CheckSession:
 
     def eligible(self, actor):
         key = name_key(actor)
-        return key in self.detector.roster and key not in self.excluded and key not in self.departed
+        return (key in self.detector.roster and key != self._own
+                and key not in self.options.excluded and key not in self.departed)
 
     def still_eligible(self, log, actor):
         """Revalidate while waiting for the shared HTTP connection or a 429."""
         old = self.previous
         if not old or not self.eligible(actor) or old.players != log.players:
+            return False
+        if any(name_key(player.name) == name_key(actor) and player.status in DEPARTURES.values()
+               for player in log.picture_players):
             return False
         if name_key(actor) not in self.explicit_authors:
             latest = next((e.at for e in reversed(log.events) if e.at is not None and not e.night_detail), None)
@@ -211,7 +219,7 @@ class CheckSession:
     def update(self, log, nickname, *, baseline=False):
         if not log or not log.complete or log.is_over or log.game_id != self.party_id or not nickname:
             return ()
-        self.excluded = self.options.excluded | {name_key(nickname)}
+        self._own = name_key(nickname)
         if self.previous is log:
             return ()
         old = self.previous
@@ -225,6 +233,8 @@ class CheckSession:
         prior_explicit = self.explicit_authors.copy() if old and not append else set()
         if not append:
             self._reset(log)
+        self.departed.update(name_key(player.name) for player in log.picture_players
+                             if player.status in DEPARTURES.values())
         fresh_at = start
         if not old or baseline:
             fresh_at = len(events)

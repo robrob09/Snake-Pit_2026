@@ -531,7 +531,7 @@ class ModeWindowsTests(unittest.TestCase):
         self.assertEqual(options.excluded, {"даша 2", "мягкий знак"})
         self.assertEqual((options.phrase, options.before, options.whispers), ("MAF", True, False))
         self.assertFalse(page.reply_input.isEnabled())
-        self.assertFalse(page.exclusions_button.isEnabled())
+        self.assertTrue(page.exclusions_button.isEnabled())
         self.assertTrue(window._has_active_process())
         page.check_stop.click()
         self.assertIsNone(worker._session)

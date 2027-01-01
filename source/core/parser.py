@@ -40,7 +40,7 @@ class GamePageParser:
         form = game_id_field.find_parent("form") if in_game else None
         role, own_status = GamePageParser.extract_own_role(soup)
         options = GamePageParser.extract_vote_options(form) if form is not None else []
-        statuses, roles, own_name = GamePageParser.visible_players(form if form is not None else soup)
+        statuses, roles, own_name, zero_hp = GamePageParser._player_field(form if form is not None else soup)
         if own_status is None:
             own_status = statuses.get(GamePageParser.clean_text(display_name or own_name).casefold())
 
@@ -51,6 +51,7 @@ class GamePageParser:
             "own_status": own_status,
             "own_name": own_name,
             "statuses": statuses,
+            "zero_hp": zero_hp,
             "visible_roles": roles,
             "options": options,
             "can_vote": bool(options),
@@ -136,8 +137,13 @@ class GamePageParser:
 
     @staticmethod
     def visible_players(form):
+        statuses, roles, own_name, _ = GamePageParser._player_field(form)
+        return statuses, roles, own_name
+
+    @staticmethod
+    def _player_field(form):
         """Only read the role and status actually displayed on this player's form."""
-        statuses, roles, own = {}, {}, []
+        statuses, roles, own, zero_hp = {}, {}, [], set()
         for cell in form.select("td.game_ramkat"):
             span = cell.select_one("span.ch, span.ich") or cell.find("span", recursive=False)
             if span is None or not (nickname := GamePageParser.clean_text(span.get_text())):
@@ -153,11 +159,14 @@ class GamePageParser:
                 statuses[name] = status
                 if role:
                     roles[name] = role
-            # A hit can zero the visible HP before the jail row appears.
+            # Reputation can reach zero while a player is still able to vote.
+            # Preserve stronger evidence (in particular a freeze) on the icon.
             health = cell.select_one("span.health")
             if health and re.fullmatch(r"[|\s]*0", health.get_text(strip=True)):
-                statuses[name] = "pending_jail"
-        return statuses, roles, own[0] if len(own) == 1 else ""
+                zero_hp.add(name)
+                if statuses.get(name) in (None, "alive"):
+                    statuses[name] = "pending_jail"
+        return statuses, roles, own[0] if len(own) == 1 else "", frozenset(zero_hp)
 
     @staticmethod
     def team_envelopes(payload):

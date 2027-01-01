@@ -381,7 +381,9 @@ class ArchivedTransitionTests(unittest.TestCase):
                 self.calc = self.window.calc_worker = CalcWorker(self.client, self.client)
                 self.calc.view_changed.connect(self.window._publish_calc_state)
 
-    def test_finish_off_drops_previous_day_and_target_when_party_changes(self):
+    @patch("ui.vote_assist_page.time")
+    def test_finish_off_drops_previous_day_and_target_when_party_changes(self, clock):
+        clock.monotonic.return_value = 10.2  # Same clock as the recorded log and form below.
         a, b = self.archive(4449136), self.archive(4698887)
         self.window.fast_vote_action.trigger()
         page = self.window.session_page

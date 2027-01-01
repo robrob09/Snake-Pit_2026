@@ -35,6 +35,24 @@ def replay(*rows, **options):
 
 
 class PhraseTests(unittest.TestCase):
+    def test_child_result_has_one_family_and_one_recipient(self):
+        for result in ("ВДБ", "ВСБ", "внебрачная дочь босса", "внебрачный сын босса",
+                       "внебрачное дитя босса", "дочь босса", "вдб.. лав не убьет меня"):
+            for prefix in ("", "не "):
+                with self.subTest(result=result, prefix=prefix):
+                    log = game(NIGHT, DAY, f"02:01 [Даша] to[Лера] {prefix}{result}")
+                    history = CriticalInfoMonitor(PhraseDetector).update(log).history
+                    checks = [row.signal for row in history if row.signal.level == "high" and row.signal.result_cues]
+                    self.assertEqual(len(checks), 1)
+                    self.assertEqual(checks[0].targets, ("Лера",))
+                    self.assertEqual([(cue.family, cue.negated) for cue in checks[0].result_cues],
+                                     [("child", bool(prefix))])
+                    self.assertTrue(build_live_log(log).messages[-1].important)
+        for result in ("ВДБ?", "внебрачная дочь босса?", "кто внебрачный сын босса?"):
+            log = game(NIGHT, DAY, f"02:01 [Даша] to[Лера] {result}")
+            self.assertFalse(any(row.signal.level == "high" and row.signal.result_cues
+                                 for row in CriticalInfoMonitor(PhraseDetector).update(log).history))
+
     def test_existing_signals_reach_the_desktop_feed(self):
         for phrase in ("я ком", "я комиссар", "я сержант", "я врач", "я в морозе",
                        "я проверил Лера мафия", "Лера чиж", "прова Лера босс",
@@ -309,6 +327,19 @@ class CheckSessionTests(unittest.TestCase):
         self.assertEqual(session.update(log, "Иван"), ())
         self.assertFalse(session.detector.active_roles)
 
+    def test_manual_exclusions_can_change_without_adding_automatic_entries(self):
+        session = setup_session()
+        session.set_excluded({" ДАША "})
+        log = game(NIGHT, DAY, CHECK)
+        self.assertEqual(session.update(log, "Иван"), ())
+        self.assertEqual(session.options.excluded, frozenset({"даша"}))
+        session.set_excluded(())
+        self.assertTrue(session.eligible("Даша"))
+        self.assertFalse(session.eligible("Иван"))
+        session.departed.add("даша")
+        self.assertFalse(session.eligible("Даша"))
+        self.assertFalse(session.options.excluded)
+
     def test_normalised_self_and_excluded_nicknames_do_not_match_other_people(self):
         players = (*PLAYERS, "Белый Кот", "Белый Кот 2")
         log = game(NIGHT, DAY, players=players)
@@ -320,6 +351,14 @@ class CheckSessionTests(unittest.TestCase):
 
 
 class CheckWorkerTests(unittest.TestCase):
+    def test_live_exclusions_are_checked_again_before_sending(self):
+        _, worker, session, _ = self.ready_worker()
+        self.assertTrue(worker._can_send(session, "Даша"))
+        worker.set_excluded({"Даша"})
+        self.assertFalse(worker._can_send(session, "Даша"))
+        worker.set_excluded(())
+        self.assertTrue(worker._can_send(session, "Даша"))
+
     def ready_worker(self):
         client = Mock()
         worker = AntiCheckWorker(client)

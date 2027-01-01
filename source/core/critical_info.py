@@ -40,6 +40,7 @@ RESULT = re.compile(
     r"м+|ма|маыф?|май|аф|мф|мав(?:ия)?|моф|мпф|ма+ф\w*|м[яв]ф\w*|иаф|тмаф|имаф|ммаф\w*|maf\w*|vfa|chizh|chiz|chch|xx|x|"
     r"б|бо+с+\w*|бандит\w*|бондит\w*|бандос\w*|маняк\w*|моняк\w*|ман(?:ьяк\w*|я)?|хул(?:иган\w*)?|адв(?:окат\w*)?|адик\w*|"
     r"ком(?:иссар\w*)?|серж(?:ант\w*)?|врач\w*|док|доктор\w*|шериф\w*|шер|телохранител\w*|хран|"
+    r"(?:внебрачн\w*\s+)?(?:дочь|сын|дитя|ребенок)\s+босса|"
     r"всб+\w*|вдб(?:лин\w*)?|фсб|дит[ея]|ребенок|сын\w*|доч(?:ь+|ка|а)?|пистол\w*|пистик|пакет\w*|капюшон\w*|шляп\w*)(?!\w)", re.I,
 )
 RESULT_PREFIX = re.compile(r"^(?:(?:ну|тут|тоже|ага|да|вот|уже|просто|и|2|3)\s+){0,3}(?:ты\s+(?:(?:же|точно|тут|тоже)\s+){0,2})?(?:не\s+)?(?:" + RESULT.pattern + r")(?:$|[\s,!.?;:(—-])", re.I)
@@ -372,6 +373,14 @@ def _plain(text):
     return " ".join(normalized.split())
 
 
+def ends_with_retraction(text):
+    """Recognize a speaker withdrawing a result in the same chat row."""
+    plain = _plain(text)
+    suffix = re.split(r"[,;.!]+", plain.rstrip(" .!)"))[-1].strip()
+    markers = (SHORT_JOKE, JOKE_RETRACTION, SELF_LIE_ADMISSION, CHECK_RETRACTION)
+    return any(pattern.fullmatch(suffix) for pattern in markers)
+
+
 def _plain_without_emotes(text):
     return " ".join(EMOTE.sub(" ", ADDRESS.sub(" ", _normal(text))).split())
 
@@ -544,7 +553,7 @@ def _result_cues(text):
             family = "boss"
         elif value.startswith(("ман", "моняк")):
             family = "maniac"
-        elif value.startswith(("всб", "вдб", "фсб", "дит", "ребен", "сын", "доч")):
+        elif value.startswith(("всб", "вдб", "фсб", "внебрачн", "дит", "ребен", "сын", "доч")):
             family = "child"
         elif value.startswith("ком"):
             family = "commissioner"

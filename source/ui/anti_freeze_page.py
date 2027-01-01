@@ -23,12 +23,13 @@ from core.critical_phrases import name_key
 from .controls import ResponsiveRow, scrollable_form
 from .game_status import GameStatusGrid, set_game_status
 from .language import Language, MessageLabel
-from .vote_controls import PlayerDialog, StopList
+from .vote_controls import PlayerDialog
 
 
 class AntiFreezePage(QWidget):
     check_requested = pyqtSignal(object)
     check_stop_requested = pyqtSignal()
+    check_exclusions_changed = pyqtSignal(object)
     BLOCKED_TOOLTIP_TEXT = "Stop to edit the message."
     EMPTY_MESSAGE_TOOLTIP = "Enter a message."
     ROLE_COLOR_NEUTRAL = "#4b5563"
@@ -99,8 +100,6 @@ class AntiFreezePage(QWidget):
         self.location_label = self.status_grid_widget.location_label
         self.interval_spin = self.status_grid_widget.interval_spin
         self.status_grid_widget.interval_changed.connect(self.interval_changed.emit)
-        self.stop_list = StopList(self.language)
-        root.addWidget(self.stop_list)
         root.addWidget(self.status_grid_widget, 0, Qt.AlignTop)
 
         self.message_block = QFrame()
@@ -308,6 +307,17 @@ class AntiFreezePage(QWidget):
         self.check_heading = QLabel()
         self.check_heading.setStyleSheet("font-weight: 700")
         form.addWidget(self.check_heading)
+        excluded = QVBoxLayout()
+        excluded.setSpacing(3)
+        self.exclusions_label = QLabel()
+        self.exclusions_label.setWordWrap(True)
+        self.exclusions_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.exclusions_button = QPushButton()
+        self.exclusions_button.setObjectName("secondaryButton")
+        self.exclusions_button.clicked.connect(self._edit_exclusions)
+        excluded.addWidget(self.exclusions_label)
+        excluded.addWidget(self.exclusions_button, 0, Qt.AlignLeft)
+        form.addLayout(excluded)
         self.reply_input = QLineEdit()
         self.reply_input.textChanged.connect(self._sync_control_states)
         form.addWidget(self.reply_input)
@@ -319,19 +329,6 @@ class AntiFreezePage(QWidget):
         options.row.addWidget(self.include_whispers)
         options.row.addStretch()
         form.addWidget(options)
-        excluded = QVBoxLayout()
-        excluded.setSpacing(3)
-        self.exclusions_label = QLabel()
-        self.exclusions_label.setWordWrap(True)
-        self.exclusions_label.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        self.exclusions_button = QPushButton()
-        self.exclusions_button.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        self.exclusions_button.setFixedWidth(140)
-        self.exclusions_button.setObjectName("secondaryButton")
-        self.exclusions_button.clicked.connect(self._edit_exclusions)
-        excluded.addWidget(self.exclusions_label)
-        excluded.addWidget(self.exclusions_button, 0, Qt.AlignLeft)
-        form.addLayout(excluded)
         buttons = QHBoxLayout()
         self.check_start = QPushButton()
         self.check_start.setObjectName("primaryButton")
@@ -356,20 +353,19 @@ class AntiFreezePage(QWidget):
         return {name_key(name): name for name in self._excluded}
 
     def _edit_exclusions(self):
-        if self._checking:
-            return
         dialog = PlayerDialog(self.language, self)
-        dialog.setWindowTitle(self.language.text("Excluded authors"))
+        dialog.setWindowTitle(self.language.text("AntiCheck stop list"))
         players = tuple(dict.fromkeys((*self._players, *self._excluded)))
         dialog.list.populate(players, self._excluded)
         dialog.root.addWidget(dialog.buttons)
         dialog.exec_()
         self._excluded = dialog.list.selected_names()
         self._show_exclusions()
+        self.check_exclusions_changed.emit(frozenset(self._excluded_names()))
         dialog.deleteLater()
 
     def _show_exclusions(self):
-        caption = self.language.text("Excluded authors")
+        caption = self.language.text("AntiCheck stop list")
         self.exclusions_label.setText(f"{caption} · {len(self._excluded)}")
         self.exclusions_label.setToolTip(", ".join(self._excluded))
 
@@ -446,7 +442,7 @@ class AntiFreezePage(QWidget):
         self.check_stop.setEnabled(self._checking)
         for widget in (self.reply_input, self.include_before, self.include_whispers):
             widget.setEnabled(not self._checking)
-        self.exclusions_button.setEnabled(not self._checking and bool(self._players))
+        self.exclusions_button.setEnabled(bool(self._players or self._excluded))
         self.interval_spin.setEnabled(not (self._running or self._checking))
         self.reset_button.setEnabled(not self._running)
         self.message_input.setEnabled(not self._running)
@@ -508,8 +504,6 @@ class AntiFreezePage(QWidget):
     def set_presence_state(self, state):
         self._own_role = canonical_role(state.get("role"))
         self._players = tuple(state.get("players") or getattr(state.get("log"), "players", ()))
-        if self.vote_safety:
-            self.stop_list.refresh(self.vote_safety, state.get("party_id") or "")
         self._set_presence(
             in_game=state.get("in_game", False),
             in_party=state.get("in_party", False),

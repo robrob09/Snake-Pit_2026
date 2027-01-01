@@ -15,7 +15,7 @@ from .critical_monitor import CriticalInfoMonitor
 
 # Increment when changing which rows the UI highlights. Finished server
 # snapshots are re-analysed lazily using their stored public transcript.
-PHRASE_REVISION = 1
+PHRASE_REVISION = 2
 
 
 def name_key(name):

@@ -5,8 +5,10 @@ from .log_parser import LogSnapshot
 from .turn_timing import NIGHT_END_MARKERS, LiveTurnTracker, LogReceipt, event_key
 
 
+# A log-only start has whole-second precision.
 LIVE_OFFSET_MS = -2000
-ESTIMATED_OFFSET_MS = -3000
+NIGHT_OFFSET_MS = -2000
+ESTIMATE_MARGIN_MS = 1000
 MIN_OFFSET_MS = -5000
 MAX_OFFSET_MS = 5000
 
@@ -56,10 +58,15 @@ class TurnTiming:
 
     @property
     def default_offset_ms(self):
-        return ESTIMATED_OFFSET_MS if self.estimated else LIVE_OFFSET_MS
+        offset = NIGHT_OFFSET_MS if self.phase.is_open and self.phase.name != "day" else LIVE_OFFSET_MS
+        return offset - ESTIMATE_MARGIN_MS if self.estimated else offset
 
     def click_at(self, offset_ms, vote_rtt_ms):
         return self.started_at + self.duration_seconds + (offset_ms - vote_rtt_ms / 2) / 1000
+
+    def last_day_window(self, now):
+        return (self.phase.name == "day" and self.started_at is not None
+                and self.click_at(self.default_offset_ms, 0) <= now < self.click_at(0, 0))
 
 
 def is_day_end(event):

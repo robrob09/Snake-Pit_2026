@@ -53,6 +53,35 @@ class PlayerDialog(QDialog):
         self.buttons.rejected.connect(self.reject)
 
 
+class ModeProtection(QCheckBox):
+    changed = pyqtSignal()
+
+    def __init__(self, mode, language):
+        super().__init__()
+        self.mode, self.language = mode, language
+        self.safety, self.party = None, ""
+        self.clicked.connect(self._clicked)
+        language.changed.connect(self.retranslate)
+        self.retranslate()
+        self.refresh(None, "")
+
+    def retranslate(self):
+        self.setText(self.language.text("Protection"))
+        self.setToolTip(self.language.text("Protect stop list"))
+        self.setAccessibleName(self.language.text("Protect stop list"))
+
+    def refresh(self, safety, party):
+        self.safety, self.party = safety, party
+        with QSignalBlocker(self):
+            self.setChecked(bool(safety and safety.mode_enabled(self.mode)))
+        self.setEnabled(bool(safety and party))
+
+    def _clicked(self, checked):
+        if self.safety and self.party:
+            self.safety.edit(self.party, "mode_enabled", (self.mode, checked))
+            self.changed.emit()
+
+
 class StopList(QFrame):
     changed = pyqtSignal()
 
@@ -74,11 +103,6 @@ class StopList(QFrame):
         self.title.setObjectName("sectionTitle")
         header.addWidget(self.title)
         header.addStretch(1)
-        self.enabled = QPushButton()
-        self.enabled.setObjectName("protectionButton")
-        self.enabled.setCheckable(True)
-        self.enabled.clicked.connect(lambda value: self._change("enabled", value))
-        header.addWidget(self.enabled)
         self.edit_button = QPushButton()
         self.edit_button.setObjectName("secondaryButton")
         self.edit_button.clicked.connect(self._edit)
@@ -94,16 +118,13 @@ class StopList(QFrame):
     def retranslate(self):
         tr = self.language.text
         self.edit_button.setText(tr("Edit"))
-        self.enabled.setToolTip(tr("Stop-list protection depends on your role and the selected action."))
         self._shown = None
         self._chips = ()
         if self.safety:
             self.refresh(self.safety, self._party)
         else:
             self.title.setText(tr("Stop list"))
-            self.enabled.setText(tr("Protection on"))
             self.edit_button.setEnabled(False)
-            self.enabled.setEnabled(False)
             self._render_chips(())
 
     def resizeEvent(self, event):
@@ -203,17 +224,13 @@ class StopList(QFrame):
     def refresh(self, safety, party):
         self.safety = safety
         data = safety.display()
-        shown = party, data, safety.enabled
+        shown = party, data
         if shown == self._shown:
             return
         self._party, self._shown = party, shown
         players, blocked, team, checks, undo = data
         tr = self.language.text
         self.title.setText(f"{tr('Stop list')} · {len(blocked)}")
-        with QSignalBlocker(self.enabled):
-            self.enabled.setChecked(safety.enabled)
-            self.enabled.setText(tr("Protection on" if safety.enabled else "Protection off"))
-        self.enabled.setEnabled(bool(party))
         self.edit_button.setEnabled(bool(party))
         self._render_chips(blocked)
         if self._dialog:
