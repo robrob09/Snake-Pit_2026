@@ -1,4 +1,4 @@
-"""Public, causal stop-list inference from repeated police-turn results."""
+"""Public, causal stop-list inference from police-turn results."""
 
 from dataclasses import replace
 import unittest
@@ -21,6 +21,47 @@ def game(*rows, **kwargs):
 
 
 class PoliceAuthorStopListTests(unittest.TestCase):
+    def test_4722877_first_result_after_dawn_protects_author_and_target(self):
+        night = (FIRST[0], system("58:40", "Наступила ночь. Ход мафии, маньяка."),
+                 system("58:55", "Внимание! Сейчас будет следующий ход."),
+                 "Ход № 2.", system("59:00", "Наступил день. Честные люди ищут мафию."))
+        row = "59:03 [Lich] to[Джаяйяа]————————— чиж"
+        before = game(*night, role="Честный житель")
+        after = game(*night, row, role="Честный житель")
+        guard = VoteSafety()
+        guard.set_mode_enabled("sequence", True)
+        guard.observe(before)
+        self.assertNotIn("Lich", guard.display()[1])
+        self.assertTrue(guard.verify_scheduled(before, "Lich", after["log"], {}, mode="sequence"))
+        guard.observe(after)
+        self.assertCountEqual(guard.display()[1], ("Lich", "Джаяйяа"))
+        guard.edit("101", "remove", "Lich")
+        guard.observe(game(*night, row, "59:05 [Борис] привет"))
+        self.assertEqual(guard.display()[1], ("Джаяйяа",))
+
+    def test_first_direct_result_needs_public_police_phase_and_unambiguous_text(self):
+        for separator in (" ", " - ", "——", " – "):
+            with self.subTest(separator=separator):
+                guard = VoteSafety()
+                guard.observe(game(FIRST[0], NEXT[-1], f"59:23 [Lich] to[Джаяйяа]{separator}чиж"))
+                self.assertIn("Lich", guard.display()[1])
+        for rows in (
+            (SECOND,),
+            (FIRST[0], NEXT[-1], "59:23 [Lich] to[Джаяйяа] — чиж?"),
+            (FIRST[0], NEXT[-1], "59:23 [Lich] to[Джаяйяа] — не чиж"),
+            (FIRST[0], NEXT[-1], "59:23 [Lich] to[Lich] чиж"),
+            (FIRST[0], "Ход № 2.", "Ход № 3.", NEXT[-1], SECOND),
+        ):
+            with self.subTest(rows=rows):
+                guard = VoteSafety()
+                guard.observe(game(*rows))
+                self.assertNotIn("Lich", guard.display()[1])
+
+    def test_two_weaker_reports_still_protect_author_in_distinct_turns(self):
+        guard = VoteSafety()
+        guard.observe(game(*FIRST, *NEXT[:-1], "59:12 [Lich] to[Джаяйяа] ччч"))
+        self.assertIn("Lich", guard.display()[1])
+
     def test_two_distinct_turns_add_author_and_keep_manual_overrides(self):
         guard = VoteSafety()
         first = game(*FIRST)

@@ -31,7 +31,7 @@ RESULT_MODIFIERS = re.compile(
 )
 
 
-def addressed_result(event, roster):
+def addressed_result(event, roster, *, allow_dashes=False):
     """Return a literal addressee and result cue for a short public statement.
 
     The extended forms are candidates, since affectionate wording can resemble
@@ -46,6 +46,8 @@ def addressed_result(event, roster):
     if not target:
         return None
     body = name_key(event.text.lstrip()[address.end():]).rstrip(".!…) ")
+    if allow_dashes:
+        body = body.lstrip(" -–—")
     if body in RESULT_WORDS:
         return target, ResultCue(body, RESULT_WORDS[body], False, -1, -1), False
     match = RESULT_MODIFIERS.fullmatch(body)

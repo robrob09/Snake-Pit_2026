@@ -94,21 +94,22 @@ def _twilight_day(state):
 
 
 def _reported_police(log, history):
-    """Find authors of direct results in distinct observed police turns.
-
-    A public result can be repeated or fabricated. Require different targets
-    in different turns and respect a later incompatible role statement.
-    """
+    """Protect a direct high-confidence report or repeated weaker reports."""
     if not log:
         return set()
     police = {"commissioner", "sergeant"}
     incompatible = set()
+    direct = set()
     for item in history:
         signal = item.signal
         if signal.level != "high":
             continue
         actor = key(signal.actor)
-        if signal.kind == "role_claim":
+        if (signal.kind in {"possible_check", "check_claim"} and len(signal.targets) == 1
+                and (not signal.origin or key(signal.origin) == actor)
+                and len(signal.result_cues) == 1 and not signal.result_cues[0].negated):
+            direct.add((item.source_index, key(signal.targets[0]), signal.result_cues[0].family))
+        elif signal.kind == "role_claim":
             if signal.role in police:
                 incompatible.discard(actor)
             else:
@@ -118,31 +119,37 @@ def _reported_police(log, history):
 
     roster = {key(name): name for name in log.players}
     reports = {}
+    candidates = set()
     police_turn = None
     for event in log.events:
         if event.night_detail or event.kind == "private_chat":
             continue
-        if event.kind == "turn" or event.kind == "phase" and event.reason == "day":
+        # A night result can first be published during the following day.
+        if police_turn is not None and event.turn > police_turn + 1:
             police_turn = None
-        elif event.kind == "phase" and (
+        if event.kind == "phase" and (
             event.reason == "commissioner"
             or event.roles and set(event.roles) <= police
         ):
             police_turn = event.turn or None
         elif event.kind == "chat" and police_turn is not None:
-            result = addressed_result(event, roster)
+            result = addressed_result(event, roster, allow_dashes=True)
             if not result:
                 continue
-            target, cue, _ = result
+            name, cue, _ = result
+            target = key(name)
             actor = key(event.actor)
-            if actor == key(target) or cue.family not in {"honest", "mafia", "boss", "maniac", "child"}:
+            if actor == target or cue.family not in {"honest", "mafia", "boss", "maniac", "child"}:
                 continue
-            reports.setdefault(actor, set()).add((police_turn, key(target)))
-    return {
-        actor for actor, results in reports.items()
-        if actor not in incompatible and len({turn for turn, _ in results}) > 1
-        and len({target for _, target in results}) > 1
-    }
+            turns, targets = reports.setdefault(actor, (set(), set()))
+            if (event.index, target, cue.family) in direct and target not in targets:
+                candidates.add(actor)
+            elif event.turn == police_turn:
+                turns.add(police_turn)
+                targets.add(target)
+                if len(turns) > 1 and len(targets) > 1:
+                    candidates.add(actor)
+    return candidates - incompatible
 
 
 def _chat_evidence(history, log=None):
