@@ -5,8 +5,7 @@ from collections import deque
 from dataclasses import dataclass, replace
 
 from .calc import DEPARTURES
-from .critical_phrases import PhraseDetector, name_key
-from .critical_decisions import RESULT_WORDS
+from .critical_phrases import PhraseDetector, addressed_result, name_key
 from .critical_info import CHECK_ACTION_DENIAL, CHECK_DISPUTE, CHECK_RETRACTION
 
 
@@ -60,17 +59,9 @@ def _new_rows(old, events):
 
 
 DISCLAIMER = re.compile(r"\b(?:шучу|шутк[аи]|цитат[аыу]|цитирую|это прикол|пошутил[аи]?|откат)\b", re.I)
-ADDRESSED_RESULT = re.compile(r"^\s*to\[([^\[\]\r\n]+)\]\s*([^\r\n]+?)\s*$", re.I)
-
-
 def _addressed_result(event, roster):
-    """An explicit result addressed to one roster player, including feminine forms."""
-    if event.kind != "chat" or not (match := ADDRESSED_RESULT.fullmatch(event.text)):
-        return False
-    target, result = match.groups()
-    # A complete nickname takes precedence over interpreting it as a result.
-    result = name_key(result).rstrip(".!… ")
-    return name_key(target) in roster and result in RESULT_WORDS
+    """A short public result addressed to one roster player."""
+    return addressed_result(event, roster) is not None
 
 
 def _looks_like_result(signals, event):
