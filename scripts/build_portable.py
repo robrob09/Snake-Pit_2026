@@ -96,6 +96,7 @@ def main():
     parser = argparse.ArgumentParser(description="Build SnakePit on the target OS")
     parser.add_argument("--appimage", action="store_true", help="Also package with appimagetool on Linux x86-64")
     parser.add_argument("--runtime-file", type=Path, help="Local AppImage runtime for offline packaging")
+    parser.add_argument("--output-dir", type=Path, help="Directory for the portable build")
     args = parser.parse_args()
     linux = sys.platform == "linux"
     windows = sys.platform == "win32"
@@ -110,8 +111,8 @@ def main():
 
     macos = sys.platform == "darwin"
     target = f"linux-{platform.machine()}" if linux else "macos" if macos else "SnakePit"
-    dist = DIST_DIR / target
-    work = ROOT_DIR / "build" / target
+    dist = args.output_dir.resolve() if args.output_dir else DIST_DIR / target
+    work = ROOT_DIR / "build" / (f"{target}-{dist.name}" if args.output_dir else target)
 
     command = [
         sys.executable,
