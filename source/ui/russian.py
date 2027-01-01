@@ -6,6 +6,8 @@ RUSSIAN = {
     "Whisper": "Шептать",
     "Remove": "Удалить",
     "Remove message": "Удалить сообщение",
+    "No saved messages.": "Нет сохранённых сообщений.",
+    "Clear all saved messages and the input.": "Удалить все сохранённые сообщения и очистить поле ввода.",
     "Commissioner and sergeant": "Для комиссара и сержанта",
     "Announce the new check": "Отправлять новую проверку",
     "Whisper partner role to a safe check": "Шептать проверенному роль напарника",

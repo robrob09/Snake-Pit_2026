@@ -541,6 +541,39 @@ class ModeWindowsTests(unittest.TestCase):
         self.assertEqual(set(page._excluded_names()), options.excluded)
         self.assertFalse(page.check_stop.isEnabled())
 
+    def test_refresh_interval_remains_editable_while_modes_are_running(self):
+        root = self.window
+        child = self.open_picker()
+        child.mode_picker_page.buttons["antiafk"].click()
+        root.on_fast_active_changed(True)
+        child.on_anti_afk_active_changed(True)
+        child.anti_freeze_page.set_running(True)
+        child.anti_freeze_page.set_check_running(True)
+        pages = (root.session_page, child.anti_afk_page, child.anti_freeze_page)
+        fast, log, calc = Mock(), Mock(), Mock()
+        try:
+            with (patch.object(root, "fast_worker", fast), patch.object(root, "log_worker", log),
+                  patch.object(root, "calc_worker", calc)):
+                for page in pages:
+                    self.assertTrue(page.interval_spin.isEnabled())
+                    page.interval_spin.stepUp()
+                    value = page.interval_spin.value()
+                    for window in (root, child):
+                        for other in (window.session_page, window.anti_afk_page, window.anti_freeze_page):
+                            self.assertEqual(other.interval_spin.value(), value)
+                    fast.set_interval_ms.assert_called_with(value)
+                    log.set_interval_ms.assert_called_with(value)
+                    calc.set_interval_ms.assert_called_with(value)
+                child.anti_freeze_page.set_running(False)
+                self.assertTrue(child.anti_freeze_page.interval_spin.isEnabled())
+                child.anti_freeze_page.interval_spin.stepDown()
+                fast.set_interval_ms.assert_called_with(child.anti_freeze_page.interval_spin.value())
+        finally:
+            root.on_fast_active_changed(False)
+            child.on_anti_afk_active_changed(False)
+            child.anti_freeze_page.set_check_running(False)
+            child.anti_freeze_page.set_running(False)
+
     def test_shared_hotkey_stops_the_active_window(self):
         root = self.window
         child = self.open_picker()

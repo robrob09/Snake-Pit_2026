@@ -236,7 +236,6 @@ class AntiAfkPage(QWidget):
             self.start_button.setToolTip("")
         self.stop_button.setToolTip(tr("Not started") if not self._running else "")
 
-        self.interval_spin.setEnabled(not self._running)
         self.send_interval_spin.setEnabled(not self._running)
         self.edit_messages_button.setEnabled(not self._running)
 

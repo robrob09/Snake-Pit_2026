@@ -1772,8 +1772,8 @@ class MainWindow(QMainWindow):
         messages = tuple(str(message).strip() for message in messages if str(message).strip())
         own_role = canonical_role(self.last_game_state.get("role"))
         police = own_role in POLICE
-        send_check = bool(payload.get("send_check", False))
-        if not messages and not (send_check and (police or not own_role)):
+        send_check = police and bool(payload.get("send_check", False))
+        if not messages and not send_check:
             self.anti_freeze_page.set_status("Enter a message.", is_error=True)
             return
         if any(len(message) > 255 for message in messages):
@@ -1783,7 +1783,7 @@ class MainWindow(QMainWindow):
             )
             return
 
-        options = BossChatOptions(messages, send_check, bool(payload.get("whisper_partner", True)))
+        options = BossChatOptions(messages, send_check, send_check and bool(payload.get("whisper_partner", True)))
         self._clear_transient_error(restore_status=False)
         self._cancel_status_timers()
         self._last_success_text = ""

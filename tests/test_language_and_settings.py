@@ -213,7 +213,7 @@ class LanguageAndSettingsTests(unittest.TestCase):
         freeze.start_button.click()
         window.on_anti_freeze_active_changed(True)
         self.switch_language("en")
-        worker.start_sending.assert_called_once_with(BossChatOptions(("Мой текст",)), None, "101")
+        worker.start_sending.assert_called_once_with(BossChatOptions(("Мой текст",), False, False), None, "101")
         worker.stop_sending.assert_not_called()
         window.on_game_over()
         self.assertEqual(freeze.message_input.text(), "Мой текст")

@@ -2,6 +2,7 @@ from dataclasses import replace
 import os
 from pathlib import Path
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -10,17 +11,20 @@ from unittest.mock import Mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "source"))
 
-from PyQt5.QtCore import Qt
-from PyQt5.QtWidgets import QApplication
+from PyQt5.QtCore import QPoint, QPointF, Qt
+from PyQt5.QtGui import QWheelEvent
+from PyQt5.QtTest import QTest
+from PyQt5.QtWidgets import QApplication, QScrollArea
 
 from core.boss_chat import (
     BossChatOptions, BossChatSession, ROLE_TEXT, canonical_role, render_message, safe_partner_recipient,
 )
 from core.boss_chat_worker import AntiFreezeWorker
+from core.settings_store import SettingsStore
 from core.log_parser import LogPageParser
 from core.parser import GamePageParser
 from test_log_parser import page, system, PLAYERS
-from ui.anti_freeze_page import AntiFreezePage
+from ui.anti_freeze_page import AntiFreezePage, MessageDelegate
 from ui.language import Language
 
 
@@ -422,3 +426,118 @@ class BossChatPageTests(unittest.TestCase):
         self.assertFalse(widget.send_check.isEnabled())
         self.assertFalse(widget.message_list.isEnabled())
         store.save_boss_chat_messages.assert_called()
+
+    def test_disabling_check_clears_and_disables_whisper(self):
+        widget = AntiFreezePage(Language("ru"))
+        self.addCleanup(widget.close)
+        widget.set_presence_state(snapshot())
+        self.assertTrue(widget.send_check.isChecked())
+        self.assertTrue(widget.whisper_partner.isChecked())
+
+        widget.send_check.click()
+        self.assertFalse(widget.send_check.isChecked())
+        self.assertFalse(widget.whisper_partner.isChecked())
+        self.assertFalse(widget.whisper_partner.isEnabled())
+        widget.message_input.setText("Сообщение")
+        payloads = []
+        widget.start_requested.connect(payloads.append)
+        widget.start_button.click()
+        self.assertFalse(payloads[-1]["send_check"])
+        self.assertFalse(payloads[-1]["whisper_partner"])
+
+        widget.send_check.click()
+        self.assertTrue(widget.whisper_partner.isEnabled())
+        self.assertFalse(widget.whisper_partner.isChecked())
+        widget.whisper_partner.click()
+        self.assertTrue(widget.whisper_partner.isChecked())
+        widget.reset_selection_to_default()
+        self.assertTrue(widget.send_check.isChecked())
+        self.assertTrue(widget.whisper_partner.isChecked())
+
+    def test_message_controls_persist_toggle_remove_and_reset(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = SettingsStore(Path(directory) / "settings.json")
+            widget = AntiFreezePage(Language("ru"), store)
+            self.addCleanup(widget.close)
+            widget.resize(600, 650)
+            widget.show()
+            self.app.processEvents()
+            for message in ("Первое", "Второе"):
+                widget.message_input.setText(message)
+                widget.add_message_button.click()
+            self.app.processEvents()
+            roster = widget.message_list
+            first = roster.item(0)
+            rect = roster.visualItemRect(first)
+            self.assertLessEqual(roster.height(), 2 * max(34, roster.fontMetrics().height() + 14))
+            QTest.mouseClick(roster.viewport(), Qt.LeftButton, pos=MessageDelegate.check_rect(rect).center())
+            self.assertEqual(first.checkState(), Qt.Unchecked)
+            self.assertFalse(store.boss_chat_messages()[0]["checked"])
+            roster.setCurrentRow(0)
+            roster.setFocus()
+            QTest.keyClick(roster, Qt.Key_Space)
+            self.assertEqual(first.checkState(), Qt.Checked)
+            widget.remove_message_button.click()
+            self.assertEqual(store.boss_chat_messages(), [{"text": "Второе", "checked": True}])
+            widget.message_input.setText("Черновик")
+            widget.reset_button.click()
+            self.assertEqual(store.boss_chat_messages(), [])
+            self.assertEqual(widget.message_input.text(), "")
+            self.assertTrue(widget.empty_messages_label.isVisible())
+            self.assertFalse(widget.remove_message_button.isEnabled())
+            widget.close()
+            reloaded = AntiFreezePage(Language("ru"), store)
+            self.addCleanup(reloaded.close)
+            self.assertEqual(reloaded.message_list.count(), 0)
+
+    def test_anticheck_is_always_visible_and_police_options_follow_role(self):
+        widget = AntiFreezePage(Language("ru"))
+        self.addCleanup(widget.close)
+        widget.resize(600, 420)
+        widget.show()
+        for role, police in (("", False), ("Честный", False), ("Комиссар", True),
+                             ("Сержант", True), ("ВСБ", False)):
+            with self.subTest(role=role):
+                widget.set_presence_state(dict(in_game=True, in_party=True, party_id="101", role=role))
+                self.app.processEvents()
+                self.assertTrue(widget.reply_input.isVisibleTo(widget))
+                self.assertEqual(widget.police_block.isVisibleTo(widget), police)
+                self.assertEqual(widget.send_check.isEnabled(), police)
+                payloads = []
+                widget.start_requested.connect(payloads.append)
+                widget.message_input.setText("Сообщение")
+                widget.start_button.click()
+                widget.start_requested.disconnect(payloads.append)
+                self.assertEqual(payloads[0]["send_check"], police)
+                self.assertEqual(payloads[0]["whisper_partner"], police)
+        footer = widget.actions_block
+        self.assertLess(footer.width(), widget.findChild(QScrollArea).viewport().width())
+
+    def test_scrolling_keeps_cards_and_footer_stable(self):
+        widget = AntiFreezePage(Language("ru"))
+        self.addCleanup(widget.close)
+        widget.set_presence_state(dict(in_game=True, in_party=True, party_id="101", role="Комиссар"))
+        for i in range(9):
+            widget._append_message(f"Сообщение {i}")
+        widget.resize(420, 360)
+        widget.show()
+        self.app.processEvents()
+        scroll = widget.findChild(QScrollArea)
+        bar = scroll.verticalScrollBar()
+        self.assertGreater(bar.maximum(), 0)
+        body = scroll.widget()
+        baseline = (scroll.viewport().size(), body.width(), widget.message_block.geometry(),
+                    widget.legacy_checks_panel.geometry(), widget.actions_block.geometry())
+        for position in (bar.maximum() // 2, bar.maximum(), 0, bar.maximum()):
+            bar.setValue(position)
+            self.app.processEvents()
+            self.assertEqual((scroll.viewport().size(), body.width(), widget.message_block.geometry(),
+                              widget.legacy_checks_panel.geometry(), widget.actions_block.geometry()), baseline)
+        self.assertLessEqual(widget.actions_block.mapTo(scroll.viewport(), QPoint()).y()
+                             + widget.actions_block.height(), scroll.viewport().height())
+        inner = widget.message_list
+        inner.verticalScrollBar().setValue(inner.verticalScrollBar().minimum())
+        wheel = QWheelEvent(QPointF(5, 5), QPointF(5, 5), QPoint(), QPoint(0, 120),
+                            Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False)
+        inner.wheelEvent(wheel)
+        self.assertFalse(wheel.isAccepted())

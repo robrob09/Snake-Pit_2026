@@ -308,7 +308,6 @@ class SessionPage(QWidget):
         self.targets_combo.setEnabled(has_party_controls)
         self.add_button.setEnabled(has_party_controls and queue_mode)
         self.reset_button.setEnabled(has_party_controls)
-        self.interval_spin.setEnabled(not self._running)
 
         self.queue_table.setEnabled(has_party_controls and queue_mode)
         queue_edit_blocked = self._running and queue_mode and has_party_controls
