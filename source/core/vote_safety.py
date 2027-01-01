@@ -205,8 +205,7 @@ class Protection:
     own: str = ""
     role: str = ""
     pending_jail: frozenset = frozenset()
-    children: frozenset = frozenset()
-    reported_children: frozenset = frozenset()
+    mafia_night_immune: frozenset = frozenset()
 
     @property
     def departed(self):
@@ -234,6 +233,12 @@ class Protection:
         name = key(target)
         if not name or name in self.unavailable:
             return "The selected target is unavailable. Click was not performed."
+        # A generic night turn uses the player's role. The boss can also
+        # perform the shared mafia action on a separate turn.
+        night_action = self.role if action == "night" else action
+        if (self.role in {"mafia", "boss"} and night_action in {"mafia", "boss"}
+                and name in self.mafia_night_immune):
+            return "The mafia cannot act on this target at night. Click was not performed."
         if name in self.blocked:
             return "Target is on the stop list."
         return ""
@@ -348,8 +353,13 @@ class VoteSafety:
         inferred = reported.difference(roles)
         return known | inferred, inferred
 
-    def _blocked(self, history, visible=None, log=None):
-        names = self._automatic(history, visible, log)
+    def _blocked(self, history, visible=None, log=None, children=None):
+        if children is None:
+            children, _ = self._children(log or self._log, self._reported_children,
+                                         self._visible if visible is None else visible)
+        # The child is not an automatic stop-list entry. Night immunity is
+        # checked separately for mafia actions, even with protection disabled.
+        names = self._automatic(history, visible, log) - children
         for name, blocked in self._manual.items():
             if blocked:
                 names.add(name)
@@ -362,7 +372,7 @@ class VoteSafety:
             enabled = self.mode_enabled(mode)
             history, reported = self._history, self._reported_children
             log = fresh_log or self._log
-            if fresh_log is not None and self._log and enabled:
+            if fresh_log is not None and self._log:
                 # Extra hits do not change chat evidence. Avoid replaying an
                 # entire game just before the click for a damage-only update.
                 new_rows = log.events[len(self._log.events):]
@@ -371,20 +381,20 @@ class VoteSafety:
             visible = self._visible
             if form and form.get("visible_roles"):
                 visible = visible | {key(name): own_role(role) for name, role in form["visible_roles"].items()}
-            children, inferred = self._children(log, reported, visible)
-            blocked = self._blocked(history, visible, log) if enabled else set()
+            children, _ = self._children(log, reported, visible)
+            blocked = self._blocked(history, visible, log, children) if enabled else set()
             if enabled and self.auto_team and log and (form or fresh_log):
                 allies = teammates(self._role, log.street_code)
                 team = {name for name, role in visible.items() if role in allies}
                 team.update(key(p.name) for p in log.picture_players if p.role in allies)
-                blocked.update(team.difference(self._manual, {self._own}))
+                blocked.update(team.difference(self._manual, children, {self._own}))
             citizen = ROLE_FACTIONS.get(self._role) == "citizen"
             mafia = {name for name, mark in self._marks.items() if mark == "mafia"} if citizen else set()
             departed = self._out | self._form_out
             pending = (self._pending | self._form_pending) - departed
             return Protection(frozenset(blocked), frozenset(departed | pending),
                               frozenset(mafia), self._own, self._role, frozenset(pending),
-                              frozenset(children), frozenset(inferred))
+                              frozenset(children))
 
     def display(self):
         with self._lock:
@@ -393,14 +403,6 @@ class VoteSafety:
             players = tuple(name for name in self._players if key(name) not in unavailable)
             return (players, tuple(name for name in players if key(name) in blocked),
                     self.auto_team, self.auto_checks, bool(self._undo))
-
-    def display_children(self):
-        """Return visible child roles and chat reports for informational display."""
-        with self._lock:
-            children, reported = self._children(self._log, self._reported_children, self._visible)
-            unavailable = self._out | self._form_out | self._pending | self._form_pending
-            return tuple((name, key(name) in reported) for name in self._players
-                         if key(name) in children and key(name) not in unavailable)
 
     def edit(self, party, action, value=None):
         with self._lock:

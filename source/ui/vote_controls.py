@@ -112,11 +112,6 @@ class StopList(QFrame):
         self.chip_row.setSpacing(5)
         root.addLayout(self.chip_row)
         self.chip_row.addStretch(1)
-        self.child_note = QLabel()
-        self.child_note.setTextFormat(Qt.PlainText)
-        self.child_note.setWordWrap(True)
-        root.addWidget(self.child_note)
-        self.child_note.hide()
         language.changed.connect(self.retranslate)
         self.retranslate()
 
@@ -131,7 +126,6 @@ class StopList(QFrame):
             self.title.setText(tr("Stop list"))
             self.edit_button.setEnabled(False)
             self._render_chips(())
-            self.child_note.hide()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -230,8 +224,7 @@ class StopList(QFrame):
     def refresh(self, safety, party):
         self.safety = safety
         data = safety.display()
-        children = safety.display_children()
-        shown = party, data, children
+        shown = party, data
         if shown == self._shown:
             return
         self._party, self._shown = party, shown
@@ -240,12 +233,6 @@ class StopList(QFrame):
         self.title.setText(f"{tr('Stop list')} · {len(blocked)}")
         self.edit_button.setEnabled(bool(party))
         self._render_chips(blocked)
-        self.child_note.setText("\n".join(
-            f"{name} · {tr('Chat check · Boss’s child') if reported else tr('Boss’s child · City team')}"
-            for name, reported in children
-        ))
-        self.child_note.setToolTip(tr("Stop-list protection depends on your role and the selected action."))
-        self.child_note.setVisible(bool(children))
         if self._dialog:
             roster = self._dialog.list
             current = tuple(roster.item(i).data(Qt.UserRole) for i in range(roster.count()))

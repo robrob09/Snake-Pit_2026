@@ -266,11 +266,6 @@ class VoteAssistPage(QWidget):
         finish.addWidget(self.finish_protection)
         self.finish_target_combo = _players_combo()
         finish.addWidget(self.finish_target_combo, 0, Qt.AlignLeft)
-        self.finish_role = MessageLabel(language)
-        self.finish_role.setWordWrap(True)
-        self.finish_role.setStyleSheet("color: #246b52")
-        self.finish_role.hide()
-        finish.addWidget(self.finish_role)
         offset_widget = ResponsiveRow(spacing=8)
         offset = offset_widget.row
         self.offset_label = QLabel()
@@ -513,13 +508,6 @@ class VoteAssistPage(QWidget):
         self.queue_table.set_removable(not self._sequence_running)
         self.finish_button.setText(tr("Stop" if self._finish_running else "Schedule finish"))
         self.finish_button.setObjectName("dangerButton" if self._finish_running else "primaryButton")
-        name = key(self.finish_target_combo.currentText())
-        child = bool(safety and name in safety.children)
-        if child:
-            self.finish_role.set_message(
-                "Chat check · Boss’s child · City team"
-                if name in safety.reported_children else "Boss’s child · City team")
-        self.finish_role.setVisible(child)
         self._sync_finish_buttons()
         self.finish_button.setToolTip(tr("You are out of play.") if safety and safety.actor_blocked(self._state) else "")
         self.finish_target_combo.setEnabled(bool(self._party_id) and not self._finish_running)
