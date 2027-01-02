@@ -8,7 +8,7 @@ from dataclasses import replace
 import re
 
 from .critical_decisions import (
-    CriticalDecisionDetector, DecisionSignal, RESULT_LAST, RESULT_WORDS,
+    CriticalDecisionDetector, DecisionSignal, RESULT_LAST, RESULT_WORDS, normalize_honest_compounds,
 )
 from .critical_info import ADDRESS, ResultCue
 from .critical_monitor import CriticalInfoMonitor
@@ -16,7 +16,7 @@ from .critical_monitor import CriticalInfoMonitor
 
 # Increment when changing which rows the UI highlights. Finished server
 # snapshots are re-analysed lazily using their stored public transcript.
-PHRASE_REVISION = 3
+PHRASE_REVISION = 4
 
 
 def name_key(name):
@@ -48,6 +48,13 @@ def addressed_result(event, roster, *, allow_dashes=False):
     body = name_key(event.text.lstrip()[address.end():]).rstrip(".!…) ")
     if allow_dashes:
         body = body.lstrip(" -–—")
+    normalized = normalize_honest_compounds(body)
+    if normalized != body:
+        if body in roster:
+            return None
+        body = normalized
+        if body in RESULT_WORDS:
+            return target, ResultCue(body, RESULT_WORDS[body], False, -1, -1), True
     if body in RESULT_WORDS:
         return target, ResultCue(body, RESULT_WORDS[body], False, -1, -1), False
     match = RESULT_MODIFIERS.fullmatch(body)

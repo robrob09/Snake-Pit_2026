@@ -7,7 +7,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "source"))
 
 from core.anti_check import CheckOptions, CheckSession
-from core.critical_phrases import PhraseDetector, important_rows
+from core.critical_phrases import PhraseDetector, addressed_result, important_rows
 from test_calc import PLAYERS, game
 
 
@@ -15,6 +15,58 @@ NAMES = (*PLAYERS, "Lich", "нубланчик", "Gaston тьмы")
 
 
 class AddressedHonestyTests(unittest.TestCase):
+    def test_nub_modifiers_in_addressed_and_named_results(self):
+        names = (*NAMES, "Freya", "весельчакджо")
+        initial = game(players=names)
+        forms = (
+            "дночиж", "нубочиж", "нублочиж", "нублочижик", "нублочиш",
+            "дно-чиж", "нубло чиж", "нубский чиж", "чиж нубский",
+            "чижик нубская", "чижнубский", "НУБЛОЧИЖ", "чиж нубский тоже",
+        )
+        for form in forms:
+            with self.subTest(form=form):
+                log = game("25:25 [Freya] to[весельчакджо] " + form, players=names)
+                event = log.events[-1]
+                detector = PhraseDetector(names)
+                signals = [signal for row in log.events for signal in detector.feed(row)
+                           if signal.event_index == event.index and signal.level in {"high", "review"}]
+                self.assertTrue(any(signal.targets == ("весельчакджо",) and
+                                    any(cue.family == "honest" for cue in signal.result_cues)
+                                    for signal in signals), signals)
+                self.assertIn(event.index, important_rows(log))
+                self.assertIsNotNone(addressed_result(event, detector.roster))
+                session = CheckSession(initial.game_id, CheckOptions("MAF"))
+                session.update(initial, "Иван")
+                self.assertEqual(session.update(log, "Иван"), ("Freya",))
+                self.assertEqual(session.update(log, "Иван"), ())
+                excluded = CheckSession(initial.game_id, CheckOptions("MAF", excluded={"Freya"}))
+                excluded.update(initial, "Иван")
+                self.assertEqual(excluded.update(log, "Иван"), ())
+
+                named = game("25:25 [Freya] Лера " + form, players=names)
+                self.assertIn(named.events[-1].index, important_rows(named))
+
+    def test_nub_words_do_not_match_as_arbitrary_substrings_or_private_results(self):
+        names = (*NAMES, "Freya", "весельчакджо")
+        initial = game(players=names)
+        for body in ("нубло", "нубланчик", "чижовник", "нублочих", "нубло чих", "нублочит", "нубло чит",
+                     "чиж нубский?", "я нублочиж", "если нублочиж", "«нублочиж»",
+                     "не нублочиж", "нублочиж шучу"):
+            with self.subTest(body=body):
+                log = game("25:25 [Freya] to[весельчакджо] " + body, players=names)
+                session = CheckSession(initial.game_id, CheckOptions("MAF"))
+                session.update(initial, "Иван")
+                self.assertEqual(session.update(log, "Иван"), ())
+        for prefix in ("private[весельчакджо]", "to[Неизвестный]"):
+            log = game("25:25 [Freya] " + prefix + " нублочиж", players=names)
+            session = CheckSession(initial.game_id, CheckOptions("MAF"))
+            session.update(initial, "Иван")
+            self.assertEqual(session.update(log, "Иван"), ())
+
+        log = game("25:25 [Freya] to[весельчакджо] нублочиж",
+                   players=(*names, "нублочиж"))
+        self.assertIsNone(addressed_result(log.events[-1], PhraseDetector(log.players).roster))
+
     def test_encoded_html_reaches_highlighting_and_anticheck(self):
         initial = game(players=NAMES)
         for line, target in (

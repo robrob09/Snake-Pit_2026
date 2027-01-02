@@ -76,6 +76,19 @@ RESULT_WORDS = {
     **dict.fromkeys(("всб", "вдб", "сын", "дочь", "дочка", "сын босса", "дочь босса", "дитя босса",
                      "внебрачный сын босса", "внебрачная дочь босса", "внебрачное дитя босса"), "child"),
 }
+HONEST_MODIFIER = r"(?:дно|нубо|нубло|нубск(?:ий|ая|ое|ие|ого|ому|им|ой|ом|ую|их|ими))"
+HONEST_WORD = r"ч+и+(?:ж+|ш|д)(?:ик|ок|ка)?|чыж"
+HONEST_COMPOUND = re.compile(
+    r"(?<!\w)(?:" + HONEST_MODIFIER + r"[ \t]*[-–—]?[ \t]*(?:" + HONEST_WORD + r")|"
+    r"(?:" + HONEST_WORD + r")[ \t]*[-–—]?[ \t]*" + HONEST_MODIFIER + r")(?!\w)", re.I
+)
+
+
+def normalize_honest_compounds(text):
+    """Reduce known modifiers of «чиж» for result matching, keeping raw log text intact."""
+    return HONEST_COMPOUND.sub("чиж", text)
+
+
 RESULT_FORMS = "|".join(re.escape(word) for word in sorted(RESULT_WORDS, key=len, reverse=True))
 RESULT_LAST = re.compile(r"(?<!\w)(?P<neg>не\s+)?(?P<value>" + RESULT_FORMS + r")$")
 RESULT_FIRST = re.compile(r"^(?P<neg>не\s+)?(?P<value>" + RESULT_FORMS + r")(?!\w)")
@@ -263,6 +276,13 @@ class CriticalDecisionDetector:
         clause = _clean_phrase(clause)
         if not clause or "?" in clause or TUTORIAL.search(clause):
             return None
+        normalized = normalize_honest_compounds(clause)
+        decorated_honest = normalized != clause
+        if decorated_honest and clause in self.base.players:
+            return None
+        clause = normalized
+        if decorated_honest:
+            clause = re.sub(r"\s+(?:тоже|тож)$", "", clause)
         delivery = re.search(r"\s+(?:даю|дал\w*|пишу|написал\w*)\s+в\s+переход(?:е)?$", clause)
         rhetorical = re.search(r"\s+если\s+(?:вам|тебе|им|так)\s+(?:так\s+)?нужн[ао]\s+прова$", clause)
         explicit = bool(CHECK_WORD.search(clause) or rhetorical or delivery)
@@ -310,7 +330,8 @@ class CriticalDecisionDetector:
             return None
         if self.phase == "prepare":
             return None
-        if not explicit and not (public_police or near or linked is not None):
+        if not explicit and not (public_police or near or linked is not None or
+                                 decorated_honest and targets and value == "honest"):
             return None
         if not targets and not explicit:
             return None
